@@ -10,7 +10,10 @@ import { DataTable } from '../ui/DataTable';
 import { HashLink } from '../ui/HashLink';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
-import { names, taskState, labelTime, type Workspace, type Person, type ApiClient } from './api';
+import { names, taskState, labelTime, trimNumber, type Workspace, type Person, type ApiClient } from './api';
+import { formatAlarmActor } from './alarmTypes';
+import { shortIdText } from './ShortIdCopy';
+import { isMetricEnabled } from '../shared/metricScope';
 import type {
   QualityReportItem,
   GenerateReportDto,
@@ -58,7 +61,10 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
 
       const res = await api.request<ReportListResponse>(`/reports?${q.toString()}`);
       if (res && Array.isArray(res.items)) {
-        setReports(res.items);
+        setReports(res.items.filter(r => {
+          const codes = Object.keys(r.statistics || {});
+          return !codes.length || codes.every(c => isMetricEnabled(c));
+        }));
       }
     } catch (e) {
       setReports([]);
@@ -122,7 +128,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
         `/reports/${encodeURIComponent(report.id)}:publish`,
         {}
       );
-      toast(`报告 ${res.report_code} 已由主管成功签发发布，状态更新为 PUBLISHED！`);
+      toast(`报告 ${res.report_code} 已由主管成功签发发布，状态更新为已发布签发！`);
       await loadReports();
     } catch (e) {
       toast(`主管签发失败: ${e instanceof Error ? e.message : '未知错误'}`);
@@ -154,19 +160,21 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
 
   // 导出 CSV 快照
   function handleExportCsv(report: QualityReportItem) {
+    const spool = data.spools?.find(s => s.id === report.spool_id);
+    const order = data.orders?.find(o => o.id === report.work_order_id);
     const headers = ['报告编号', '报告类型', '防伪指纹(SHA-256)', '线缆盘号', '工单编号', '覆盖米数', '采样总数', '有效测点', '综合结论', '签发状态', '生成时间'];
     const row = [
       report.report_code || report.id,
       reportKindMeta[report.report_kind]?.label || report.report_kind,
       report.snapshot_hash,
-      report.spool_id,
-      report.work_order_id || '—',
+      spool?.spool_code || report.spool_id,
+      order?.external_code || report.work_order_id || '—',
       `${report.coverage_snapshot?.total_covered_meters || '—'}m`,
       report.coverage_snapshot?.total_records || 0,
       report.coverage_snapshot?.valid_records || 0,
       qualityVerdictMeta[report.final_result]?.label || report.final_result,
       reportStateMeta[report.state]?.label || report.state,
-      report.created_at
+      report.created_at ? labelTime(report.created_at) : '—'
     ];
     const csv = '\uFEFF' + headers.join(',') + '\r\n' + row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -182,7 +190,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
     <div className="reports-page">
       <PageTitle
         title="质量报告管理"
-        subtitle="M06 追溯、统计与质量报告快照平台：支持整盘出厂检验报告与阶段过程报告智能出具、SHA-256 防篡改指纹固化与标准质检证书签发导出。"
+        subtitle="支持整盘出厂检验报告与阶段过程报告出具、SHA-256 防篡改快照固化与标准质检证书签发导出。"
         actions={
           <>
             <Button disabled={loading} onClick={() => { void loadReports(); void refresh(); }}>
@@ -223,7 +231,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
           label="已主管签发发布"
           value={publishedCount}
           note="经质量主管电子审批签字并正式归档"
-          icon="check-circle"
+          icon="check"
           tone="blue"
         />
       </div>
@@ -267,8 +275,8 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
           <Field label="质量评定结论">
             <select value={verdictFilter} onChange={e => setVerdictFilter(e.target.value)}>
               <option value="">全部质量结论</option>
-              <option value="PASS">合格放行 (PASS)</option>
-              <option value="FAIL">超限不合格 (FAIL)</option>
+              <option value="PASS">合格放行</option>
+              <option value="FAIL">超限不合格</option>
               <option value="NOT_EVALUATED">缺少判定依据</option><option value="CONDITIONAL">条件放行</option>
             </select>
           </Field>
@@ -292,13 +300,13 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
             const spool = data.spools?.find(s => s.id === r.spool_id);
             const order = data.orders?.find(o => o.id === r.work_order_id);
             const task = data.tasks?.find(t => r.task_ids?.includes(t.id));
-            const spoolCode = spool?.spool_code || r.spool_id;
-            const orderCode = order?.external_code || r.work_order_id || '—';
-            const taskCode = task?.task_code || r.task_ids?.[0] || '—';
+            const spoolCode = spool?.spool_code || shortIdText(r.spool_id);
+            const orderCode = order?.external_code || (r.work_order_id ? shortIdText(r.work_order_id) : '—');
+            const taskCode = task?.task_code || (r.task_ids?.[0] ? shortIdText(r.task_ids[0]) : '—');
 
             return [
               <HashLink key="code" route={`report?id=${encodeURIComponent(r.id)}`}>
-                <strong>{r.report_code || r.id}</strong>
+                <strong>{r.report_code || shortIdText(r.id)}</strong>
                 <span className="muted small" style={{ marginLeft: 6 }}>Rev.{r.revision}</span>
               </HashLink>,
               <Badge key="kind" tone={kMeta.tone}>{kMeta.label}</Badge>,
@@ -317,7 +325,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
               <Badge key="state" tone={sMeta.tone}>{sMeta.label}</Badge>,
               <div key="time" className="muted small">
                 <div>{r.created_at ? labelTime(r.created_at) : '—'}</div>
-                <div>编制: {r.generated_by}</div>
+                <div>编制: {formatAlarmActor((r as any).generated_by_name, r.generated_by)}</div>
               </div>,
               <div key="actions" className="report-actions-cell">
                 <HashLink route={`report?id=${encodeURIComponent(r.id)}`}>预览</HashLink>
@@ -354,15 +362,19 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
         <Modal
           title={`标准质检合格证书与防伪凭据 · ${exportModalData.report_code}`}
           open
-          submitLabel="确定"
+          wide
+          hideFooter
           onClose={() => setExportModalData(null)}
-          onSubmit={() => setExportModalData(null)}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="tamper-proof-seal">
-              <span>✔ 工业级不可篡改哈希认证：</span>
+              <span>✔ 数据完整性校验摘要：</span>
               <code>{exportModalData.tamper_proof.snapshot_hash}</code>
-              <Badge tone="green">{exportModalData.tamper_proof.verification_status}</Badge>
+              <Badge tone="green">
+                {exportModalData.tamper_proof.verification_status === 'VERIFIED_IMMUTABLE'
+                  ? '防伪校验通过（不可篡改）'
+                  : exportModalData.tamper_proof.verification_status}
+              </Badge>
             </div>
             <table className="report-metrics-table">
               <thead>
@@ -411,7 +423,7 @@ interface CreateModalProps {
 
 function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModalProps) {
   const spools = data.spools || [];
-  const tasks = data.tasks || [];
+  const tasks = (data.tasks || []).filter(t => isMetricEnabled(t.metric_code));
 
   // 出具维度：spool (整盘综合报告，推荐) 或 task (单任务报告)
   const [dimension, setDimension] = useState<'spool' | 'task'>('spool');
@@ -477,11 +489,11 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
         <Note>
           {hasRunning ? (
             <span style={{ color: '#d97706' }}>
-              当前关联任务处于<strong>「任务运行中 (RUNNING)」</strong>状态，系统将按规程出具<strong>「阶段过程报告 (STAGE)」</strong>，不形成最终出厂放行结论。
+              当前关联任务处于<strong>「任务运行中」</strong>状态，系统将按规程出具<strong>「阶段过程报告」</strong>，不形成最终出厂放行结论。
             </span>
           ) : (
             <span style={{ color: '#0d824d' }}>
-              当前任务处于<strong>「已结束 (ENDED)」</strong>状态，系统将出具正式<strong>「出厂最终质量检验报告」</strong>。
+              当前任务处于<strong>「已结束」</strong>状态，系统将出具正式<strong>「出厂最终质量检验报告」</strong>。
             </span>
           )}
         </Note>
@@ -527,7 +539,7 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
             <select value={selectedTaskId} onChange={e => setSelectedTaskId(e.target.value)}>
               {tasks.map(t => (
                 <option key={t.id} value={t.id}>
-                  {t.task_code || t.id} · {names[t.metric_code]} · 盘号:{t.context_snapshot?.spool_code || t.current_spool_code || '—'} ({taskState[t.state]})
+                  {t.task_code || shortIdText(t.id)} · {names[t.metric_code]} · 盘号:{t.context_snapshot?.spool_code || t.current_spool_code || '—'} ({taskState[t.state]})
                 </option>
               ))}
             </select>
@@ -535,21 +547,21 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
         )}
 
         <div className="report-create-grid">
-          <Field label="报告类型标记">
+          <Field label="报告类型">
             <TextInput
               name="kind"
               value={
                 defaultKind === 'SPOOL_SUMMARY'
-                  ? '整盘综合出厂报告 (Spool Summary)'
+                  ? '整盘综合出厂报告'
                   : defaultKind === 'TASK_FINAL'
-                  ? '单项最终出厂报告 (Task Final)'
-                  : '阶段过程报告 (Stage Report)'
+                  ? '单项最终出厂报告'
+                  : '阶段过程报告'
               }
               readOnly
             />
           </Field>
           <Field label="关联受控模板">
-            <TextInput name="tpl" value="高压电缆检测报告受控模板 · V1.0 (DEFAULT_STANDARD)" readOnly />
+            <TextInput name="tpl" value="高压电缆检测报告标准模板 · V1.0" readOnly />
           </Field>
         </div>
 
@@ -558,14 +570,14 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
             <TextInput name="creator" value={currentUser.name || currentUser.username} readOnly />
           </Field>
           <Field label="质量主管审批节点">
-            <TextInput name="reviewer" value="质量主管审批 (签发时生效)" readOnly />
+            <TextInput name="reviewer" value="质量主管审批（签发时生效）" readOnly />
           </Field>
         </div>
 
         <div style={{ background: '#f8fafc', padding: 12, borderRadius: 6, fontSize: 13, border: '1px solid #e2e8f0' }}>
           <div><strong>防篡改快照机制说明：</strong></div>
           <p className="muted small" style={{ margin: '4px 0 0' }}>
-            系统将调用后端 M06 质量分析引擎，自动聚合目标对象全长采样记录、计算均值/极值/合格率统计、锁定当时生效的判定规则快照，并计算全字段不可篡改 SHA-256 数字指纹。
+            系统将自动聚合目标对象采样记录、计算均值/极值/符合率统计、锁定任务冻结判定规则快照，并生成全字段不可篡改 SHA-256 校验指纹。
           </p>
         </div>
       </div>
@@ -614,7 +626,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
   }
 
   const tpl = report.template_snapshot || {};
-  const statsList = Object.values(report.statistics || {});
+  const statsList = Object.values(report.statistics || {}).filter(s => isMetricEnabled(s.metric_code));
   const spool = data.spools?.find(s => s.id === report.spool_id);
   const order = data.orders?.find(o => o.id === report.work_order_id);
   const spoolCode = spool?.spool_code || report.spool_id;
@@ -688,7 +700,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
             {tpl.includeLogo !== false ? (
               <img src="assets/images/logo.png" alt="慧眼智检" className="report-logo-img" />
             ) : (
-              <strong style={{ fontSize: 18, color: '#155ab6' }}>山东宏亮电缆有限公司</strong>
+              <strong style={{ fontSize: 18, color: '#155ab6' }}>慧眼智检 · 线缆质量管控平台</strong>
             )}
           </div>
           <div className="report-header-meta">
@@ -716,17 +728,17 @@ export function ReportLiveView({ api, data, params }: PageProps) {
             </tr>
             <tr>
               <th>检测工序</th>
-              <td>{statsList.map(s=>names[s.metric_code]||s.metric_code).join('、')}</td>
-              <th>数据环境</th>
-              <td>{report.data_environment === 'REAL' ? '设备采集' : '外部输入'}</td>
+              <td colSpan={3}>{statsList.map(s=>names[s.metric_code]||s.metric_code).join('、')}</td>
             </tr>
             <tr>
               <th>覆盖全长</th>
               <td>
                 {report.coverage_snapshot?.total_covered_meters ? `${report.coverage_snapshot.total_covered_meters} m` : '—'}
-                <span className="muted small" style={{ marginLeft: 6 }}>
-                  ({report.coverage_snapshot?.start_position_m || '0.000'}m ~ {report.coverage_snapshot?.end_position_m || '0.000'}m)
-                </span>
+                {report.coverage_snapshot?.start_position_m != null && report.coverage_snapshot?.end_position_m != null && (
+                  <span className="muted small" style={{ marginLeft: 6 }}>
+                    ({report.coverage_snapshot.start_position_m}m ~ {report.coverage_snapshot.end_position_m}m)
+                  </span>
+                )}
               </td>
               <th>采样记录数</th>
               <td>{report.coverage_snapshot?.valid_records ?? 0} 点有效 (共 {report.coverage_snapshot?.total_records ?? 0} 点)</td>
@@ -753,7 +765,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
           <div className="report-section-title">
             <span>检测数据汇总统计（{statsList.length} 项指标）</span>
             <span style={{ fontSize: 13, color: '#65758b' }}>
-              编制人：{report.generated_by} · 签发人：{report.published_by || '待主管签发'}
+              编制人：{(report as any).generated_by_name || report.generated_by} · 签发人：{(report as any).published_by_name || report.published_by || '待主管签发'}
             </span>
           </div>
 
@@ -780,8 +792,8 @@ export function ReportLiveView({ api, data, params }: PageProps) {
                     <td style={{ color: s.failed_samples > 0 ? '#b91c1c' : '#0d824d', fontWeight: 600 }}>
                       {s.passed_samples} / {s.failed_samples}
                     </td>
-                    <td>{s.avg_value ?? '—'} {s.avg_value !== null ? s.unit : ''}</td>
-                    <td>{s.min_value ?? '—'} ～ {s.max_value ?? '—'} {s.min_value !== null || s.max_value !== null ? s.unit : ''}</td>
+                    <td>{s.avg_value != null ? `${trimNumber(s.avg_value, 4)} ${s.unit}` : '—'}</td>
+                    <td>{s.min_value != null || s.max_value != null ? `${trimNumber(s.min_value, 4)} ～ ${trimNumber(s.max_value, 4)} ${s.unit}` : '—'}</td>
                     <td>{s.compliance_rate===null?'—':typeof s.compliance_rate === 'number' ? `${s.compliance_rate}%` : s.compliance_rate}</td>
                     <td>
                       <Badge tone={s.verdict==='NOT_EVALUATED'?'amber':s.verdict === 'PASS' ? 'green' : 'red'}>
@@ -826,9 +838,9 @@ export function ReportLiveView({ api, data, params }: PageProps) {
 
         {/* 页脚 */}
         <div className="report-footer-area">
-          <div>{tpl.footer || '山东宏亮电缆有限公司 · 慧眼智检 质见未来'}</div>
+          <div>{tpl.footer || '慧眼智检 · 质见未来'}</div>
           <div style={{ marginTop: 4 }}>
-            编制单位：山东宏亮电缆有限公司 · 报告单号：{report.report_code || report.id} · 防伪指纹：{report.snapshot_hash.slice(0, 16)}...
+            报告单号：{report.report_code || report.id} · 防伪指纹：{report.snapshot_hash.slice(0, 16)}...
           </div>
         </div>
       </article>

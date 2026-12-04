@@ -1,4 +1,5 @@
 import {PeriodicReports} from '../modules/m06-quality/periodic-reports';
+import {parseMetricScope,withMetricScope,currentDeviceMetricScope,filterCatalogPayload} from '../infrastructure/metric-scope';
 import {deviceRateBucket} from '../infrastructure/device-rate';
 import {newLogContext,withLogContext,currentLogContext,setLogActor,setLogInput,logEvent,requestLevel,requestEvent} from '../infrastructure/structured-log';
 import {assertDatabaseViews,DatabaseReadinessError} from '../infrastructure/database-readiness';
@@ -32,6 +33,7 @@ import {TaskApi} from '../modules/m02-tasks/api';
 import {WorkOrderApi} from '../modules/m02-tasks/work-orders';
 import {TaskLabels} from '../modules/m02-tasks/task-labels';
 import {ScanLifecycle} from '../modules/m02-tasks/scan-lifecycle';
+import {OdmAutoBinding} from '../modules/m02-tasks/odm-auto';
 import {MeasurementApi} from '../modules/m04-measurements/api';
 import {MeasurementImportService} from '../modules/m04-measurements/import';
 const identity=new IdentityApi(),catalog=new CatalogApi(),rules=new RuleApi(),tasks=new TaskApi(identity,catalog,rules),measurements=new MeasurementApi(identity,catalog,tasks,rules);
@@ -40,16 +42,33 @@ const productionQueries=new ProductionQueries();
 const adminApi=new AdminApi(identity);
 const edgeSynchronization=new EdgeSynchronization(identity,adminApi,catalog);
 const catalogManagement=new CatalogManagement(identity,catalog);
-const associations=new TaskAssociations(tasks,identity);
+const associations=new TaskAssociations(tasks,identity,catalog,rules);
 const production=new ProductionApi(tasks,identity,catalog,rules);
 const workOrders=new WorkOrderApi(tasks,identity,catalog);
 const taskLabels=new TaskLabels(tasks,catalog);
 const scanLifecycle=new ScanLifecycle(tasks,catalog);
+const odmAutoBinding=new OdmAutoBinding(tasks,identity,catalog,rules);
 const alarms=new AlarmService(identity);
 const mes=new MesService();
-const qualityReports=new QualityReportService();
+const qualityReports=new QualityReportService(identity);
 const periodicReports=new PeriodicReports();
 const measurementImport=new MeasurementImportService();
+async function finalizeEndedTask(factory:string,endedTaskId:string|null|undefined){
+ if(!endedTaskId)return;
+ const sysActor:Actor={kind:'USER',id:'SYSTEM',factory,permissions:['reports:write','reports:read','task:write','data:read'],devices:[],environment:'SIMULATED'};
+ try{
+  const rep=await qualityReports.generateReport(sysActor,{task_id:endedTaskId});
+  await logEvent('AUTO_REPORT_SUCCEEDED','INFO',{module:'M06',context:{task_id:endedTaskId,report_id:rep.id}});
+ }catch(err){
+  await logEvent('AUTO_REPORT_FAILED',err instanceof ApiError&&err.status<500?'WARN':'ERROR',{module:'M06',error:err,context:{task_id:endedTaskId}});
+ }
+ try{
+  const mesRes=await mes.enqueueAndDeliver(sysActor,endedTaskId);
+  await logEvent('AUTO_MES_COMPLETED','INFO',{module:'M07',context:{task_id:endedTaskId,delivery_id:mesRes.delivery_id}});
+ }catch(err){
+  await logEvent('AUTO_MES_FAILED',err instanceof ApiError&&err.status<500?'WARN':'ERROR',{module:'M07',error:err,context:{task_id:endedTaskId}});
+ }
+}
 function summaryFor(id:string,rows:any[]){return rows.find(r=>r.task_id===id)||{task_id:id,total:0,valid:0,invalid:0,passed:0,failed:0,unevaluated:0,quarantined:0,first_sample_at:null,latest_sample_at:null,minimum:null,maximum:null,mean:null,unit:null};}
 const rates=new Map<string,{count:number;until:number}>();
 function rate(key:string,limit:number){const now=Date.now();if(rates.size>10000)for(const [k,v] of rates)if(v.until<now)rates.delete(k);let v=rates.get(key);if(!v||v.until<now){v={count:0,until:now+60000};rates.set(key,v);}requireValue(++v.count<=limit,'RATE_LIMITED','请求过于频繁，请稍后重试',429);}
@@ -123,7 +142,12 @@ class ApiController{
             `SELECT DISTINCT r.task_id
              FROM m04.measurement_record r
              JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
-             WHERE r.factory_id = $1 AND r.task_id = ANY($2::text[]) AND e.quality_result = 'FAIL'
+             WHERE r.factory_id = $1
+               AND (r.task_id = ANY($2::text[]) OR EXISTS (
+                 SELECT 1 FROM m02.inspection_task ct
+                 WHERE ct.id = r.task_id AND ct.factory_id = $1 AND ct.acquisition_source_task_id = ANY($2::text[])
+               ))
+               AND e.quality_result = 'FAIL'
                AND r.received_at >= now() - interval '30 seconds'`,
             [actor.factory, Array.from(taskIds)]
           );
@@ -149,6 +173,16 @@ class ApiController{
      else if(/^\/api\/v1\/simulator\/scan-target\/[^/]+$/.test(path)&&method==='GET')data=await scanLifecycle.target(actor,path.split('/')[5]);
      else if(/^\/api\/v1\/devices\/[^/]+\/odm-scan-preview\/[^/]+$/.test(path)&&method==='GET')data=await scanLifecycle.preview(actor,path.split('/')[4],path.split('/')[6],true);
      else if(/^\/api\/v1\/devices\/[^/]+\/odm-task-(scan|stop)$/.test(path)&&method==='POST')data=await scanLifecycle.command(ctx,path.split('/')[4],path.endsWith('scan')?'scan':'stop',b,true);
+     else if(/^\/api\/v1\/devices\/[^/]+\/odm-auto-bind$/.test(path)&&method==='POST'){
+      const device=path.split('/')[4];deviceScope(actor,device);await measurements.checkConnection(actor,device,b?.connection_id);
+      data=await odmAutoBinding.bind(ctx,device,b);
+      await finalizeEndedTask(actor.factory,data?.ended_task_id);
+     }
+     else if(/^\/api\/v1\/devices\/[^/]+\/odm-auto-finish$/.test(path)&&method==='POST'){
+      const device=path.split('/')[4];deviceScope(actor,device);await measurements.checkConnection(actor,device,b?.connection_id);
+      data=await odmAutoBinding.finishIdle(ctx,device,b);
+      await finalizeEndedTask(actor.factory,data?.ended_task_id);
+     }
      else if(/^\/api\/v1\/devices\/[^/]+\/scan-preview\/[^/]+$/.test(path)&&method==='GET')data=await scanLifecycle.preview(actor,path.split('/')[4],path.split('/')[6]);
      else if(/^\/api\/v1\/devices\/[^/]+\/task-(scan|stop)$/.test(path)&&method==='POST'){
       const expected=process.env.OVALITY_EDGE_TOKEN||'',provided=String(req.headers['x-huiyan-edge-token']||'');
@@ -161,6 +195,9 @@ class ApiController{
      else if(/^\/api\/v1\/devices\/[^/]+\/assignment-acks$/.test(path)&&method==='POST'){const device=path.split('/')[4];deviceScope(actor,device);await measurements.checkConnection(actor,device,b?.connection_id);data=await tasks.ack(ctx,device,b);}
      else{
       allow(actor,'data:read','USER');
+      const metricScope=parseMetricScope(req.headers['x-enabled-metrics']);
+      data=await withMetricScope(metricScope,async()=>{
+      let data:any;
       if(/^\/api\/v1\/tasks\/[^/]+\/odm-source$/.test(path)&&method==='GET')data=await tasks.odmSource(actor,path.split('/')[4]);
       else if(path==='/api/v1/admin/users/options'&&method==='GET'){const options=await adminApi.options(actor);data={...options,factories:await catalog.factories(options.factory_ids)};}
       else if(path==='/api/v1/admin/users'&&method==='GET')data=await adminApi.users(actor,req.query as Record<string,string>);
@@ -171,9 +208,67 @@ class ApiController{
       else if(/^\/api\/v1\/admin\/edge-sync\/[^/]+$/.test(path)&&method==='POST')data=await edgeSynchronization.save(ctx,decodeURIComponent(path.split('/')[5]),b,key,version);
       else if(path==='/api/v1/admin/settings'&&method==='GET')data=await adminApi.settings(actor);
       else if(/^\/api\/v1\/admin\/settings\/(platform|personal)$/.test(path)&&method==='POST')data=await adminApi.saveSettings(ctx,path.split('/')[5],b,key,version);
-      else if(path==='/api/v1/admin/audits'&&method==='GET')data=await adminApi.audits(actor,req.query as Record<string,string>);
-      else if(path==='/api/v1/admin/logs'&&method==='GET')data=await queryLogs(actor,req.query as Record<string,string>);
-      else if(path==='/api/v1/admin/diagnostics'&&method==='GET')data=await diagnostics(actor,req.query as Record<string,string>);
+      else if(path==='/api/v1/admin/audits'&&method==='GET'){
+       const res=await adminApi.audits(actor,req.query as Record<string,string>);
+       const refs=(res.items||[]).filter((r:any)=>r.resource_id&&['TASK','WORK_ORDER','SPOOL','PLAN'].includes(r.resource_type)).map((r:any)=>({type:r.resource_type,id:String(r.resource_id)}));
+       const [m02Labels,cat,recipeList,factories]=await Promise.all([
+        refs.length?tasks.resolveResourceLabels(actor,refs).catch(()=>({} as Record<string,string>)):Promise.resolve({} as Record<string,string>),
+        catalog.list(actor.factory).catch(()=>({} as Record<string,any>)),
+        rules.list(actor.factory).catch(()=>[] as any[]),
+        catalog.factories([actor.factory]).catch(()=>[] as any[]),
+       ]);
+       const devMap=new Map<string,string>(((cat.device||[]) as any[]).map(d=>[d.id,d.name?`${d.name}（${d.id}）`:d.id]));
+       const specMap=new Map<string,string>(((cat.product_specification||[]) as any[]).map(s=>[s.id,`${s.code||s.id}${s.name?` · ${s.name}`:''}`]));
+       const recipeMap=new Map<string,string>((recipeList as any[]).map(r=>[r.id,`${r.code||r.name||r.id}${r.revision?` (${r.revision})`:''}`]));
+       const factoryNames:Record<string,string>=Object.fromEntries((factories as any[]).map(f=>[f.id,f.name]));
+       const labelFor=(r:any):string|null=>{
+        if(r.resource_label)return r.resource_label;
+        if(!r.resource_id)return null;
+        const id=String(r.resource_id);
+        if(m02Labels[`${r.resource_type}:${id}`])return m02Labels[`${r.resource_type}:${id}`];
+        if(['DEVICES','DEVICE','EDGE_SYNC_CONFIG','EDGE_SYNC'].includes(r.resource_type)&&devMap.has(id))return devMap.get(id)!;
+        if(['SPECIFICATIONS','SPECIFICATION'].includes(r.resource_type)&&specMap.has(id))return specMap.get(id)!;
+        if(r.resource_type==='RECIPE'&&recipeMap.has(id))return recipeMap.get(id)!;
+        if(['PLATFORM_CONFIG'].includes(r.resource_type)&&factoryNames[id])return factoryNames[id];
+        return null;
+       };
+       data={...res,factory_names:factoryNames,items:(res.items||[]).map((r:any)=>({...r,resource_label:labelFor(r)}))};
+      }
+      else if(path==='/api/v1/admin/logs'&&method==='GET'){
+       allow(actor,'logs:read','USER');
+       const rawQ=req.query as Record<string,string>;
+       const resolvedQ=typeof rawQ.task_id==='string'&&rawQ.task_id?{...rawQ,task_id:await tasks.resolveTaskFilter(actor,rawQ.task_id).catch(()=>rawQ.task_id)}:rawQ;
+       const logs=await queryLogs(actor,resolvedQ);
+       const devScope=currentDeviceMetricScope();
+       const [actorNames,cat]=await Promise.all([
+        identity.resolveActors((logs.items||[]).map((r:any)=>r.actor_id)).catch(()=>({} as Record<string,string>)),
+        catalog.list(actor.factory).catch(()=>({} as Record<string,any>)),
+       ]);
+       const allDevs=(cat.device||[]) as any[];
+       const devMap=new Map<string,string>(allDevs.map(d=>[d.id,d.name?`${d.name}（${d.id}）`:d.id]));
+       const ctxTaskIds=[...new Set<string>((logs.items||[]).flatMap((r:any)=>{const c=r.context||{};return [c.task_id,...(Array.isArray(c.task_ids)?c.task_ids:[])].filter((x:any)=>typeof x==='string'&&x);}))];
+       const ctxTasks=ctxTaskIds.length?await tasks.businessContexts(actor,ctxTaskIds).catch(()=>[] as any[]):[];
+       const taskLabelMap=new Map<string,string>(ctxTasks.map((t:any)=>[t.task_id,`${t.task_code}${t.spool_code?`（盘号 ${t.spool_code}）`:''}`]));
+       const scopedDevices=allDevs.filter(d=>!devScope||devScope.includes(d.metric_code)).map(d=>({id:d.id,name:d.name,metric_code:d.metric_code}));
+       data={...logs,devices:scopedDevices,items:(logs.items||[]).map((r:any)=>{const c=r.context||{};const context_labels:Record<string,string>={};if(c.task_id&&taskLabelMap.has(c.task_id))context_labels.task_id=taskLabelMap.get(c.task_id)!;if(c.device_id&&devMap.has(c.device_id))context_labels.device_id=devMap.get(c.device_id)!;return {...r,actor_name:r.actor_id?(actorNames[r.actor_id]||r.actor_id):null,...(Object.keys(context_labels).length?{context_labels}:{})};})};
+      }
+      else if(path==='/api/v1/admin/diagnostics'&&method==='GET'){
+       allow(actor,'logs:read','USER');
+       const rawQ=req.query as Record<string,string>;
+       const resolvedQ=typeof rawQ.task_id==='string'&&rawQ.task_id?{...rawQ,task_id:await tasks.resolveTaskFilter(actor,rawQ.task_id).catch(()=>rawQ.task_id)}:rawQ;
+       const diag=await diagnostics(actor,resolvedQ);
+       const devScope=currentDeviceMetricScope();
+       const cat=await catalog.list(actor.factory).catch(()=>({} as Record<string,any>));
+       const allDevs=(cat.device||[]) as any[];
+       const devMap=new Map<string,string>(allDevs.map(d=>[d.id,d.name||d.id]));
+       const scopedDevices=allDevs.filter(d=>!devScope||devScope.includes(d.metric_code)).map(d=>({id:d.id,name:d.name,metric_code:d.metric_code}));
+       if(diag.receipts?.length){
+        const taskIds=[...new Set<string>(diag.receipts.map((r:any)=>r.task_id).filter(Boolean))];
+        const contexts=taskIds.length?await tasks.businessContexts(actor,taskIds).catch(()=>[] as any[]):[];
+        const ctxMap=new Map<string,any>(contexts.map((c:any)=>[c.task_id,c]));
+        data={...diag,devices:scopedDevices,receipts:diag.receipts.map((r:any)=>{const c=r.task_id?ctxMap.get(r.task_id):null;return {...r,task_code:c?.task_code||null,spool_code:c?.spool_code||null,work_order_code:c?.external_code||null,device_name:r.device_id?(devMap.get(r.device_id)||null):null};})};
+       }else data={...diag,devices:scopedDevices};
+      }
       else if(path==='/api/v1/admin/status'&&method==='GET')data=await runtimeStatus(actor);
       else if(path==='/api/v1/auth/factories'&&method==='GET')data=await catalog.factories(await identity.factories(actor));
       else if(path==='/api/v1/auth/factory'&&method==='POST'){object(b,['factory_id']);textField(b.factory_id);requireValue((await catalog.factories([b.factory_id])).length,'ACCESS_DENIED','工厂不可用',403);data=await identity.switchFactory(ctx,b.factory_id);}
@@ -185,7 +280,7 @@ class ApiController{
       else if(/^\/api\/v1\/catalog\/revisions\/(specifications|devices)\/[^/]+$/.test(path)&&method==='GET')data=await catalogManagement.revisions(actor,path.split('/')[5],path.split('/')[6],req.query as Record<string,string>);
       else if((path==='/api/v1/mes/deliveries'||path==='/api/v1/mes/outbox')&&method==='GET')data=await mes.list(actor,req.query as any);
       else if(/^\/api\/v1\/mes\/(deliveries|outbox)\/[^/:]+(:retry|\/retry)$/.test(path)&&method==='POST')data=await mes.retry(actor,path.split('/')[5].split(/[:/]/)[0]);
-      else if(path==='/api/v1/mes/outbox/process'&&method==='POST')data=await mes.processOutboxBatch(Number(b?.batch_size||10));
+      else if(path==='/api/v1/mes/outbox/process'&&method==='POST'){allow(actor,'task:write','USER');data=await mes.processOutboxBatch(Number(b?.batch_size||10),undefined,actor.factory);}
        else if(path==='/api/v1/mes/enqueue-task'&&method==='POST'){object(b,['task_id']);data=await mes.enqueueAndDeliver(actor,b.task_id);}
        else if(path==='/api/v1/alarms'&&method==='GET')data=await alarms.list(actor,req.query as any);
        else if((path==='/api/v1/alarms:aggregate'||path==='/api/v1/alarms/aggregate')&&method==='POST')data=await alarms.aggregateFailMeasurements(actor,b?.task_id,b?.options);
@@ -203,12 +298,12 @@ class ApiController{
        else if(/^\/api\/v1\/(reports|quality-reports)\/[^/:]+$/.test(path)&&method==='GET')data=await qualityReports.detail(actor,path.split('/')[4]);
        else if(/^\/api\/v1\/(reports|quality-reports)\/[^/:]+(:publish|\/publish)$/.test(path)&&method==='POST')data=await qualityReports.publish(actor,path.split('/')[4].split(/[:/]/)[0],key);
        else if(/^\/api\/v1\/(reports|quality-reports)\/[^/:]+\/export$/.test(path)&&method==='GET')data=await qualityReports.exportSummary(actor,path.split('/')[4]);
-       else if(path==='/api/v1/recipes'&&method==='GET')data=await rules.list(actor.factory);
-      else if(path==='/api/v1/recipes'&&method==='POST')data=await ruleManagement.save(ctx,null,b,key,version);
+       else if(path==='/api/v1/recipes'&&method==='GET')data=(await rules.list(actor.factory)).filter((r:any)=>!metricScope||metricScope.includes(r.metric_code));
+      else if(path==='/api/v1/recipes'&&method==='POST'){if(metricScope&&b?.metric_code&&!metricScope.includes(b.metric_code))throw new ApiError(422,'METRIC_DISABLED','当前未启用该检测项目');data=await ruleManagement.save(ctx,null,b,key,version);}
       else if(/^\/api\/v1\/recipes\/[^/]+\/versions$/.test(path)&&method==='GET')data=await ruleManagement.versions(actor,path.split('/')[4]);
-      else if(/^\/api\/v1\/recipes\/[^/]+\/versions$/.test(path)&&method==='POST')data=await ruleManagement.save(ctx,path.split('/')[4],b,key,version);
+      else if(/^\/api\/v1\/recipes\/[^/]+\/versions$/.test(path)&&method==='POST'){if(metricScope&&b?.metric_code&&!metricScope.includes(b.metric_code))throw new ApiError(422,'METRIC_DISABLED','当前未启用该检测项目');data=await ruleManagement.save(ctx,path.split('/')[4],b,key,version);}
       else if(/^\/api\/v1\/recipes\/[^/]+\/status$/.test(path)&&method==='POST')data=await ruleManagement.setStatus(ctx,path.split('/')[4],b,key,version);
-      else if(path==='/api/v1/catalog'&&method==='GET')data={...await catalog.list(actor.factory),recipes:await rules.list(actor.factory)};
+      else if(path==='/api/v1/catalog'&&method==='GET')data=filterCatalogPayload({...await catalog.list(actor.factory),recipes:await rules.list(actor.factory)});
       else if(/^\/api\/v1\/spool-summaries\/[^/]+$/.test(path)&&method==='GET')data=await transaction(async db=>{
        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
        const scope=await tasks.spoolScope(actor,path.split('/')[4],db);
@@ -233,7 +328,8 @@ class ApiController{
       });
       else if(path==='/api/v1/operations/overview'&&method==='GET')data=await transaction(async db=>{
        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-       const active=await productionQueries.runningTasks(actor,db),connections=await measurements.status(actor,db),latest=await measurements.taskActivity(actor,active.map(t=>t.id),db),as_of=new Date().toISOString();
+       const devScope=currentDeviceMetricScope(),allowedDevs=devScope?new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id)):null;
+       const active=await productionQueries.runningTasks(actor,db),allConn=await measurements.status(actor,db),connections=allowedDevs?allConn.filter((c:any)=>allowedDevs.has(c.device_id)):allConn,latest=await measurements.taskActivity(actor,active.map(t=>t.id),db),as_of=new Date().toISOString();
        return {as_of,connections,tasks:active.map(t=>({...t,activity:taskActivity(t,connections.find(c=>c.device_id===t.device_id),latest.find(a=>a.task_id===t.id),as_of)}))};
       });
       else if(/^\/api\/v1\/task-activity\/[^/]+$/.test(path)&&method==='GET'){
@@ -252,6 +348,7 @@ class ApiController{
       else if(/^\/api\/v1\/discovery-profiles\/[^/]+$/.test(path)&&method==='POST')data=await production.configure(ctx,path.split('/')[4],b,key,version);
       else if(/^\/api\/v1\/spools\/[^/:]+:edit$/.test(path)&&method==='POST')data=await production.editSpool(ctx,path.split('/')[4].split(':')[0],b,key,version);
       else if(/^\/api\/v1\/tasks\/[^/]+:reassociate$/.test(path)&&method==='POST')data=await associations.correct(ctx,path.split('/')[4].split(':')[0],b,key,version);
+      else if(/^\/api\/v1\/tasks\/[^/]+:production-info$/.test(path)&&method==='POST')data=await associations.updateProductionInfo(ctx,path.split('/')[4].split(':')[0],b,key,version);
       else if(/^\/api\/v1\/task-associations\/[^/]+$/.test(path)&&method==='GET')data=await associations.history(actor,path.split('/')[4]);
       else if(/^\/api\/v1\/task-details\/[^/]+$/.test(path)&&method==='GET'){const id=path.split('/')[4];data={...await production.taskDetail(actor,id),measurements:await measurements.taskSummary(actor,id)};}
       else if(/^\/api\/v1\/work-orders\/[^/]+\/specifications$/.test(path)&&method==='POST')data=await workOrders.specifications(ctx,path.split('/')[4],b,key);
@@ -259,7 +356,7 @@ class ApiController{
       else if(path==='/api/v1/work-orders'&&method==='POST')data=await tasks.createWorkOrder(ctx,b,key);
       else if(/^\/api\/v1\/work-orders\/[^/:]+:delete$/.test(path)&&method==='POST')data=await workOrders.remove(ctx,path.split('/')[4].split(':')[0],b,key);
       else if(path==='/api/v1/spools'&&method==='POST')data=await tasks.createSpool(ctx,b,key);
-      else if(path==='/api/v1/tasks'&&method==='POST')data=await tasks.create(ctx,b,key);
+      else if(path==='/api/v1/tasks'&&method==='POST'){if(metricScope&&b?.metric_code&&!metricScope.includes(b.metric_code))throw new ApiError(422,'METRIC_DISABLED','当前未启用该检测项目');data=await tasks.create(ctx,b,key);}
       else if(['/api/v1/work-orders','/api/v1/spools','/api/v1/tasks'].includes(path)&&method==='GET')data=paged(await tasks.list(actor,path.endsWith('work-orders')?'work_order':path.endsWith('spools')?'cable_spool':'inspection_task',p.limit+1,p.after),p.limit);
       else if(/^\/api\/v1\/tasks\/[^/:]+:(start|end)$/.test(path)&&method==='POST'){
         const [id,action]=path.split('/')[4].split(':');
@@ -294,11 +391,13 @@ class ApiController{
       else if((path==='/api/v1/measurements/import:submit'||path==='/api/v1/measurements/import/submit')&&method==='POST')data=await measurementImport.submit(ctx,b,alarms);
       else if(path==='/api/v1/measurements'&&method==='GET')data=await measurements.query(actor,req.query as Record<string,string>);
       else if(/^\/api\/v1\/measurements\/[^/]+$/.test(path)&&method==='GET')data=await measurements.detail(actor,path.split('/')[4]);
-      else if(path==='/api/v1/device-status'&&method==='GET')data=await measurements.status(actor);
+      else if(path==='/api/v1/device-status'&&method==='GET'){const devScope=currentDeviceMetricScope(),rows=await measurements.status(actor);if(devScope){const allowed=new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id));data=rows.filter((r:any)=>allowed.has(r.device_id));}else data=rows;}
       else if(path==='/api/v1/audit-events'&&method==='GET')data=paged(await identity.audits(actor,p.limit+1,p.after),p.limit);
       else if(path==='/api/v1/ingestion-batches'&&method==='GET'){allow(actor,'audit:read');data=paged(await measurements.batches(actor,p.limit+1,p.after),p.limit);}
       else if(/^\/api\/v1\/ingestion-batches\/[^/]+$/.test(path)&&method==='GET'){allow(actor,'audit:read');data=await measurements.batch(actor,path.split('/')[4]);}
       else throw new ApiError(501,'FEATURE_NOT_IMPLEMENTED','此功能尚未在B1阶段开通');
+      return data;
+      });
      }
     }
    }

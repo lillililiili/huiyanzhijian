@@ -26,7 +26,7 @@ test("hash parsing keeps the query and treats an empty hash as login", () => {
   expect(detection.raw).toBe("detection?metric=foo&task=T20261009001");
   expect(detection.params.get("metric")).toBe("foo");
   expect(detection.params.get("task")).toBe("T20261009001");
-  expect([...knownRoutes].sort()).toEqual([...routeNames,"workorders"].sort());
+  expect([...knownRoutes].sort()).toEqual([...routeNames,"workorders","initialization"].sort());
   expect(knownRoutes.has("about")).toBe(false);
 });
 

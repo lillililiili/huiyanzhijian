@@ -115,7 +115,7 @@
       "source": "设备自动采集",
       "lastSeen": "2026-10-09 14:30:00",
       "calibration": "2026-12-31",
-      "model": "HY-JX",
+      "model": "WIE-TS-3220",
       "image": "assets/images/device-jx.png",
       "ip": "192.168.10.102"
     },

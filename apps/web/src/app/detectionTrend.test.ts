@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { compactDecimal, detectionLimit } from '../live/detectionDisplay';
+import { compactDecimal, detectionLimit, formatMeasuredValue } from '../live/detectionDisplay';
 import { detectionTrendOption } from '../live/detectionTrend';
 import type { Measurement, Rule } from '../live/api';
 
@@ -12,6 +12,12 @@ test('display removes only trailing zeros and preserves every nonzero digit',()=
  expect(compactDecimal('0.0000000001')).toBe('0.0000000001');
  expect(compactDecimal('12345678901234567890.12345000')).toBe('12345678901234567890.12345');
  expect(compactDecimal(null)).toBe('—');
+ expect(formatMeasuredValue('3.4000000000')).toBe('3.40');
+ expect(formatMeasuredValue('3')).toBe('3.00');
+ expect(formatMeasuredValue('3.4260000000')).toBe('3.426');
+ expect(formatMeasuredValue('0.0000000001')).toBe('0.0000000001');
+ expect(formatMeasuredValue('3.4000000000', 3)).toBe('3.400');
+ expect(formatMeasuredValue(null)).toBe('—');
 });
 test('limits retain frozen boundaries and absent rules stay collection-only',()=>{
  expect(detectionLimit(rule,'mm')).toBe('≤ 3 mm');

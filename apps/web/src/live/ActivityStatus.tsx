@@ -9,7 +9,7 @@ export const samplingNames:Record<string,string>={NO_DATA:'尚无采样',RECENT_
 
 function FormattedReceivedTime({iso}:{iso:string}){
   const full=labelTime(iso);
-  const m=full.match(/^(\d{4})-(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(\.\d+)?(\s+北京时间)?$/);
+  const m=full.match(/^(\d{4})-(\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})(\.\d+)?$/);
   if(!m)return <span title={full}>{full}</span>;
   const [,,,clock,fraction]=m;
   return (

@@ -27,11 +27,11 @@ const pages: Array<[string, string, string]> = [
   ["analytics", "质量统计分析", "质量统计分析"],
   ["reports", "质量报告管理", "质量报告管理"],
   ["report", "报告预览与导出", "报告预览与导出"],
-  ["metrics", "三项检测指标", "三项检测指标配置"],
+  ["metrics", "四项检测指标", "三项检测指标配置"],
   ["recipes", "配方与判定规则", "配方与判定规则"],
   ["templates", "报告模板配置", "报告模板配置"],
   ["devices", "设备档案", "设备档案"],
-  ["connections", "数据接入配置", "数据接入配置"],
+  ["connections", "数据导入配置", "数据接入配置"],
   ["mes", "MES接口配置", "MES 接口配置"],
   ["sync", "同步监控", "MES 同步监控"],
   ["users", "用户角色与权限", "用户角色与权限"],
@@ -184,7 +184,7 @@ test("a missing account does not open a session", () => {
   setValue(required("#login-account"), "nobody");
   setValue(required("#login-password"), "demo1234");
   submitLogin();
-  expect(document.querySelector(".login-form .form-error")?.textContent).toBe("账号不存在或已停用，请选择演示身份。");
+  expect(document.querySelector(".login-form .form-error")?.textContent).toBe("账号不存在或已停用，请选择登录身份。");
   expect(getSession()).toBeNull();
   expect(window.location.hash).toBe("#login");
   expect(required("#login-password").getAttribute("minlength")).toBe("4");
@@ -228,7 +228,7 @@ test("logout records the audit before clearing the session", () => {
   const store = renderApp("#dashboard", admin);
   act(() => { required(".avatar").click(); });
   expect(document.querySelector(".drawer h2")?.textContent).toBe("当前账户");
-  expect(document.body.textContent).toContain("当前会话仅用于本地原型的操作权限演示。");
+  expect(document.body.textContent).toContain("当前为本地预览会话。");
   expect(document.querySelector(".drawer .badge")?.textContent).toBe("系统管理员");
   expect(document.querySelector(".drawer .badge")?.className).toContain("blue");
   const logout = [...document.querySelectorAll("button")].find(button => button.textContent?.includes("退出登录"));
@@ -239,7 +239,7 @@ test("logout records the audit before clearing the session", () => {
   expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   expect(document.body.textContent).toContain("欢迎登录");
   const entry = store.getState().audits.find(item => item.action === "退出登录");
-  expect(entry?.detail).toBe("退出本地演示会话");
+  expect(entry?.detail).toBe("退出本地预览会话");
   expect(entry?.actor).toBe("质量管理员");
   expect(entry?.role).toBe("admin");
 });
@@ -249,13 +249,12 @@ test("the contact dialog and login footer keep the prototype copy", () => {
   const footer = required(".login-bottom").textContent || "";
   expect(footer).toContain("山东沉积岩信息科技有限公司");
   expect(footer).toContain("慧眼智检 · 质见未来");
-  expect(footer).toContain("设备外观参考产品手册");
-  expect(footer).toContain("localhost 与 127.0.0.1 是不同的存储来源");
+  expect(footer).not.toContain("localhost 与 127.0.0.1");
   act(() => {
     [...document.querySelectorAll("button")].find(button => button.textContent === "联系管理员")?.click();
   });
   expect(document.querySelector("#modal-title")?.textContent).toBe("联系管理员");
-  expect(document.body.textContent).toContain("本地原型无需开通真实账号。可选择下方演示身份后登录。");
+  expect(document.body.textContent).toContain("离线预览可选择下方身份后登录。");
   expect(document.body.textContent).toContain("所属机构：山东沉积岩信息科技有限公司");
   expect(document.body.textContent).toContain("admin");
   expect(document.body.textContent).toContain("operator");
@@ -265,9 +264,8 @@ test("the contact dialog and login footer keep the prototype copy", () => {
 
 test("placeholder pages keep sidebar, breadcrumb and heading text apart", () => {
   renderApp("#dashboard", admin);
-  expect(required(".bellbox").getAttribute("aria-label")).toBe("查看待复核报警");
-  act(() => { required(".bellbox").click(); });
-  expect(window.location.hash).toBe("#alarms");
+  expect(document.querySelector(".bellbox")).toBeNull();
+  expect(document.querySelector("a.nav-item[href='#alarms']")).not.toBeNull();
 
   for (const [hash, crumb, heading] of pages) {
     go(hash);

@@ -23,6 +23,6 @@ export function verifySheath(raw:any){
   if(!delay.isInteger()||delay.lt(0)||delay.gt(3600000)||at-bt!==BigInt(delay.toFixed(0))*1000n)return result;
   if(instantMicros(p.aAt)!==at||instantMicros(p.bAt)!==bt||instantMicros(p.targetAt)!==bt||instantMicros(m.sample_time)!==at)return result;
   if(!n(p.delayMs).eq(delay)||!n(p.distanceMm).eq(n(m.distance_mm))||n(p.distanceMm).lte(0)||p.syncRevision!==m.sync_revision||p.meterRecordId!==m.record_id||!p.meterRecordId||p.upstreamGauge!=='B'||!n(p.residualMs).eq(0))return result;
-  return {...result,status:'VERIFIED',value:value.toFixed(10),reason:'中心已核对 A/B 原始尺寸与时间配对；未配置护套质量限值'};
+  return {...result,status:'VERIFIED',value:value.toFixed(10),reason:'中心已核对 A/B 原始尺寸与时间配对；质量结论按护套任务冻结规则判定'};
  }catch{return result;}
 }

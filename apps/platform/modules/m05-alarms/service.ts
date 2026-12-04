@@ -5,6 +5,7 @@ import { pool, transaction } from '../../infrastructure/db';
 import { ApiError, requireValue } from '../../infrastructure/errors';
 import type { Actor, IdentityApi } from '../m00-identity/api';
 import { allow } from '../m00-identity/api';
+import { currentMetricScope } from '../../infrastructure/metric-scope';
 
 export type AlarmBusinessStatus = 'TRIGGERED' | 'ACKNOWLEDGED' | 'HANDLED' | 'VERIFIED_CLOSED';
 export type AlarmDbHandlingState = 'PENDING' | 'PROCESSING' | 'HANDLED' | 'REVIEWED';
@@ -67,6 +68,19 @@ export interface ReviewAlarmDto {
 export class AlarmService {
   constructor(private readonly identity?: IdentityApi) {}
 
+  private async resolveActorName(actor: Actor): Promise<string> {
+    if (typeof (actor as any).name === 'string' && (actor as any).name.trim().length > 0) {
+      return (actor as any).name.trim();
+    }
+    if (this.identity && actor.kind === 'USER' && actor.id !== 'SYSTEM') {
+      const profile = await this.identity.profile(actor).catch(() => null);
+      if (profile?.name) {
+        return profile.username ? `${profile.name}（${profile.username}）` : profile.name;
+      }
+    }
+    return actor.id;
+  }
+
   /**
    * 列表查询（分页与筛选），同时支持 status 与 handling_state，metric 与 metric_code
    */
@@ -85,6 +99,11 @@ export class AlarmService {
     if (filter.lifecycle) {
       conditions.push(`lifecycle = $${idx++}`);
       values.push(filter.lifecycle);
+    }
+    const scope = currentMetricScope();
+    if (scope) {
+      conditions.push(`metric_code = ANY($${idx++}::text[])`);
+      values.push(scope);
     }
     const metric = filter.metric_code || filter.metric;
     if (metric) {
@@ -128,8 +147,13 @@ export class AlarmService {
 
     const rows = (await db.query(sql, values)).rows;
     const more = rows.length > limit;
-    const items = rows.slice(0, limit).map((r) => ({
+    const sliced = rows.slice(0, limit);
+    const actorNames = this.identity
+      ? await this.identity.resolveActors(sliced.map((r) => r.acknowledged_by), db).catch(() => ({} as Record<string, string>))
+      : {};
+    const items = sliced.map((r) => ({
       ...r,
+      acknowledged_by: r.acknowledged_by ? (actorNames[r.acknowledged_by] || r.acknowledged_by) : null,
       status: mapDbToBusinessStatus(r.handling_state),
     }));
 
@@ -163,6 +187,10 @@ export class AlarmService {
     }
 
     const alarm = eventRes.rows[0];
+    const scope = currentMetricScope();
+    if (scope && !scope.includes(alarm.metric_code)) {
+      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '报警事件不存在');
+    }
     const actionsRes = await db.query(
       `SELECT id, action, actor_id, actor_name, from_state, to_state, opinion, evidence_refs,
               to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at
@@ -171,11 +199,23 @@ export class AlarmService {
        ORDER BY occurred_at ASC`,
       [id]
     );
+    const actorNames = this.identity
+      ? await this.identity.resolveActors(
+          [alarm.acknowledged_by, ...actionsRes.rows.flatMap((a) => [a.actor_id, a.actor_name])],
+          db
+        ).catch(() => ({} as Record<string, string>))
+      : {};
 
     return {
       ...alarm,
+      acknowledged_by: alarm.acknowledged_by ? (actorNames[alarm.acknowledged_by] || alarm.acknowledged_by) : null,
       status: mapDbToBusinessStatus(alarm.handling_state),
-      actions: actionsRes.rows,
+      actions: actionsRes.rows.map((a) => ({
+        ...a,
+        actor_name: a.action === 'TRIGGER'
+          ? (a.actor_name || '质量检测引擎')
+          : (actorNames[a.actor_name] || actorNames[a.actor_id] || a.actor_name || a.actor_id),
+      })),
     };
   }
 
@@ -189,6 +229,7 @@ export class AlarmService {
     db: Pick<PoolClient, 'query'> = pool
   ) {
     allow(actor, 'alarms:write', 'USER');
+    const actorName = await this.resolveActorName(actor);
 
     return transaction(async (tx) => {
       // 幂等检查
@@ -224,13 +265,13 @@ export class AlarmService {
              version = version + 1,
              updated_at = $1
          WHERE id = $3`,
-        [now, actor.id, id]
+        [now, actorName, id]
       );
 
       await tx.query(
         `INSERT INTO m05.alarm_action(id, alarm_id, action, actor_id, actor_name, from_state, to_state, opinion, occurred_at, command_key)
          VALUES($1, $2, 'ACKNOWLEDGE', $3, $4, 'PENDING', 'PROCESSING', '操作员已确认看到报警', $5, $6)`,
-        [randomUUID(), id, actor.id, (actor as any).name || actor.id, now, commandKey]
+        [randomUUID(), id, actor.id, actorName, now, commandKey]
       );
 
       const result = {
@@ -238,7 +279,7 @@ export class AlarmService {
         status: 'ACKNOWLEDGED',
         handling_state: 'PROCESSING',
         acknowledged_at: now.toISOString(),
-        acknowledged_by: actor.id,
+        acknowledged_by: actorName,
       };
 
       if (commandKey) {
@@ -265,6 +306,11 @@ export class AlarmService {
   ) {
     allow(actor, 'alarms:write', 'USER');
     requireValue(typeof dto?.opinion === 'string' && dto.opinion.trim().length > 0, 'REQUEST_INVALID', '处置意见不能为空');
+    const actorName = await this.resolveActorName(actor);
+    const planText = typeof dto.action_plan === 'string' && dto.action_plan.trim().length > 0
+      ? `\n【纠正预防方案】${dto.action_plan.trim()}`
+      : '';
+    const fullOpinion = `${dto.opinion.trim()}${planText}`;
 
     return transaction(async (tx) => {
       if (commandKey) {
@@ -301,7 +347,7 @@ export class AlarmService {
              version = version + 1,
              updated_at = $1
          WHERE id = $3`,
-        [now, actor.id, id]
+        [now, actorName, id]
       );
 
       await tx.query(
@@ -311,9 +357,9 @@ export class AlarmService {
           randomUUID(),
           id,
           actor.id,
-          (actor as any).name || actor.id,
+          actorName,
           fromState,
-          dto.opinion.trim(),
+          fullOpinion,
           JSON.stringify(dto.evidence_refs || []),
           now,
           commandKey,
@@ -324,7 +370,7 @@ export class AlarmService {
         id,
         status: 'HANDLED',
         handling_state: 'HANDLED',
-        handled_by: actor.id,
+        handled_by: actorName,
         handled_at: now.toISOString(),
       };
 
@@ -352,6 +398,7 @@ export class AlarmService {
     db: Pick<PoolClient, 'query'> = pool
   ) {
     allow(actor, 'alarms:write', 'USER');
+    const actorName = await this.resolveActorName(actor);
     const opinion = typeof dto?.opinion === 'string' && dto.opinion.trim().length > 0
       ? dto.opinion.trim()
       : '主管复核通过并确认结案归档';
@@ -403,7 +450,7 @@ export class AlarmService {
           randomUUID(),
           id,
           actor.id,
-          (actor as any).name || actor.id,
+          actorName,
           targetState,
           `【主管复核${isApproved ? '结案关闭' : '驳回重办'}】${opinion}`,
           JSON.stringify(dto.evidence_refs || []),
@@ -449,7 +496,7 @@ export class AlarmService {
         status: isApproved ? 'VERIFIED_CLOSED' : 'ACKNOWLEDGED',
         handling_state: targetState,
         lifecycle,
-        reviewed_by: actor.id,
+        reviewed_by: actorName,
         reviewed_at: now.toISOString(),
         approved: isApproved,
       };
@@ -511,7 +558,7 @@ export class AlarmService {
 
       const values = taskId ? [actor.factory, taskId] : [actor.factory];
       const failPoints = (await tx.query(sql, values)).rows;
-      await hydrateMeasurementRows(actor.factory,failPoints);
+      await hydrateMeasurementRows(actor.factory, failPoints, tx);
 
       let createdCount = 0;
       let updatedCount = 0;
@@ -569,8 +616,8 @@ export class AlarmService {
               targetCluster.endPos = posNum;
             }
           }
-          // 峰值更新
-          if (pt.metric_code === 'SHIELD_OVERLAP_RATE') {
+          // 峰值更新（搭盖率与护套厚度均为下限超标，峰值取最薄/最小实测值）
+          if (pt.metric_code === 'SHIELD_OVERLAP_RATE' || pt.metric_code === 'SHEATH_THICKNESS') {
             targetCluster.peakValue = Math.min(targetCluster.peakValue, valNum);
           } else {
             targetCluster.peakValue = Math.max(targetCluster.peakValue, valNum);
@@ -595,9 +642,13 @@ export class AlarmService {
         }
       }
 
-      // 写入或更新数据库
+      // 写入或更新数据库（同一任务同指标存在多段独立超限时，首段沿用原键兼容历史，后续分段追加 SEG 序号）
+      const segCounts = new Map<string, number>();
       for (const cl of clusters) {
-        const baseKey = `ALARM:${cl.deviceId}:${cl.taskId}:${cl.metricCode}`;
+        const groupKey = `${cl.deviceId}:${cl.taskId}:${cl.metricCode}`;
+        const segIdx = (segCounts.get(groupKey) || 0) + 1;
+        segCounts.set(groupKey, segIdx);
+        const baseKey = segIdx === 1 ? `ALARM:${groupKey}` : `ALARM:${groupKey}:SEG${segIdx}`;
         const existing = await tx.query(
           `SELECT * FROM m05.alarm_event
            WHERE factory_id = $1 AND device_id = $2 AND source_alarm_key = $3`,
@@ -622,7 +673,7 @@ export class AlarmService {
               alarmId,
               actor.factory,
               cl.deviceId,
-              cl.taskId,
+              cl.taskId === 'UNKNOWN' ? null : cl.taskId,
               cl.spoolId,
               cl.workOrderId,
               baseKey,
@@ -639,32 +690,58 @@ export class AlarmService {
 
           await tx.query(
             `INSERT INTO m05.alarm_action(id, alarm_id, action, actor_id, actor_name, from_state, to_state, opinion, occurred_at)
-             VALUES($1, $2, 'TRIGGER', 'SYSTEM', '质量检测引擎', NULL, 'PENDING', '连续超限采样毛刺防抖聚合，触发质量报警', $3)`,
+             VALUES($1, $2, 'TRIGGER', 'SYSTEM', '质量检测引擎', NULL, 'PENDING', '连续超限采样自动合并，触发质量报警', $3)`,
             [randomUUID(), alarmId, cl.firstSampleTime]
           );
 
           createdCount++;
         } else {
           const cur = existing.rows[0];
-          // 如果现有报警仍处于活跃未完全归档，更新防抖范围
-          const newCount = Number(cur.sample_count) + cl.sampleCount;
+          // 按 record_id 去重合并连续超限样本，防止重复触发防抖聚类时 sample_count 重复累加
+          const prevSnap = cur.trigger_snapshot && typeof cur.trigger_snapshot === 'object' ? cur.trigger_snapshot : {};
+          const prevRecords: string[] = Array.isArray(prevSnap.records) ? prevSnap.records.map(String) : [];
+          const mergedRecords = Array.from(new Set([...prevRecords, ...cl.records]));
+          const newCount = mergedRecords.length > 0 ? mergedRecords.length : cl.sampleCount;
+          const newStartPos = cl.startPos !== null
+            ? (cur.start_position_m !== null && cur.start_position_m !== undefined
+                ? Math.min(Number(cur.start_position_m), cl.startPos)
+                : cl.startPos)
+            : cur.start_position_m;
           const newEndPos = cl.endPos !== null
-            ? Math.max(Number(cur.end_position_m || 0), cl.endPos)
+            ? (cur.end_position_m !== null && cur.end_position_m !== undefined
+                ? Math.max(Number(cur.end_position_m), cl.endPos)
+                : cl.endPos)
             : cur.end_position_m;
-          const newPeakVal = cl.metricCode === 'SHIELD_OVERLAP_RATE'
+          const isLowerBoundMetric = cl.metricCode === 'SHIELD_OVERLAP_RATE' || cl.metricCode === 'SHEATH_THICKNESS';
+          const newPeakVal = isLowerBoundMetric
             ? Math.min(Number(cur.peak_value), cl.peakValue)
             : Math.max(Number(cur.peak_value), cl.peakValue);
 
-          await tx.query(
-            `UPDATE m05.alarm_event
-             SET sample_count = $1,
-                 end_position_m = $2,
-                 peak_value = $3,
-                 updated_at = now()
-             WHERE id = $4`,
-            [newCount, newEndPos, newPeakVal, cur.id]
-          );
-          updatedCount++;
+          const countChanged = Number(cur.sample_count) !== newCount;
+          const startChanged = (cur.start_position_m === null ? null : Number(cur.start_position_m)) !== (newStartPos === null ? null : Number(newStartPos));
+          const endChanged = (cur.end_position_m === null ? null : Number(cur.end_position_m)) !== (newEndPos === null ? null : Number(newEndPos));
+          const peakChanged = Math.abs(Number(cur.peak_value) - Number(newPeakVal)) > 1e-9;
+          const recordsChanged = prevRecords.length !== mergedRecords.length;
+
+          if (countChanged || startChanged || endChanged || peakChanged || recordsChanged) {
+            const nextSnapshot = {
+              ...prevSnap,
+              records: mergedRecords,
+              initial_count: prevSnap.initial_count ?? cl.sampleCount,
+            };
+            await tx.query(
+              `UPDATE m05.alarm_event
+               SET sample_count = $1,
+                   start_position_m = $2,
+                   end_position_m = $3,
+                   peak_value = $4,
+                   trigger_snapshot = $5,
+                   updated_at = now()
+               WHERE id = $6`,
+              [newCount, newStartPos, newEndPos, newPeakVal, JSON.stringify(nextSnapshot), cur.id]
+            );
+            updatedCount++;
+          }
         }
       }
 

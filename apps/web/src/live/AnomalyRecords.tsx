@@ -13,20 +13,32 @@ import { Note } from "../ui/Note";
 import { PageTitle } from "../ui/PageTitle";
 import { Panel } from "../ui/Panel";
 import { DefectExamples } from "./DefectExamples";
+import { formatMeasuredValue } from "./detectionDisplay";
+import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
 import { DateTimeField, ScopedOptions } from "./UxFields";
 import {
-  environmentLabel,
+  deviceDisplayLabel,
+  labelSecond,
   labelTime,
   names,
+  reasonDisplayLabel,
   ruleText,
+  trimNumber,
   type ApiClient,
   type Measurement,
   type Page,
+  type Person,
   type Task,
   type Workspace
 } from "./api";
 import {
+  ALARM_LIFECYCLE_STAGES,
   actionNames,
+  completedStageCount,
+  formatAlarmActor,
+  formatAlarmOpinion,
+  formatAlarmState,
+  getPendingLifecycleStages,
   handlingStateMeta,
   severityMeta,
   type AlarmAggregateResult,
@@ -34,15 +46,10 @@ import {
   type AlarmItem,
   type AlarmListResponse
 } from "./alarmTypes";
+import { enabledMetricNames, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled } from "../shared/metricScope";
 import "./alarms.css";
 
-const FILTERS = ["metric_code", "task_id", "spool_id", "device_id", "environment", "from", "to"] as const;
-const METRICS = [
-  ["", "全部四项检测"],
-  ["SHIELD_OVERLAP_RATE", names.SHIELD_OVERLAP_RATE],
-  ["WIRE_GAP", names.WIRE_GAP],
-  ["OVALITY", names.OVALITY]
-] as const;
+const FILTERS = ["metric_code", "task_id", "spool_id", "device_id", "from", "to"] as const;
 
 function taskIdOf(record: Measurement) {
   return record.raw_payload.task_id || record.task_id || record.business_context?.task_id || "";
@@ -54,9 +61,23 @@ function measurementUrl(params: URLSearchParams, limit: number) {
   return `/measurements?${query.toString()}`;
 }
 
-export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Workspace; params: URLSearchParams }) {
+function formatAlarmPosition(start?: string | null, end?: string | null): string {
+  if (start == null || end == null) return "无位置数据";
+  const s = Number(start);
+  const e = Number(end);
+  if (Number.isFinite(s) && Number.isFinite(e) && s === e) {
+    return `${trimNumber(start, 2)} m 处`;
+  }
+  return `${trimNumber(start, 2)}m ~ ${trimNumber(end, 2)}m`;
+}
+
+export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; data: Workspace; params: URLSearchParams; user?: Person }) {
+  const canWriteAlarms = !user || user.permissions.includes("alarms:write");
   // 视图切换：'alarms' 为工业级报警工作台（默认），'raw_fails' 为底层原始超限测点
-  const [activeTab, setActiveTab] = useState<"alarms" | "raw_fails">("alarms");
+  const [activeTab, setActiveTab] = useState<"alarms" | "raw_fails">(() => params.get("tab") === "raw_fails" ? "raw_fails" : "alarms");
+  const urlTab = params.get("tab") === "raw_fails" ? "raw_fails" : "alarms";
+  useEffect(() => { setActiveTab(urlTab); }, [urlTab]);
+  const [rawFailTotal, setRawFailTotal] = useState<number | undefined>();
 
   // ===================== M05 工业级报警工作台状态 =====================
   const [alarms, setAlarms] = useState<AlarmItem[]>([]);
@@ -110,6 +131,14 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
 
   useEffect(() => { pageIndex.current = index; }, [index]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    api.request<Page<Measurement>>(measurementUrl(params, 1), undefined, {}, controller.signal)
+      .then(res => { if (!controller.signal.aborted && typeof res?.total === "number") setRawFailTotal(res.total); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [api, url, alarmReload, reload]);
+
   // ===================== 加载 M05 工业级报警列表 =====================
   const loadAlarms = useCallback(async () => {
     if(alarmPending.current)return;const controller=new AbortController();alarmPending.current=controller;
@@ -126,13 +155,13 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
       // 查询当前筛选下的报警
       const res = await api.request<AlarmListResponse>(`/alarms?${q.toString()}`,undefined,{},controller.signal);
       if(controller.signal.aborted)return;
-      setAlarms(res.items || []);
+      setAlarms((res.items || []).filter(a => isMetricEnabled(a.metric_code)));
 
       // 统计各状态的报警数
       try {
         const allRes = await api.request<AlarmListResponse>("/alarms?limit=100",undefined,{},controller.signal);
         if(controller.signal.aborted)return;
-        const allItems = allRes.items || [];
+        const allItems = (allRes.items || []).filter(a => isMetricEnabled(a.metric_code));
         setAlarmKpis({
           pending: allItems.filter(a => a.handling_state === "PENDING").length,
           processing: allItems.filter(a => a.handling_state === "PROCESSING").length,
@@ -166,6 +195,9 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
     try {
       const detail = await api.request<AlarmDetail>(`/alarms/${encodeURIComponent(alarmId)}`);
       setAlarmDetail(detail);
+      if (detail?.handling_state) {
+        setSelectedAlarm(prev => (prev && prev.id === detail.id ? { ...prev, ...detail } : prev));
+      }
     } catch {
       setAlarmDetail(null);
     } finally {
@@ -175,6 +207,7 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
 
   function openAlarmDetail(alarm: AlarmItem) {
     setSelectedAlarm(alarm);
+    setAlarmDetail(null);
     void loadAlarmDetail(alarm.id);
   }
 
@@ -182,10 +215,11 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
   // 1. 操作员确认 (Ack)
   async function handleAck(alarm: AlarmItem) {
     try {
-      await api.request(`/alarms/${encodeURIComponent(alarm.id)}:ack`, {});
-      setAggregateMsg(`已确认报警 ${alarm.id}，状态流转为处置中`);
+      const res = await api.request< Partial<AlarmItem> >(`/alarms/${encodeURIComponent(alarm.id)}:ack`, {});
+      setAggregateMsg(`已确认报警 ${shortIdText(alarm.id)}，状态流转为处置中`);
+      setSelectedAlarm(prev => (prev && prev.id === alarm.id ? { ...prev, ...res, handling_state: res?.handling_state || "PROCESSING" } : prev));
       setAlarmReload(v => v + 1);
-      if (selectedAlarm?.id === alarm.id) void loadAlarmDetail(alarm.id);
+      if (selectedAlarm?.id === alarm.id) await loadAlarmDetail(alarm.id);
     } catch (cause) {
       alert(cause instanceof Error ? cause.message : "确认操作失败");
     }
@@ -194,55 +228,58 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
   // 2. 登记处置整改意见 (Handle)
   async function submitHandle(formData: FormData) {
     if (!handleModalAlarm) return;
+    const targetId = handleModalAlarm.id;
     const opinion = String(formData.get("opinion") || "").trim();
     const actionPlan = String(formData.get("action_plan") || "").trim();
-    const evidenceName = String(formData.get("evidence_name") || "").trim();
-    const evidenceUrl = String(formData.get("evidence_url") || "").trim();
 
     if (!opinion) {
       throw new Error("请填写具体的处置意见说明");
     }
 
-    const evidenceRefs = evidenceName && evidenceUrl ? [{ name: evidenceName, url: evidenceUrl }] : undefined;
-
-    await api.request(`/alarms/${encodeURIComponent(handleModalAlarm.id)}:handle`, {
+    await api.request(`/alarms/${encodeURIComponent(targetId)}:handle`, {
       opinion,
-      action_plan: actionPlan || undefined,
-      evidence_refs: evidenceRefs
+      action_plan: actionPlan || undefined
     });
 
-    setAggregateMsg(`报警 ${handleModalAlarm.id} 处置登记完成，已进入待主管复核`);
+    setAggregateMsg(`报警 ${shortIdText(targetId)} 处置登记完成，已进入待主管复核`);
     setHandleModalAlarm(null);
+    setSelectedAlarm(prev => (prev && prev.id === targetId ? { ...prev, handling_state: "HANDLED" } : prev));
     setAlarmReload(v => v + 1);
-    if (selectedAlarm?.id === handleModalAlarm.id) void loadAlarmDetail(handleModalAlarm.id);
+    if (selectedAlarm?.id === targetId) await loadAlarmDetail(targetId);
   }
 
   // 3. 主管复核审批 (Review)
   async function submitReview(formData: FormData) {
     if (!reviewModalAlarm) return;
+    const targetId = reviewModalAlarm.id;
     const opinion = String(formData.get("opinion") || "").trim();
     if (!opinion) {
       throw new Error("请填写复核意见说明");
     }
 
-    await api.request(`/alarms/${encodeURIComponent(reviewModalAlarm.id)}:review`, {
+    await api.request(`/alarms/${encodeURIComponent(targetId)}:review`, {
       approved: reviewApproved,
       opinion
     });
 
-    setAggregateMsg(`报警 ${reviewModalAlarm.id} 复核完成（结论：${reviewApproved ? "复核通过结案" : "驳回重提"}）`);
+    setAggregateMsg(`报警 ${shortIdText(targetId)} 复核完成（结论：${reviewApproved ? "复核通过结案" : "驳回重提"}）`);
     setReviewModalAlarm(null);
+    setSelectedAlarm(prev => (prev && prev.id === targetId ? {
+      ...prev,
+      handling_state: reviewApproved ? "REVIEWED" : "PROCESSING",
+      lifecycle: reviewApproved ? "RECOVERED" : prev.lifecycle
+    } : prev));
     setAlarmReload(v => v + 1);
-    if (selectedAlarm?.id === reviewModalAlarm.id) void loadAlarmDetail(reviewModalAlarm.id);
+    if (selectedAlarm?.id === targetId) await loadAlarmDetail(targetId);
   }
 
-  // 4. 手动触发超限点防抖聚合
+  // 4. 手动触发超限点合并
   async function handleAggregate() {
     setAggregating(true);
     setAggregateMsg("");
     try {
       const res = await api.request<AlarmAggregateResult>("/alarms:aggregate", {});
-      setAggregateMsg(`防抖聚类完成：已分析 ${res.total_fail_points} 个超限测点，新建 ${res.created_alarms} 个报警，更新 ${res.updated_alarms} 个报警`);
+      setAggregateMsg(`超限报警合并完成：已分析 ${res.total_fail_points} 个超限测点，新建 ${res.created_alarms} 个报警，更新 ${res.updated_alarms} 个报警`);
       setAlarmReload(v => v + 1);
     } catch (cause) {
       alert(cause instanceof Error ? cause.message : "触发报警聚合失败");
@@ -331,24 +368,29 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
   function submitFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = new URLSearchParams();
+    query.set("tab", "raw_fails");
     new FormData(event.currentTarget).forEach((value, key) => {
       if (String(value)) query.set(key, String(value));
     });
     navigate(`alarms?${query.toString()}`);
   }
 
-  const simulatedCount = rows.filter(record => record.raw_payload.data_environment === "SIMULATED").length;
-  const realCount = rows.filter(record => record.raw_payload.data_environment === "REAL").length;
+  const affectedTaskCount = new Set(rows.map(taskIdOf).filter(Boolean)).size;
   const selectedTaskId = selected ? taskIdOf(selected) : "";
   const selectedTask = selectedTaskId ? data.tasks.find(task => task.id === selectedTaskId) : undefined;
-  const currentRoute = `alarms?${params.toString()}`;
+  const currentParams = new URLSearchParams(params);
+  if (activeTab === "raw_fails") currentParams.set("tab", "raw_fails");
+  else currentParams.delete("tab");
+  const currentRoute = currentParams.toString() ? `alarms?${currentParams.toString()}` : "alarms";
+  const hasAlarmFilters = Boolean(alarmFilterState || alarmFilterSeverity || alarmFilterMetric || alarmFilterDevice || alarmFilterLifecycle);
+  const hasRawFilters = FILTERS.some(key => Boolean(params.get(key))) || params.get("limit") === "50" || params.get("limit") === "100";
   const totalPages = typeof total === "number" ? Math.max(1, Math.ceil(total / limit)) : null;
 
   return (
     <>
       <PageTitle
         title="报警事件"
-        subtitle="M05 工业级报警工作台：基于缺陷区段防抖聚类，提供操作员确认、处置登记与主管复核全闭环管理"
+        subtitle="超限缺陷区段自动合并，支持操作员确认、处置登记与主管复核闭环管理"
         actions={
           <>
             <Button disabled={alarmLoading || busy} onClick={() => { setAlarmReload(v => v + 1); setReload(v => v + 1); }}>
@@ -357,9 +399,9 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
             <Button onClick={() => setAutoRefresh(v => !v)}>
               {autoRefresh ? "暂停自动刷新" : "开启自动刷新"}
             </Button>
-            {activeTab === "alarms" && (
+            {activeTab === "alarms" && canWriteAlarms && (
               <Button primary disabled={aggregating} onClick={() => void handleAggregate()}>
-                {aggregating ? "正在聚合..." : "触发防抖聚类"}
+                {aggregating ? "正在合并..." : "重新合并报警"}
               </Button>
             )}
           </>
@@ -382,14 +424,14 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
           className={activeTab === "alarms" ? "active" : ""}
           onClick={() => setActiveTab("alarms")}
         >
-          工业级报警事件（M05 聚类工作台 · {alarms.length}）
+          报警事件（{alarms.length}）
         </button>
         <button
           type="button"
           className={activeTab === "raw_fails" ? "active" : ""}
           onClick={() => setActiveTab("raw_fails")}
         >
-          原始超限测点明细（FAIL 采样点记录 · {typeof total === "number" ? total : rows.length}）
+          超限采样明细{typeof total === "number" ? `（${total}）` : typeof rawFailTotal === "number" ? `（${rawFailTotal}）` : ""}
         </button>
       </div>
 
@@ -398,102 +440,114 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
         <>
           <div className="alarm-kpis">
             <Kpi
-              label="待确认响应 (PENDING)"
+              label="待确认响应"
               value={alarmKpis.pending}
               note="新触发的缺陷报警，操作员需优先响应"
               icon="alert-triangle"
               tone={alarmKpis.pending > 0 ? "red" : "neutral"}
             />
             <Kpi
-              label="正在排查处置 (PROCESSING)"
+              label="正在排查处置"
               value={alarmKpis.processing}
               note="已确认看到，正在现场排查并登记方案"
               icon="activity"
               tone={alarmKpis.processing > 0 ? "amber" : "neutral"}
             />
             <Kpi
-              label="待主管复核 (HANDLED)"
+              label="待主管复核"
               value={alarmKpis.handled}
               note="已提交纠正措施，等待质量主管审批结案"
               icon="clock"
               tone={alarmKpis.handled > 0 ? "blue" : "neutral"}
             />
             <Kpi
-              label="已复核结案 (REVIEWED)"
+              label="已复核结案"
               value={alarmKpis.reviewed}
-              note="已完整闭环并归档的工业报警"
-              icon="check-circle"
+              note="已完整闭环并归档的报警事件"
+              icon="check"
               tone="green"
             />
           </div>
 
-          <div className="filters">
-            <Field label="处理状态">
-              <select value={alarmFilterState} onChange={e => setAlarmFilterState(e.target.value)}>
-                <option value="">全部状态</option>
-                <option value="PENDING">待确认 (PENDING)</option>
-                <option value="PROCESSING">处置中 (PROCESSING)</option>
-                <option value="HANDLED">待主管复核 (HANDLED)</option>
-                <option value="REVIEWED">已结案 (REVIEWED)</option>
-              </select>
-            </Field>
-            <Field label="严重级别">
-              <select value={alarmFilterSeverity} onChange={e => setAlarmFilterSeverity(e.target.value)}>
-                <option value="">全部严重度</option>
-                <option value="CRITICAL">严重缺陷 (CRITICAL)</option>
-                <option value="FATAL">致命超标 (FATAL)</option>
-                <option value="WARN">超限警告 (WARN)</option>
-                <option value="INFO">工艺提示 (INFO)</option>
-              </select>
-            </Field>
-            <Field label="检测项目">
-              <select value={alarmFilterMetric} onChange={e => setAlarmFilterMetric(e.target.value)}>
-                <option value="">全部检测项</option>
-                <option value="SHIELD_OVERLAP_RATE">{names.SHIELD_OVERLAP_RATE}</option>
-                <option value="WIRE_GAP">{names.WIRE_GAP}</option>
-                <option value="OVALITY">{names.OVALITY}</option>
-              </select>
-            </Field>
-            <Field label="监控设备">
-              <select value={alarmFilterDevice} onChange={e => setAlarmFilterDevice(e.target.value)}>
-                <option value="">全部设备</option>
-                {data.catalog.device.map(d => (
-                  <option key={d.id} value={d.id}>{d.id} · {names[d.metric_code] || d.metric_code}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="生命周期">
-              <select value={alarmFilterLifecycle} onChange={e => setAlarmFilterLifecycle(e.target.value)}>
-                <option value="">全部生命周期</option>
-                <option value="ACTIVE">活动中 (ACTIVE)</option>
-                <option value="RECOVERED">已自动恢复 (RECOVERED)</option>
-              </select>
-            </Field>
-            <div className="row">
-              <Button onClick={() => void loadAlarms()}>应用筛选</Button>
-              <Button
-                onClick={() => {
-                  setAlarmFilterState("");
-                  setAlarmFilterSeverity("");
-                  setAlarmFilterMetric("");
-                  setAlarmFilterDevice("");
-                  setAlarmFilterLifecycle("");
-                }}
-              >
-                重置
-              </Button>
-            </div>
-          </div>
+          {(() => {
+            const alarmMetricOptions = Object.entries(enabledMetricNames()).filter(([code]) => code !== "SHEATH_THICKNESS" || isMetricEnabled("SHEATH_THICKNESS"));
+            const alarmDeviceOptions = data.catalog.device.filter(d => isDeviceMetricEnabled(d.metric_code));
+            const showAlarmMetric = isAllMetricsEnabled() || alarmMetricOptions.length > 1 || Boolean(alarmFilterMetric);
+            const showAlarmDevice = isAllMetricsEnabled() || alarmDeviceOptions.length > 1 || Boolean(alarmFilterDevice);
+            return (
+              <div className="filters">
+                <Field label="处理状态">
+                  <select value={alarmFilterState} onChange={e => setAlarmFilterState(e.target.value)}>
+                    <option value="">全部状态</option>
+                    <option value="PENDING">待确认</option>
+                    <option value="PROCESSING">处置中</option>
+                    <option value="HANDLED">待主管复核</option>
+                    <option value="REVIEWED">已结案</option>
+                  </select>
+                </Field>
+                <Field label="严重级别">
+                  <select value={alarmFilterSeverity} onChange={e => setAlarmFilterSeverity(e.target.value)}>
+                    <option value="">全部严重度</option>
+                    <option value="CRITICAL">严重缺陷</option>
+                    <option value="FATAL">致命超标</option>
+                    <option value="WARN">超限警告</option>
+                    <option value="INFO">工艺提示</option>
+                  </select>
+                </Field>
+                {showAlarmMetric && (
+                  <Field label="检测项目">
+                    <select value={alarmFilterMetric} onChange={e => setAlarmFilterMetric(e.target.value)}>
+                      <option value="">全部检测项</option>
+                      {alarmMetricOptions.map(([code, label]) => (
+                        <option key={code} value={code}>{label}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                {showAlarmDevice && (
+                  <Field label="监控设备">
+                    <select value={alarmFilterDevice} onChange={e => setAlarmFilterDevice(e.target.value)}>
+                      <option value="">全部设备</option>
+                      {alarmDeviceOptions.map(d => (
+                        <option key={d.id} value={d.id}>{deviceDisplayLabel(data, d.id)} · {names[d.metric_code] || d.metric_code}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                <Field label="生命周期">
+                  <select value={alarmFilterLifecycle} onChange={e => setAlarmFilterLifecycle(e.target.value)}>
+                    <option value="">全部生命周期</option>
+                    <option value="ACTIVE">活动中</option>
+                    <option value="RECOVERED">已自动恢复</option>
+                  </select>
+                </Field>
+                <div className="row">
+                  <Button
+                    disabled={!hasAlarmFilters}
+                    onClick={() => {
+                      setAlarmFilterState("");
+                      setAlarmFilterSeverity("");
+                      setAlarmFilterMetric("");
+                      setAlarmFilterDevice("");
+                      setAlarmFilterLifecycle("");
+                    }}
+                  >
+                    重置筛选
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
 
           {alarmError && <Note tone="red"><span role="alert">报警查询失败：{alarmError}</span></Note>}
 
           <Panel
             core
             table
-            title="工业级报警事件列表"
+            title="报警事件列表"
             tools={<span className="muted small">{autoRefresh ? "每5秒后台轮询" : "自动刷新已暂停"}</span>}
           >
-            {alarmLoading && !alarms.length && <Note>正在从平台加载工业级报警事件…</Note>}
+            {alarmLoading && !alarms.length && <Note>正在加载报警事件…</Note>}
             {!alarmLoading && !alarms.length && !alarmError && (
               <Note tone="green">当前筛选条件下暂无超限报警事件，产线运行平稳。</Note>
             )}
@@ -504,42 +558,43 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
                 rows={alarms.map(alarm => {
                   const sMeta = severityMeta[alarm.severity] || { label: alarm.severity, tone: "neutral" };
                   const hMeta = handlingStateMeta[alarm.handling_state] || { label: alarm.handling_state, tone: "neutral", desc: "" };
-                  const task = data.tasks.find(t => t.id === alarm.task_id);
+                  const validTaskId = alarm.task_id && alarm.task_id !== "UNKNOWN" ? alarm.task_id : null;
+                  const task = validTaskId ? data.tasks.find(t => t.id === validTaskId) : undefined;
                   const spool = data.spools.find(s => s.id === alarm.spool_id);
                   const order = data.orders.find(o => o.id === alarm.work_order_id);
 
                   const spoolCode = spool?.spool_code || task?.context_snapshot?.spool_code || "—";
                   const orderCode = order?.external_code || task?.context_snapshot?.external_code || "—";
-                  const taskCode = task?.task_code || alarm.task_id || "未关联";
+                  const taskCode = task?.task_code || (validTaskId ? validTaskId.slice(0, 8) : "未关联");
 
                   return [
                     <div key="id">
-                      <strong style={{ fontFamily: "monospace" }}>{alarm.id}</strong>
+                      <ShortIdCopy value={alarm.id} />
                       <div className="alarm-badge-group" style={{ marginTop: "3px" }}>
                         <Badge tone={sMeta.tone}>{sMeta.label}</Badge>
                       </div>
                     </div>,
                     <div key="metric">
                       <strong>{names[alarm.metric_code] || alarm.metric_code}</strong>
-                      <div className="small muted">{alarm.device_id}</div>
+                      <div className="small muted">{deviceDisplayLabel(data, alarm.device_id)}</div>
                     </div>,
                     <div key="section">
                       <span className="alarm-pos-tag">
-                        {Number(alarm.start_position_m).toFixed(2)}m ~ {Number(alarm.end_position_m).toFixed(2)}m
+                        {formatAlarmPosition(alarm.start_position_m, alarm.end_position_m)}
                       </span>
                       <div className="small muted" style={{ marginTop: "2px" }}>
                         共包含 {alarm.sample_count} 个超限测点
                       </div>
-                      <div className="alarm-peak-val" style={{ marginTop: "2px" }}>
-                        峰值: {Number(alarm.peak_value).toFixed(4)} {alarm.unit}
+                      <div className="alarm-peak-val" style={{ marginTop: "2px", whiteSpace: "nowrap" }}>
+                        峰值: {trimNumber(alarm.peak_value, 4)} {alarm.unit}
                       </div>
                     </div>,
                     <div key="context">
                       <div>盘: {spoolCode}</div>
                       <div className="small muted">单: {orderCode}</div>
                       <div className="small">
-                        {alarm.task_id ? (
-                          <HashLink route={`task?id=${encodeURIComponent(alarm.task_id)}&back=${encodeURIComponent(currentRoute)}`}>
+                        {validTaskId ? (
+                          <HashLink route={`task?id=${encodeURIComponent(validTaskId)}&back=${encodeURIComponent(currentRoute)}`}>
                             {taskCode}
                           </HashLink>
                         ) : "—"}
@@ -554,23 +609,23 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
                       </div>
                     </div>,
                     <div key="time">
-                      <div>{labelTime(alarm.triggered_at)}</div>
+                      <div title={labelTime(alarm.triggered_at)}>{labelSecond(alarm.triggered_at)}</div>
                       <div className="small muted">
-                        {alarm.acknowledged_by ? `确认人: ${alarm.acknowledged_by}` : "尚未确认"}
+                        {alarm.acknowledged_by ? `确认人: ${formatAlarmActor(alarm.acknowledged_by)}` : "尚未确认"}
                       </div>
                     </div>,
                     <div key="actions" className="alarm-actions-cell">
-                      {alarm.handling_state === "PENDING" && (
+                      {canWriteAlarms && alarm.handling_state === "PENDING" && (
                         <Button primary onClick={() => void handleAck(alarm)}>
                           一键确认
                         </Button>
                       )}
-                      {alarm.handling_state === "PROCESSING" && (
+                      {canWriteAlarms && alarm.handling_state === "PROCESSING" && (
                         <Button primary onClick={() => setHandleModalAlarm(alarm)}>
                           登记处置
                         </Button>
                       )}
-                      {alarm.handling_state === "HANDLED" && (
+                      {canWriteAlarms && alarm.handling_state === "HANDLED" && (
                         <Button primary onClick={() => { setReviewModalAlarm(alarm); setReviewApproved(true); }}>
                           主管复核
                         </Button>
@@ -585,9 +640,206 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
             )}
           </Panel>
 
-          {/* 登记处置弹窗 */}
+          {/* 报警详情与审计时间线抽屉 */}
+          {(() => {
+            const activeAlarm = alarmDetail && selectedAlarm && alarmDetail.id === selectedAlarm.id ? alarmDetail : selectedAlarm;
+            const activeTaskId = activeAlarm?.task_id && activeAlarm.task_id !== "UNKNOWN" ? activeAlarm.task_id : null;
+            const activeTask = activeTaskId ? data.tasks.find(t => t.id === activeTaskId) : undefined;
+            const activeSpool = activeAlarm ? data.spools.find(s => s.id === activeAlarm.spool_id) : undefined;
+            const activeOrder = activeAlarm ? data.orders.find(o => o.id === activeAlarm.work_order_id) : undefined;
+            const activeSpoolCode = activeSpool?.spool_code || activeTask?.context_snapshot?.spool_code || "—";
+            const activeOrderCode = activeOrder?.external_code || activeTask?.context_snapshot?.external_code || "—";
+            const activeTaskCode = activeTask?.task_code || (activeTaskId ? activeTaskId.slice(0, 8) : null);
+            const doneSteps = activeAlarm ? completedStageCount(activeAlarm.handling_state) : 0;
+            const pendingStages = activeAlarm ? getPendingLifecycleStages(activeAlarm.handling_state) : [];
+            const occurredActions = alarmDetail && activeAlarm && alarmDetail.id === activeAlarm.id ? (alarmDetail.actions || []) : [];
+
+            return (
+              <Drawer title={activeAlarm ? `报警事件详情 · ${shortIdText(activeAlarm.id)}` : "报警事件详情"} open={!!activeAlarm} onClose={() => { setSelectedAlarm(null); setAlarmDetail(null); }}>
+                {activeAlarm && (
+                  <>
+                    <div className="measurement-drawer-head">
+                      <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+                        <Badge tone={severityMeta[activeAlarm.severity]?.tone || "neutral"}>
+                          {severityMeta[activeAlarm.severity]?.label || activeAlarm.severity}
+                        </Badge>
+                        <Badge tone={handlingStateMeta[activeAlarm.handling_state]?.tone || "neutral"}>
+                          {handlingStateMeta[activeAlarm.handling_state]?.label || activeAlarm.handling_state}
+                        </Badge>
+                        <Badge tone={activeAlarm.lifecycle === "ACTIVE" ? "red" : "green"}>
+                          {activeAlarm.lifecycle === "ACTIVE" ? "活动中" : "已自动恢复"}
+                        </Badge>
+                      </div>
+                      <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
+                        {canWriteAlarms && activeAlarm.handling_state === "PENDING" && (
+                          <Button primary onClick={() => void handleAck(activeAlarm)}>
+                            一键确认报警
+                          </Button>
+                        )}
+                        {canWriteAlarms && activeAlarm.handling_state === "PROCESSING" && (
+                          <Button primary onClick={() => setHandleModalAlarm(activeAlarm)}>
+                            登记处置方案
+                          </Button>
+                        )}
+                        {canWriteAlarms && activeAlarm.handling_state === "HANDLED" && (
+                          <Button primary onClick={() => { setReviewModalAlarm(activeAlarm); setReviewApproved(true); }}>
+                            主管复核审批
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="measurement-drawer-meta">
+                      <div className="meta-item">
+                        <span className="muted small">报警编号 / 设备</span>
+                        <div>
+                          <ShortIdCopy value={activeAlarm.id} /> · {deviceDisplayLabel(data, activeAlarm.device_id)}
+                        </div>
+                      </div>
+                      <div className="meta-item">
+                        <span className="muted small">缺陷区段 / 超限峰值</span>
+                        <div>
+                          <strong>{formatAlarmPosition(activeAlarm.start_position_m, activeAlarm.end_position_m)}</strong>
+                          {" · "}{activeAlarm.sample_count} 点 · <strong className="text-red">{trimNumber(activeAlarm.peak_value, 4)} {activeAlarm.unit}</strong>
+                        </div>
+                      </div>
+                      <div className="meta-item">
+                        <span className="muted small">关联追溯</span>
+                        <div>
+                          {activeSpoolCode}{activeOrderCode !== "—" ? ` · ${activeOrderCode}` : ""} · {activeTaskId ? <HashLink route={`task?id=${encodeURIComponent(activeTaskId)}&back=${encodeURIComponent(currentRoute)}`}>{activeTaskCode}</HashLink> : "未关联任务"}
+                          {activeTaskId && (
+                            <>
+                              {" · "}
+                              <HashLink route={`history?task_id=${encodeURIComponent(activeTaskId)}&quality=FAIL&return_to=${encodeURIComponent(currentRoute)}`}>
+                                查看超限测点
+                              </HashLink>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {activeAlarm.acknowledged_at && (
+                        <div className="meta-item">
+                          <span className="muted small">确认时间 / 确认人</span>
+                          <div title={labelTime(activeAlarm.acknowledged_at)}>
+                            {labelSecond(activeAlarm.acknowledged_at)}（{formatAlarmActor(activeAlarm.acknowledged_by, null, activeAlarm.device_id)}）
+                          </div>
+                        </div>
+                      )}
+                      {activeAlarm.recovered_at && (
+                        <div className="meta-item">
+                          <span className="muted small">自动恢复时间</span>
+                          <div title={labelTime(activeAlarm.recovered_at)}>{labelSecond(activeAlarm.recovered_at)}</div>
+                        </div>
+                      )}
+                    </div>
+
+                    <h4 style={{ marginTop: "4px", marginBottom: "0" }}>报警处置生命周期轨迹（时间线）</h4>
+
+                    {/* 四阶闭环进度总览条 */}
+                    <div className="alarm-stepper" aria-label="报警四阶闭环进度">
+                      {ALARM_LIFECYCLE_STAGES.map((stage, idx) => {
+                        const isDone = idx < doneSteps;
+                        const isCurrent = idx === doneSteps && activeAlarm.handling_state !== "REVIEWED";
+                        const stateClass = isDone ? "is-done" : isCurrent ? "is-current" : "is-upcoming";
+                        return (
+                          <div key={stage.key} className={`alarm-step ${stateClass}`}>
+                            <div className="alarm-step-dot">{isDone ? "✓" : stage.step}</div>
+                            <div className="alarm-step-body">
+                              <div className="alarm-step-title">{stage.title}</div>
+                              <div className="alarm-step-status">
+                                {isDone ? "已完成" : isCurrent ? "当前待办" : "待流转"}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {detailLoading && !occurredActions.length && <Note>正在读取报警审计时间线…</Note>}
+
+                    {(!detailLoading || occurredActions.length > 0) && (
+                      <div className="alarm-timeline">
+                        {occurredActions.map((action, idx) => {
+                          const isRejectedReview = action.action === "REVIEW" && action.to_state === "PROCESSING";
+                          const actionTitle = isRejectedReview ? "主管驳回重办" : (actionNames[action.action] || action.action);
+                          const fromLabel = action.action === "TRIGGER" && (!action.from_state || action.from_state === "PENDING")
+                            ? "监测触发"
+                            : formatAlarmState(action.from_state);
+                          const toLabel = formatAlarmState(action.to_state);
+                          const leadsToPending = idx === occurredActions.length - 1 && pendingStages.length > 0;
+
+                          return (
+                            <div
+                              key={action.id}
+                              className={`timeline-item is-occurred ${isRejectedReview ? "REVIEW_REJECTED" : action.action}${leadsToPending ? " leads-to-pending" : ""}`}
+                            >
+                              <div className="timeline-header">
+                                <span>
+                                  <span className="timeline-stage-tag done">已记录</span>
+                                  {actionTitle} · {formatAlarmActor(action.actor_name, action.actor_id)}
+                                </span>
+                                <span className="timeline-time" title={labelTime(action.occurred_at)}>{labelSecond(action.occurred_at)}</span>
+                              </div>
+                              <div className="timeline-flow">
+                                <span>状态流转：</span>
+                                <span className="badge gray">{fromLabel}</span>
+                                <span>&rarr;</span>
+                                <span className={`badge ${action.to_state === "REVIEWED" ? "green" : action.to_state === "HANDLED" ? "blue" : action.to_state === "PROCESSING" ? "amber" : "red"}`}>{toLabel}</span>
+                              </div>
+                              {action.opinion && (
+                                <div className="timeline-opinion">
+                                  {formatAlarmOpinion(action.opinion)}
+                                </div>
+                              )}
+                              {action.evidence_refs && action.evidence_refs.length > 0 && (
+                                <div className="timeline-evidence">
+                                  {action.evidence_refs.map((ref, refIdx) => (
+                                    <a key={refIdx} href={ref.url} target="_blank" rel="noopener noreferrer">
+                                      &#128206; {ref.name}
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {pendingStages.map(stage => (
+                          <div
+                            key={`pending-${stage.key}`}
+                            className={`timeline-item is-pending ${stage.isCurrent ? "is-current-stage" : "is-upcoming-stage"}`}
+                          >
+                            <div className="timeline-header">
+                              <span>
+                                <span className={`timeline-stage-tag ${stage.isCurrent ? "current" : "upcoming"}`}>
+                                  {stage.isCurrent ? "当前待办" : "后续环节"}
+                                </span>
+                                {stage.title} · {stage.role}
+                              </span>
+                              <span className="timeline-time">{stage.isCurrent ? "等待处理" : "尚未到达"}</span>
+                            </div>
+                            <div className="timeline-flow">
+                              <span>预计流转：</span>
+                              <span className="badge muted-badge">{formatAlarmState(stage.fromState)}</span>
+                              <span>&rarr;</span>
+                              <span className="badge muted-badge">{formatAlarmState(stage.toState)}</span>
+                            </div>
+                            <div className="timeline-pending-desc">
+                              {stage.pendingDesc}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </Drawer>
+            );
+          })()}
+
+          {/* 登记处置弹窗（置于抽屉之后，确保抽屉内打开时层级在最上方） */}
           <Modal
-            title={`登记报警处置意见与整改方案 - ${handleModalAlarm?.id || ""}`}
+            title={handleModalAlarm ? `登记报警处置意见与整改方案 · ${shortIdText(handleModalAlarm.id)}` : "登记报警处置意见与整改方案"}
             open={!!handleModalAlarm}
             submitLabel="提交处置方案"
             onClose={() => setHandleModalAlarm(null)}
@@ -597,9 +849,9 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
               <>
                 <div className="detail-grid" style={{ marginBottom: "12px" }}>
                   <div className="meta-item"><span className="muted small">检测项</span><div>{names[handleModalAlarm.metric_code] || handleModalAlarm.metric_code}</div></div>
-                  <div className="meta-item"><span className="muted small">缺陷区段</span><div>{Number(handleModalAlarm.start_position_m).toFixed(2)}m ~ {Number(handleModalAlarm.end_position_m).toFixed(2)}m</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{Number(handleModalAlarm.peak_value).toFixed(4)} {handleModalAlarm.unit}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="amber">处理中 (PROCESSING)</Badge></div></div>
+                  <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(handleModalAlarm.start_position_m, handleModalAlarm.end_position_m)}</div></div>
+                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{trimNumber(handleModalAlarm.peak_value, 4)} {handleModalAlarm.unit}</strong></div></div>
+                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="amber">处置中</Badge></div></div>
                 </div>
 
                 <Field label="处置分析意见说明 (必填)">
@@ -618,22 +870,13 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
                     placeholder="例：1. 校正下模同心度；2. 报废此区段线缆并对下批次做逐米复检"
                   />
                 </Field>
-
-                <div className="row">
-                  <Field label="现场佐证凭证名称">
-                    <input name="evidence_name" placeholder="例：下模检修校准记录单.pdf" />
-                  </Field>
-                  <Field label="凭证网络链接 / 路径">
-                    <input name="evidence_url" placeholder="例：/evidence/calibration-20261028.pdf" />
-                  </Field>
-                </div>
               </>
             )}
           </Modal>
 
           {/* 主管复核审批弹窗 */}
           <Modal
-            title={`质检主管复核审批 - ${reviewModalAlarm?.id || ""}`}
+            title={reviewModalAlarm ? `质检主管复核审批 · ${shortIdText(reviewModalAlarm.id)}` : "质检主管复核审批"}
             open={!!reviewModalAlarm}
             submitLabel={reviewApproved ? "审批通过并结案" : "驳回并退回重新处置"}
             onClose={() => setReviewModalAlarm(null)}
@@ -643,9 +886,9 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
               <>
                 <div className="detail-grid" style={{ marginBottom: "12px" }}>
                   <div className="meta-item"><span className="muted small">检测项</span><div>{names[reviewModalAlarm.metric_code] || reviewModalAlarm.metric_code}</div></div>
-                  <div className="meta-item"><span className="muted small">缺陷区段</span><div>{Number(reviewModalAlarm.start_position_m).toFixed(2)}m ~ {Number(reviewModalAlarm.end_position_m).toFixed(2)}m</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{Number(reviewModalAlarm.peak_value).toFixed(4)} {reviewModalAlarm.unit}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="blue">待主管复核 (HANDLED)</Badge></div></div>
+                  <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(reviewModalAlarm.start_position_m, reviewModalAlarm.end_position_m)}</div></div>
+                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{trimNumber(reviewModalAlarm.peak_value, 4)} {reviewModalAlarm.unit}</strong></div></div>
+                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="blue">待主管复核</Badge></div></div>
                 </div>
 
                 <Field label="复核审批结论">
@@ -682,176 +925,88 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
               </>
             )}
           </Modal>
-
-          {/* 报警详情与审计时间线抽屉 */}
-          <Drawer title={`工业级报警事件详情 - ${selectedAlarm?.id || ""}`} open={!!selectedAlarm} onClose={() => { setSelectedAlarm(null); setAlarmDetail(null); }}>
-            {selectedAlarm && (
-              <>
-                <p>
-                  <Badge tone={severityMeta[selectedAlarm.severity]?.tone || "neutral"}>
-                    {severityMeta[selectedAlarm.severity]?.label || selectedAlarm.severity}
-                  </Badge>{" "}
-                  <Badge tone={handlingStateMeta[selectedAlarm.handling_state]?.tone || "neutral"}>
-                    {handlingStateMeta[selectedAlarm.handling_state]?.label || selectedAlarm.handling_state}
-                  </Badge>{" "}
-                  <Badge tone={selectedAlarm.lifecycle === "ACTIVE" ? "red" : "green"}>
-                    {selectedAlarm.lifecycle === "ACTIVE" ? "活动中" : "已自动恢复"}
-                  </Badge>
-                </p>
-
-                <div className="detail-grid">
-                  <div className="meta-item"><span className="muted small">报警编号</span><div><strong style={{ fontFamily: "monospace" }}>{selectedAlarm.id}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">检测项目</span><div>{names[selectedAlarm.metric_code] || selectedAlarm.metric_code}</div></div>
-                  <div className="meta-item"><span className="muted small">监控设备</span><div>{selectedAlarm.device_id}</div></div>
-                  <div className="meta-item"><span className="muted small">缺陷区段米数</span><div><strong>{Number(selectedAlarm.start_position_m).toFixed(2)}m ~ {Number(selectedAlarm.end_position_m).toFixed(2)}m</strong></div></div>
-                  <div className="meta-item"><span className="muted small">连续超限测点</span><div>{selectedAlarm.sample_count} 个连续点</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{Number(selectedAlarm.peak_value).toFixed(4)} {selectedAlarm.unit}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">关联任务</span><div>{selectedAlarm.task_id || "未关联"}</div></div>
-                  <div className="meta-item"><span className="muted small">触发时间</span><div>{labelTime(selectedAlarm.triggered_at)}</div></div>
-                  <div className="meta-item"><span className="muted small">确认时间 / 确认人</span><div>{selectedAlarm.acknowledged_at ? `${labelTime(selectedAlarm.acknowledged_at)} (${selectedAlarm.acknowledged_by})` : "尚未确认"}</div></div>
-                  <div className="meta-item"><span className="muted small">恢复时间</span><div>{selectedAlarm.recovered_at ? labelTime(selectedAlarm.recovered_at) : "未恢复"}</div></div>
-                </div>
-
-                <h4 style={{ marginTop: "20px", marginBottom: "8px" }}>报警处置生命周期轨迹（时间线）</h4>
-                {detailLoading && <Note>正在读取报警审计时间线…</Note>}
-
-                {alarmDetail?.actions && alarmDetail.actions.length > 0 ? (
-                  <div className="alarm-timeline">
-                    {alarmDetail.actions.map(action => (
-                      <div key={action.id} className={`timeline-item ${action.action}`}>
-                        <div className="timeline-header">
-                          <span>{actionNames[action.action] || action.action} · {action.actor_name}</span>
-                          <span className="timeline-time">{labelTime(action.occurred_at)}</span>
-                        </div>
-                        <div className="timeline-flow">
-                          <span>状态变更: </span>
-                          <span className="badge">{action.from_state || "START"}</span>
-                          <span>&rarr;</span>
-                          <span className="badge">{action.to_state}</span>
-                        </div>
-                        {action.opinion && (
-                          <div className="timeline-opinion">
-                            {action.opinion}
-                          </div>
-                        )}
-                        {action.evidence_refs && action.evidence_refs.length > 0 && (
-                          <div className="timeline-evidence">
-                            {action.evidence_refs.map((ref, idx) => (
-                              <a key={idx} href={ref.url} target="_blank" rel="noopener noreferrer">
-                                &#128206; {ref.name}
-                              </a>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  !detailLoading && <Note>暂无详细审计动作记录</Note>
-                )}
-
-                <div className="alarm-drawer-footer">
-                  {selectedAlarm.handling_state === "PENDING" && (
-                    <Button primary onClick={() => void handleAck(selectedAlarm)}>
-                      一键确认报警 (Ack)
-                    </Button>
-                  )}
-                  {selectedAlarm.handling_state === "PROCESSING" && (
-                    <Button primary onClick={() => setHandleModalAlarm(selectedAlarm)}>
-                      登记处置方案
-                    </Button>
-                  )}
-                  {selectedAlarm.handling_state === "HANDLED" && (
-                    <Button primary onClick={() => { setReviewModalAlarm(selectedAlarm); setReviewApproved(true); }}>
-                      主管复核审批
-                    </Button>
-                  )}
-                  {selectedAlarm.task_id && (
-                    <HashLink route={`history?task_id=${encodeURIComponent(selectedAlarm.task_id)}&quality=FAIL&return_to=${encodeURIComponent(currentRoute)}`}>
-                      查看该任务全部测点
-                    </HashLink>
-                  )}
-                </div>
-              </>
-            )}
-          </Drawer>
         </>
       ) : (
         // ======================== TAB 2: 原始超限测点明细 ========================
         <>
           <Note tone="amber">
-            当前列表展示数据库中判定为 FAIL 的测量单点记录。每条记录代表一次原始采样判定结果。若要进行防抖合并、确认、处置与复核闭环，请切换至上方的“工业级报警事件”工作台。
+            当前列表展示单点超限采样记录；如需确认、登记处置与复核闭环，请切换至“报警事件”。
           </Note>
 
-          <div className="grid cols-4">
-            <Kpi label="筛选范围超限记录" value={typeof total === "number" ? total : page ? "不可用" : "—"} note="服务端数据库计数；按测量记录统计" icon="alert-triangle" tone="red" />
-            <Kpi label="当前页异常记录" value={page ? rows.length : "—"} note={`每页 ${limit} 条；服务端游标分页`} icon="list" />
-            <Kpi label="外部输入（当前页）" value={page ? simulatedCount : "—"} note="按接入来源统计" icon="activity" tone="blue" />
-            <Kpi label="设备采集（当前页）" value={page ? realCount : "—"} note="按接入来源统计" icon="monitor" tone="green" />
+          <div className="grid cols-3">
+            <Kpi label="筛选范围超限记录" value={typeof total === "number" ? total : page ? "不可用" : "—"} note="按测量记录统计" icon="alert-triangle" tone="red" />
+            <Kpi label="当前页异常记录" value={page ? rows.length : "—"} note={`每页 ${limit} 条`} icon="clipboard-list" />
+            <Kpi label="涉及任务（当前页）" value={page ? affectedTaskCount : "—"} note="按关联任务统计" icon="clipboard" tone="blue" />
           </div>
 
-          <form className="filters" onSubmit={submitFilters}>
-            <Field label="检测项目">
-              <select name="metric_code" defaultValue={params.get("metric_code") || ""}>
-                {METRICS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </Field>
-            <Field label="任务">
-              <select name="task_id" defaultValue={params.get("task_id") || ""}>
-                <option value="">全部任务</option>
-                {params.get("task_id") && !data.tasks.some(task => task.id === params.get("task_id")) && (
-                  <option value={params.get("task_id")!}>{params.get("task_id")}（当前目录不可见）</option>
+          {(() => {
+            const rawMetricOptions = Object.entries(enabledMetricNames());
+            const rawDeviceOptions = data.catalog.device.filter(device => isDeviceMetricEnabled(device.metric_code)).map(device => ({ id: device.id, label: `${deviceDisplayLabel(data, device.id)} · ${names[device.metric_code] || device.metric_code}` }));
+            const showRawMetric = isAllMetricsEnabled() || rawMetricOptions.length > 1 || Boolean(params.get("metric_code"));
+            const showRawDevice = isAllMetricsEnabled() || rawDeviceOptions.length > 1 || Boolean(params.get("device_id"));
+            return (
+              <form className="filters" onSubmit={submitFilters}>
+                {showRawMetric && (
+                  <Field label="检测项目">
+                    <select name="metric_code" defaultValue={params.get("metric_code") || ""}>
+                      <option value="">{rawMetricOptions.length === 4 ? "全部四项检测" : "全部检测项"}</option>
+                      {rawMetricOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </Field>
                 )}
-                {data.tasks.map(task => (
-                  <option key={task.id} value={task.id}>
-                    {task.context_snapshot?.spool_code} · {names[task.metric_code] || task.metric_code} · {task.task_code || task.id}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="数据来源">
-              <select name="environment" defaultValue={params.get("environment") || ""}>
-                <option value="">全部来源</option>
-                <option value="SIMULATED">外部输入</option>
-                <option value="REAL">设备采集</option>
-              </select>
-            </Field>
-            <Field label="每页条数">
-              <select name="limit" defaultValue={String(limit)}>
-                {[25, 50, 100].map(size => <option key={size} value={size}>{size} 条</option>)}
-              </select>
-            </Field>
-            <details className="ux-advanced">
-              <summary>更多筛选{FILTERS.filter(key => ["spool_id", "device_id", "from", "to"].includes(key) && params.has(key)).length ? "（已应用）" : ""}</summary>
-              <div className="filters">
-                <Field label="线缆盘号">
-                  <select name="spool_id" defaultValue={params.get("spool_id") || ""}>
-                    <option value="">全部线缆</option>
-                    {params.get("spool_id") && !data.spools.some(spool => spool.id === params.get("spool_id")) && (
-                      <option value={params.get("spool_id")!}>{params.get("spool_id")}（当前目录不可见）</option>
+                <Field label="任务">
+                  <select name="task_id" defaultValue={params.get("task_id") || ""}>
+                    <option value="">全部任务</option>
+                    {params.get("task_id") && !data.tasks.some(task => task.id === params.get("task_id") && isMetricEnabled(task.metric_code)) && (
+                      <option value={params.get("task_id")!}>{params.get("task_id")}（当前目录不可见）</option>
                     )}
-                    {data.spools.map(spool => (
-                      <option key={spool.id} value={spool.id}>
-                        {spool.spool_code} · {data.orders.find(order => order.id === spool.work_order_id)?.external_code || "无工单"}
+                    {data.tasks.filter(task => isMetricEnabled(task.metric_code)).map(task => (
+                      <option key={task.id} value={task.id}>
+                        {task.context_snapshot?.spool_code} · {names[task.metric_code] || task.metric_code} · {task.task_code || task.id}
                       </option>
                     ))}
                   </select>
                 </Field>
-                <Field label="检测设备">
-                  <select name="device_id" defaultValue={params.get("device_id") || ""}>
-                    <option value="">全部设备</option>
-                    <ScopedOptions selected={params.get("device_id") || null} options={data.catalog.device.map(device => ({ id: device.id, label: `${device.id} · ${names[device.metric_code] || device.metric_code}` }))} />
+                <Field label="每页条数">
+                  <select name="limit" defaultValue={String(limit)}>
+                    {[25, 50, 100].map(size => <option key={size} value={size}>{size} 条</option>)}
                   </select>
                 </Field>
-                <DateTimeField name="from" label="采样起点（含）" value={params.get("from")} />
-                <DateTimeField name="to" label="采样终点（不含）" value={params.get("to")} />
-              </div>
-            </details>
-            <div className="row">
-              <Button primary type="submit">查询超限记录</Button>
-              <HashLink route="alarms">重置</HashLink>
-            </div>
-          </form>
+                <details className="ux-advanced">
+                  <summary>更多筛选{FILTERS.filter(key => ["spool_id", "device_id", "from", "to"].includes(key) && params.has(key)).length ? "（已应用）" : ""}</summary>
+                  <div className="filters">
+                    <Field label="线缆盘号">
+                      <select name="spool_id" defaultValue={params.get("spool_id") || ""}>
+                        <option value="">全部线缆</option>
+                        {params.get("spool_id") && !data.spools.some(spool => spool.id === params.get("spool_id")) && (
+                          <option value={params.get("spool_id")!}>{params.get("spool_id")}（当前目录不可见）</option>
+                        )}
+                        {data.spools.map(spool => (
+                          <option key={spool.id} value={spool.id}>
+                            {spool.spool_code} · {data.orders.find(order => order.id === spool.work_order_id)?.external_code || "无工单"}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    {showRawDevice && (
+                      <Field label="检测设备">
+                        <select name="device_id" defaultValue={params.get("device_id") || ""}>
+                          <option value="">全部设备</option>
+                          <ScopedOptions selected={params.get("device_id") || null} options={rawDeviceOptions} />
+                        </select>
+                      </Field>
+                    )}
+                    <DateTimeField name="from" label="采样起点（含）" value={params.get("from")} />
+                    <DateTimeField name="to" label="采样终点（不含）" value={params.get("to")} />
+                  </div>
+                </details>
+                <div className="row">
+                  <Button primary type="submit">查询超限记录</Button>
+                  <Button disabled={!hasRawFilters} onClick={() => navigate("alarms?tab=raw_fails")}>重置筛选</Button>
+                </div>
+              </form>
+            );
+          })()}
 
           {error && <Note tone="red"><span role="alert">异常记录查询失败：{error}</span></Note>}
 
@@ -859,13 +1014,13 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
             core
             table
             title="检测超限记录"
-            tools={<span className="muted small">{queryAsOf ? `服务端快照：${labelTime(queryAsOf)}` : autoRefresh ? "每5秒刷新最新页" : "自动刷新已暂停"}</span>}
+            tools={<span className="muted small" title={queryAsOf ? labelTime(queryAsOf) : undefined}>{queryAsOf ? `更新于 ${labelSecond(queryAsOf)}` : autoRefresh ? "每5秒刷新最新页" : "自动刷新已暂停"}</span>}
           >
             {!page && !error && <Note>正在从平台读取异常记录…</Note>}
             {page && (
               <DataTable
-                emptyText={total === 0 ? "当前筛选范围没有服务端判定超限的检测记录。" : "当前页没有记录；请刷新或调整筛选条件。"}
-                headers={["采样时间 / 接收时间", "线缆 / 工单 / 任务", "检测项目 / 设备", "实测值 / 规则", "来源米数", "判定 / 接收状态", "数据来源", "操作"]}
+                emptyText={total === 0 ? "当前筛选范围没有超限的检测记录。" : "当前页没有记录；请刷新或调整筛选条件。"}
+                headers={["采样时间 / 接收时间", "线缆 / 工单 / 任务", "检测项目 / 设备", "实测值 / 规则", "来源米数", "判定 / 接收状态", "操作"]}
                 rows={rows.map(record => {
                   const taskId = taskIdOf(record);
                   const task = taskId ? data.tasks.find(item => item.id === taskId) : undefined;
@@ -873,8 +1028,8 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
                   const orderCode = record.business_context?.external_code || task?.current_order_code || task?.context_snapshot?.external_code || "工单未关联";
                   return [
                     <div key="time">
-                      {labelTime(record.raw_payload.sample_time)}
-                      <div className="small muted">接收：{labelTime(record.received_at)}</div>
+                      <span style={{ whiteSpace: "nowrap" }}>{labelTime(record.raw_payload.sample_time)}</span>
+                      <div className="small muted" title={labelTime(record.received_at)}>接收：{labelSecond(record.received_at)}</div>
                     </div>,
                     <div key="context">
                       {record.business_context?.spool_id ? (
@@ -884,32 +1039,27 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
                       <div className="small">
                         {taskId ? (
                           <HashLink route={`task?id=${encodeURIComponent(taskId)}&back=${encodeURIComponent(currentRoute)}`}>
-                            {record.business_context?.task_code || task?.task_code || taskId}
+                            {record.business_context?.task_code || task?.task_code || shortIdText(taskId)}
                           </HashLink>
                         ) : "未关联任务"}
                       </div>
                     </div>,
                     <div key="metric">
                       {names[record.metric_code] || record.metric_code}
-                      <div className="small muted">{record.raw_payload.device_id}</div>
+                      <div className="small muted">{deviceDisplayLabel(data, record.raw_payload.device_id)}</div>
                     </div>,
                     <div key="value">
-                      <strong className="text-red">{record.value ?? "—"} {record.unit}</strong>
-                      <div className="small muted">{task ? ruleText(task.rule_snapshot) : record.evaluation_reason || "规则快照不可用"}</div>
+                      <strong className="text-red" style={{ whiteSpace: "nowrap" }} title={record.value != null ? `${record.value} ${record.unit}` : undefined}>{record.value != null ? `${formatMeasuredValue(record.value)} ${record.unit}` : "—"}</strong>
+                      <div className="small muted">{task ? ruleText(task.rule_snapshot) : reasonDisplayLabel(record.evaluation_reason)}</div>
                     </div>,
                     <div key="pos">
-                      {record.raw_payload.position_m == null ? "未知" : `${record.raw_payload.position_m} m`}
-                      <div className="small muted">位置未验证</div>
+                      {record.raw_payload.position_m == null ? "未知" : `${trimNumber(record.raw_payload.position_m, 3)} m`}
                     </div>,
                     <div key="status">
-                      <Badge tone="red">服务端判定超限</Badge>
+                      <Badge tone="red">超限</Badge>
                       <div className="small muted">
                         {record.receipt_status === "STORED" ? "已存储" : record.receipt_status === "QUARANTINED" ? "隔离" : record.receipt_status}
                       </div>
-                    </div>,
-                    <div key="env">
-                      {environmentLabel(record.raw_payload.data_environment)}
-                      <div className="small muted">资格：{record.eligibility}</div>
                     </div>,
                     <Button key="btn" onClick={() => setSelected(record)}>记录详情</Button>
                   ];
@@ -925,37 +1075,62 @@ export function AnomalyRecords({ api, data, params }: { api: ApiClient; data: Wo
           </Panel>
 
           <Drawer title="超限测量记录" open={!!selected} onClose={() => setSelected(null)}>
-            {selected && (
-              <>
-                <p>
-                  <Badge tone="red">服务端判定超限</Badge> <strong>{selected.value ?? "—"} {selected.unit}</strong> · {names[selected.metric_code] || selected.metric_code}
-                </p>
-                <div className="detail-grid">
-                  <div className="meta-item"><span className="muted small">记录ID</span><div>{selected.id}</div></div>
-                  <div className="meta-item"><span className="muted small">线缆 / 工单 / 任务</span><div>{selected.business_context?.spool_code || selectedTask?.current_spool_code || selectedTask?.context_snapshot?.spool_code || "盘号未关联"} / {selected.business_context?.external_code || selectedTask?.current_order_code || selectedTask?.context_snapshot?.external_code || "工单未关联"} / {selected.business_context?.task_code || selectedTask?.task_code || selectedTaskId || "未关联任务"}</div></div>
-                  <div className="meta-item"><span className="muted small">检测设备</span><div>{selected.raw_payload.device_id}</div></div>
-                  <div className="meta-item"><span className="muted small">采样时间</span><div>{labelTime(selected.raw_payload.sample_time)}</div></div>
-                  <div className="meta-item"><span className="muted small">接收时间</span><div>{labelTime(selected.received_at)}</div></div>
-                  <div className="meta-item"><span className="muted small">规则快照</span><div>{selectedTask ? ruleText(selectedTask.rule_snapshot) : "任务快照不可用"}</div></div>
-                  <div className="meta-item"><span className="muted small">判定原因</span><div>{selected.evaluation_reason || "—"}</div></div>
-                  <div className="meta-item"><span className="muted small">数据来源 / 资格</span><div>{environmentLabel(selected.raw_payload.data_environment)} · {selected.eligibility} · {selected.receipt_status}</div></div>
-                  <div className="meta-item"><span className="muted small">来源米数</span><div>{selected.raw_payload.position_m == null ? "未知" : `${selected.raw_payload.position_m} m（未验证）`}</div></div>
-                </div>
-                {selected.quality_result === "FAIL" && (
-                  <DefectExamples api={api} record={selected} task={selectedTask as Task | undefined} compact key={selected.id} failed={1} context={`记录 ${selected.id} · ${labelTime(selected.raw_payload.sample_time)}`} />
-                )}
-                {selectedTaskId && (
-                  <div className="row">
-                    <HashLink route={`task?id=${encodeURIComponent(selectedTaskId)}&back=${encodeURIComponent(currentRoute)}`}>查看关联任务</HashLink>
-                    <HashLink route={`history?task_id=${encodeURIComponent(selectedTaskId)}&quality=FAIL&return_to=${encodeURIComponent(currentRoute)}`}>查看该任务超限历史</HashLink>
+            {selected && (() => {
+              const curSpool = selected.business_context?.spool_code || selectedTask?.current_spool_code || selectedTask?.context_snapshot?.spool_code || "";
+              const origSpool = selected.business_context?.original_spool_code || selectedTask?.context_snapshot?.spool_code || "";
+              const assocVer = selected.business_context?.association_version;
+              const spoolChanged = Boolean((origSpool && curSpool && origSpool !== curSpool) || (assocVer && String(assocVer) !== "1"));
+              return (
+                <>
+                  <div className="measurement-drawer-head">
+                    <div className="measurement-drawer-title">
+                      <strong className="text-red" title={selected.value != null ? `${selected.value} ${selected.unit}` : undefined}>
+                        {selected.value != null ? `${formatMeasuredValue(selected.value)} ${selected.unit}` : "—"}
+                      </strong>
+                      <span className="muted">· {labelTime(selected.raw_payload.sample_time)}</span>
+                    </div>
+                    {selectedTaskId && (
+                      <div className="row" style={{ gap: "10px" }}>
+                        <HashLink route={`task?id=${encodeURIComponent(selectedTaskId)}&back=${encodeURIComponent(currentRoute)}`}>查看关联任务</HashLink>
+                        <HashLink route={`history?task_id=${encodeURIComponent(selectedTaskId)}&quality=FAIL&return_to=${encodeURIComponent(currentRoute)}`}>查看该任务超限历史</HashLink>
+                      </div>
+                    )}
                   </div>
-                )}
-                <details className="ux-technical">
-                  <summary>原始记录与内部字段</summary>
-                  <pre className="b2-json">{JSON.stringify(selected.raw_payload, null, 2)}</pre>
-                </details>
-              </>
-            )}
+                  <div className="measurement-drawer-meta">
+                    <div className="meta-item">
+                      <span className="muted small">判定原因</span>
+                      <div>{reasonDisplayLabel(selected.evaluation_reason)}</div>
+                    </div>
+                    <div className="meta-item">
+                      <span className="muted small">检测设备</span>
+                      <div>{deviceDisplayLabel(data, selected.raw_payload.device_id)}</div>
+                    </div>
+                    <div className="meta-item">
+                      <span className="muted small">接收状态</span>
+                      <div>{selected.receipt_status === "STORED" ? "已存储" : selected.receipt_status === "QUARANTINED" ? "隔离" : selected.receipt_status}</div>
+                    </div>
+                    <div className="meta-item">
+                      <span className="muted small">记录编号</span>
+                      <div><ShortIdCopy value={selected.id} /></div>
+                    </div>
+                    {spoolChanged && (
+                      <div className="meta-item">
+                        <span className="muted small">创建时盘号</span>
+                        <div>{origSpool || "—"}{assocVer ? ` · 关联版本 ${assocVer}` : ""}</div>
+                      </div>
+                    )}
+                  </div>
+                  {selected.quality_result === "FAIL" && (
+                    <DefectExamples api={api} record={selected} task={selectedTask as Task | undefined} compact key={selected.id} failed={1} context={`记录 ${shortIdText(selected.id)} · ${labelTime(selected.raw_payload.sample_time)}`} />
+                  )}
+                  <details className="ux-technical" key={`raw-${selected.id}`}>
+                    <summary>展开技术排障原始记录（内部编号与原始报文）</summary>
+                    <p className="small muted" style={{ margin: "6px 0 8px" }}>记录ID：<ShortIdCopy value={selected.id} /></p>
+                    <pre className="b2-json">{JSON.stringify(selected.raw_payload, null, 2)}</pre>
+                  </details>
+                </>
+              );
+            })()}
           </Drawer>
         </>
       )}

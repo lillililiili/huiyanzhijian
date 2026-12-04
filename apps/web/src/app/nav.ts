@@ -1,3 +1,5 @@
+import { defaultDetectionShortCode, enabledDetectionNavItems, metricsPageTitle } from "../shared/metricScope";
+
 export interface NavGroup {
   key: string;
   label: string;
@@ -93,12 +95,25 @@ export const businessNavEntries: NavEntry[] = navEntries.flatMap(entry =>
     : entry.type === 'link' && entry.route === 'workorders'
     ? [entry, {type:'link' as const,route:'trace',label:'线缆管理',icon:'box'}] : [entry]);
 export const pendingBusinessRoutes = new Set<string>();
-export const reservedBusinessRoutes = new Set(['mes','sync']);
+export const reservedBusinessRoutes = new Set<string>();
 
 export function groupByKey(key: string) {
   const group = navGroups.find(item => item.key === key);
   if (!group) throw new Error(`未知导航分组 ${key}`);
   return group;
+}
+
+export function businessGroupByKey(key: string): NavGroup {
+  const group = groupByKey(key);
+  if (key === "detection") return { ...group, items: enabledDetectionNavItems() };
+  if (key === "quality") return { ...group, items: [["metrics", metricsPageTitle()], ["recipes", "配方与判定规则"]] };
+  if (key === "device") return { ...group, items: [["devices", "设备档案"], ["connections", "数据导入配置"]] };
+  return group;
+}
+
+export function businessSubActive(itemRoute: string, current: string, params: URLSearchParams) {
+  const currentFull = current + (current === "detection" ? `?metric=${params.get("metric") || defaultDetectionShortCode()}` : "");
+  return itemRoute === currentFull;
 }
 
 export function groupsForRoute(route: string) {

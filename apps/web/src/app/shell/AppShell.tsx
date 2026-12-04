@@ -10,8 +10,9 @@ import { HashLink } from "../../ui/HashLink";
 import { Icon } from "../../ui/Icon";
 import { Note } from "../../ui/Note";
 import { trapFocus, visibleFocusables } from "../../ui/focusTrap";
-import { breadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
-import { groupActive, groupByKey, groupsForRoute, linkActive, navEntries, businessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
+import { breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
+import { businessGroupByKey, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, businessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
+import { isDualGaugeEnabled, sidebarMetricTagline } from "../../shared/metricScope";
 
 class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { message: string }> {
   state = { message: "" };
@@ -52,7 +53,7 @@ function applyNavVisibility(mobile: boolean, open: boolean) {
   document.body.classList.toggle("nav-open", mobile && open);
 }
 
-export function AppShell({ store, session, state, parsed, children, onLogout, connectionLabel, alarmsAvailable=true, application }: { store?: InspectionStore; session: SessionUser; state: { alarms: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; connectionLabel?:string; alarmsAvailable?:boolean; application?: "business" | "admin" }) {
+export function AppShell({ store, session, state, parsed, children, onLogout, connectionLabel, alarmsAvailable = false, application }: { store?: InspectionStore; session: SessionUser; state: { alarms?: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; connectionLabel?:string; alarmsAvailable?:boolean; application?: "business" | "admin" }) {
   const [mobile, setMobile] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -116,6 +117,10 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
     pendingGroupFocus.current = null;
     document.querySelector<HTMLElement>(`[data-nav-group][data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
   }, [opened]);
+
+  useEffect(() => {
+    document.querySelector<HTMLElement>("#primary-navigation .subnav a.active, #primary-navigation .nav-item.active")?.scrollIntoView?.({ block: "nearest" });
+  }, [parsed.raw, opened]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -199,7 +204,6 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
     navigate("login");
   }
 
-  const alarmCount = state.alarms.filter(alarm => alarm.status !== "resolved").length;
   const [roleLabel, roleTone] = roleBadge(session.role);
   const organization = state.settings.organization || state.settings.company || "山东沉积岩信息科技有限公司";
   const navOpen = mobile && mobileOpen;
@@ -217,22 +221,22 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         <div className="sidebar-platform">{state.settings.platformName || "线缆质量管控平台"}</div>
         <nav className="nav-scroll">
           {application === "admin" && <>
-            {[["users","用户角色与权限","user"],["audit","操作审计","clipboard"],["audit?view=logs","运行日志","history"],["audit?view=diagnostics","采集诊断","connect"],["initialization","初始化配置","adjustments"],["settings","系统设置","settings"]].map(([route,label,icon])=><HashLink key={route} route={route} className={parsed.route+(parsed.params.get('view')?'?view='+parsed.params.get('view'):'')===route?'nav-item active':'nav-item'}><Icon name={icon}/><span>{label}</span></HashLink>)}
+            {([["users","用户角色与权限","user"],["audit","操作审计","clipboard"],["audit?view=logs","运行日志","history"],["audit?view=diagnostics","采集诊断","connect"],...(isDualGaugeEnabled()?[["initialization","初始化配置","adjustments"]]:[]),["settings","系统设置","settings"]] as string[][]).map(([route,label,icon])=><HashLink key={route} route={route} className={parsed.route+(parsed.params.get('view')?'?view='+parsed.params.get('view'):'')===route?'nav-item active':'nav-item'}><Icon name={icon}/><span>{label}</span></HashLink>)}
             <a className="nav-item" href={applicationUrl('business','dashboard')}><Icon name="home"/><span>返回业务平台</span></a>
           </>}
           {(application === "admin" ? [] : application === "business" ? businessNavEntries : navEntries).map(entry => {
-            if(application === "business" && entry.type === "group" && entry.key === "system") return <a className="nav-item" key="admin" href={applicationUrl('admin','settings')}><Icon name="settings"/><span>管理后台</span></a>;
+            if(application === "business" && entry.type === "group" && entry.key === "system") return (!onLogout || session.role === "admin") ? <a className="nav-item" key="admin" href={applicationUrl('admin','settings')}><Icon name="settings"/><span>管理后台</span></a> : null;
             if (entry.type === "link") {
               if(entry.route==="workorders"&&!onLogout)return null;
               const active = linkActive(entry.route, parsed.route);
               return (
                 <HashLink key={entry.route} route={entry.route} className={active ? "nav-item active" : "nav-item"}>
                   <Icon name={entry.icon} />
-                  <span>{entry.label}</span>{application === "business" && pendingBusinessRoutes.has(entry.route) && <small className="ux-nav-status">待开放</small>}
+                  <span>{entry.label}</span>{entry.route === "alarms" && alarmsAvailable && Boolean(state.alarms?.length) && <small className="ux-nav-status" style={{ background: "#fee2e2", color: "#b91c1c", fontWeight: 600 }}>{state.alarms!.length}</small>}{application === "business" && pendingBusinessRoutes.has(entry.route) && <small className="ux-nav-status">待开放</small>}
                 </HashLink>
               );
             }
-            const group = groupByKey(entry.key);
+            const group = application === "business" ? businessGroupByKey(entry.key) : groupByKey(entry.key);
             const open = opened.has(group.key);
             const active = groupActive(group, parsed.route) && !(application === "business" && parsed.route === "trace");
             return (
@@ -245,7 +249,7 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
                 {open ? (
                   <div className="subnav">
                     {group.items.filter(([route])=>!(application === "business" && route === "trace")).map(([route, label]) => (
-                      <HashLink key={route} route={route} className={subActive(route, parsed.route, parsed.params) ? "active" : undefined}>{label}{application === "business" && pendingBusinessRoutes.has(route) && <small className="ux-nav-status">待开放</small>}{application === "business" && reservedBusinessRoutes.has(route) && <small className="ux-nav-status">预留</small>}</HashLink>
+                      <HashLink key={route} route={route} className={(application === "business" ? businessSubActive(route, parsed.route, parsed.params) : subActive(route, parsed.route, parsed.params)) ? "active" : undefined}>{label}{application === "business" && pendingBusinessRoutes.has(route) && <small className="ux-nav-status">待开放</small>}{application === "business" && reservedBusinessRoutes.has(route) && <small className="ux-nav-status">预留</small>}</HashLink>
                     ))}
                   </div>
                 ) : null}
@@ -256,7 +260,7 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         <div className="sidebar-bottom">
           <strong>慧眼智检 · 质见未来</strong>
           <div className="voltage">35–220kV 高压电缆</div>
-          <div>聚焦四项关键量测指标</div>
+          <div>{application ? sidebarMetricTagline() : "聚焦四项关键量测指标"}</div>
           <div>{organization}</div>
         </div>
       </aside>
@@ -269,15 +273,11 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
             <Icon name="home" size={15} />
             <span>慧眼智检</span>
             <span>/</span>
-            <strong>{breadcrumbTitle(parsed.route, parsed.params)}</strong>
+            <strong>{application === "business" ? businessBreadcrumbTitle(parsed.route, parsed.params) : breadcrumbTitle(parsed.route, parsed.params)}</strong>
           </div>
           <div className="top-tools">
-            <HashLink route={application === "business" ? "monitor" : "settings"} className="demo-pill">{connectionLabel || (onLogout ? "平台连接待确认" : "平台未连接")}</HashLink>
+            {application ? <span className="demo-pill">{connectionLabel || (onLogout ? "平台连接待确认" : "平台未连接")}</span> : <HashLink route="settings" className="demo-pill">{connectionLabel || (onLogout ? "平台连接待确认" : "平台未连接")}</HashLink>}
             <span className="demo-time">{state.settings.demoTime || "2026-10-09 14:30:00"}</span>
-            {application !== "admin" && <button className="bellbox" type="button" aria-label={alarmsAvailable?"查看待复核报警":"查看检测超限记录"} title={alarmsAvailable?"查看待复核报警":"查看检测超限记录"} onClick={() => navigate("alarms")}>
-              <Icon name="bell" />
-              {alarmCount ? <em>{alarmCount}</em> : null}
-            </button>}
             <button className="avatar" type="button" aria-label="当前账户与退出登录" onClick={() => setAccountOpen(true)}>
               <span><Icon name="user" size={19} /></span>
               {session.name}
@@ -300,7 +300,7 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
           </div>
         </div>
         <span className={`badge ${roleTone}`}>{roleLabel}</span>
-        <Note>{onLogout ? "会话与操作权限由平台服务端验证。" : "当前为本地预览会话。"}</Note>
+        {!onLogout && <Note>当前为本地预览会话。</Note>}
         <Button icon="logout" onClick={logout}>退出登录</Button>
       </Drawer>
     </div>

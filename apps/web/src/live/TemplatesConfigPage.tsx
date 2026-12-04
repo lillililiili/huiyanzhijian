@@ -760,9 +760,9 @@ function TemplateHistoryModal({ versions, onClose, onInspect }: HistoryModalProp
     <Modal
       title="受控模板版本履历"
       open
-      submitLabel="关闭"
+      wide
+      hideFooter
       onClose={onClose}
-      onSubmit={onClose}
     >
       <div className="tpl-history-modal">
         <Note>
@@ -787,6 +787,8 @@ function SnapshotViewerModal({ snapshot, onClose }: SnapshotViewerModalProps) {
     <Modal
       title={`版本快照查看 · ${snapshot.name} (${snapshot.version})`}
       open
+      wide
+      hideCancel
       submitLabel="返回履历列表"
       onClose={onClose}
       onSubmit={onClose}

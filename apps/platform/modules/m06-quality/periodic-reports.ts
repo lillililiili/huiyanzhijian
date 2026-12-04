@@ -6,6 +6,7 @@ import {allow,IdentityApi,type Actor} from '../m00-identity/api';
 import {reportContext} from '../m02-tasks/reporting-api';
 import {reportMeasurements} from '../m04-measurements/reporting-api';
 import {reportScope,reportPresentation} from './report-scope';
+import {currentMetricScope} from '../../infrastructure/metric-scope';
 import type {PoolClient} from 'pg';
 /** Report payloads contain display timestamps as well as source snapshots; preserve every value. */
 export function reportDigest(value:any):string{const canonical=(v:any):string=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';return sha(canonical(value));}
@@ -22,12 +23,14 @@ export class PeriodicReports {
   const totals={total:0,valid:0,passed:0,failed:0,invalid:0,unevaluated:0,quarantined:0};
   for(const m of values.metrics)for(const k of Object.keys(totals) as (keyof typeof totals)[])totals[k]+=Number(m[k]);
   const captured=(await db.query('SELECT transaction_timestamp() captured')).rows[0].captured;
-  return {schema:'REP04.1',scope,presentation,captured_at:captured,generated_by:actor.id,factory_id:actor.factory,orders,spools,tasks,totals,...values};
+  const profile=await new IdentityApi().profile(actor).catch(()=>null);
+  const generatedBy=profile?`${profile.name}（${profile.username}）`:actor.id;
+  return {schema:'REP04.1',scope,presentation,captured_at:captured,generated_by:generatedBy,factory_id:actor.factory,orders,spools,tasks,totals,...values};
  }
  async preview(actor:Actor,input:any){allow(actor,'reports:read','USER');return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return this.collect(db,actor,input);});}
  async generate(actor:Actor,input:any,key:string){
   allow(actor,'reports:write','USER');requireValue(typeof key==='string'&&key.length>=8&&key.length<=128,'REQUEST_INVALID','缺少有效生成请求键');
-  reportScope(input);const hash=reportDigest(input);
+  reportScope(input);const metricScope=currentMetricScope();const hash=reportDigest(metricScope?{...input,enabled_metrics:metricScope}:input);
   // Serialize repeated generation before beginning the data snapshot to avoid stale duplicate reads.
   const client=await pool.connect();const lockKey=`rep03:${actor.factory}:${actor.id}:${key}`;
   try{await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[lockKey]);await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
@@ -41,9 +44,10 @@ export class PeriodicReports {
    await client.query('COMMIT');return {id};
   }catch(e){await client.query('ROLLBACK');throw e;}finally{try{await client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[lockKey]);}finally{client.release();}}
  }
- async list(actor:Actor,q:any){allow(actor,'reports:read','USER');const page=Math.max(1,Number(q.page||1));requireValue(Number.isInteger(page)&&page<=100000);const kind=String(q.kind||'');
-  return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const total=(await db.query("SELECT count(*)::int total FROM m06.periodic_report WHERE factory_id=$1 AND ($2='' OR kind=$2)",[actor.factory,kind])).rows[0].total;
-   const items=(await db.query("SELECT id,report_code,kind,scope,snapshot_hash,created_at,snapshot->'totals' totals,snapshot->'presentation' presentation FROM m06.periodic_report WHERE factory_id=$1 AND ($2='' OR kind=$2) ORDER BY created_at DESC,id LIMIT 20 OFFSET $3",[actor.factory,kind,(page-1)*20])).rows;return {items,total,page};});
+ async list(actor:Actor,q:any){allow(actor,'reports:read','USER');const page=Math.max(1,Number(q.page||1));requireValue(Number.isInteger(page)&&page<=100000);const kind=String(q.kind||''),metricScope=currentMetricScope();
+  const metricClause="AND ($3::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(snapshot->'metrics','[]'::jsonb)) m WHERE NOT ((m->>'metric_code')=ANY($3::text[]))))";
+  return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const total=(await db.query(`SELECT count(*)::int total FROM m06.periodic_report WHERE factory_id=$1 AND ($2='' OR kind=$2) ${metricClause}`,[actor.factory,kind,metricScope])).rows[0].total;
+   const items=(await db.query(`SELECT id,report_code,kind,scope,snapshot_hash,created_at,snapshot->'totals' totals,snapshot->'presentation' presentation FROM m06.periodic_report WHERE factory_id=$1 AND ($2='' OR kind=$2) ${metricClause} ORDER BY created_at DESC,id LIMIT 20 OFFSET $4`,[actor.factory,kind,metricScope,(page-1)*20])).rows;return {items,total,page};});
  }
- async detail(actor:Actor,id:string){allow(actor,'reports:read','USER');requireValue(/^[0-9a-f-]{36}$/i.test(id),'NOT_FOUND','报告不存在',404);const r=(await pool.query('SELECT snapshot,snapshot_hash FROM m06.periodic_report WHERE factory_id=$1 AND id=$2',[actor.factory,id])).rows[0];requireValue(r,'NOT_FOUND','报告不存在或不可访问',404);return {...r.snapshot,snapshot_hash:r.snapshot_hash};}
+ async detail(actor:Actor,id:string){allow(actor,'reports:read','USER');requireValue(/^[0-9a-f-]{36}$/i.test(id),'NOT_FOUND','报告不存在',404);const metricScope=currentMetricScope();const r=(await pool.query('SELECT snapshot,snapshot_hash FROM m06.periodic_report WHERE factory_id=$1 AND id=$2',[actor.factory,id])).rows[0];requireValue(r&&(!metricScope||!(r.snapshot?.metrics||[]).some((m:any)=>!metricScope.includes(m.metric_code))),'NOT_FOUND','报告不存在或不可访问',404);const gen=r.snapshot?.generated_by;const actorMap=gen?await new IdentityApi().resolveActors([gen]).catch(()=>({} as Record<string,string>)):{};return {...r.snapshot,generated_by_name:gen?(actorMap[gen]||gen):gen,snapshot_hash:r.snapshot_hash};}
 }

@@ -7,19 +7,22 @@ import { useDialog } from "./useDialog";
 type ModalProps = {
   title: string;
   open: boolean;
+  wide?: boolean;
   submitLabel?: string;
   submitDisabled?: boolean;
+  hideCancel?: boolean;
+  hideFooter?: boolean;
   children: ReactNode;
   onClose: () => void;
-  onSubmit: (data: FormData, form: HTMLFormElement) => Promise<false | void> | false | void;
+  onSubmit?: (data: FormData, form: HTMLFormElement) => Promise<false | void> | false | void;
 };
 
-export function Modal({ title, open, submitLabel = "保存", submitDisabled = false, children, onClose, onSubmit }: ModalProps) {
+export function Modal({ title, open, wide = false, submitLabel = "保存", submitDisabled = false, hideCancel = false, hideFooter = false, children, onClose, onSubmit }: ModalProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  useDialog(open, onClose, dialogRef, "form");
+  useDialog(open, onClose, dialogRef, hideFooter ? "button" : "form");
 
   if (!open) return null;
 
@@ -32,7 +35,7 @@ export function Modal({ title, open, submitLabel = "保存", submitDisabled = fa
     setError("");
     setBusy(true);
     try {
-      const result = await onSubmit(new FormData(form), form);
+      const result = await onSubmit?.(new FormData(form), form);
       if (result !== false) onClose();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "";
@@ -45,23 +48,27 @@ export function Modal({ title, open, submitLabel = "保存", submitDisabled = fa
 
   return createPortal(
     <div className="overlay">
-      <section ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabIndex={-1}>
+      <section ref={dialogRef} className={wide ? "modal modal-wide" : "modal"} role="dialog" aria-modal="true" aria-labelledby="modal-title" tabIndex={-1}>
         <div className="modal-header">
           <h2 id="modal-title">{title}</h2>
           <button className="btn ux-close" type="button" aria-label="关闭" onClick={onClose}>
             <Icon name="x" /><span>关闭</span>
           </button>
         </div>
-        <form id="active-modal-form" ref={formRef} onSubmit={submit}>
-          <div className="modal-content">
-            {children}
-            <div className="form-error" role="alert">{error}</div>
-          </div>
-          <div className="modal-footer">
-            <Button onClick={onClose}>取消</Button>
-            <button className="btn primary" type="submit" disabled={busy || submitDisabled} aria-busy={busy}>{busy ? "提交中…" : submitLabel}</button>
-          </div>
-        </form>
+        {hideFooter ? (
+          <div className="modal-content">{children}</div>
+        ) : (
+          <form id="active-modal-form" ref={formRef} onSubmit={submit}>
+            <div className="modal-content">
+              {children}
+              <div className="form-error" role="alert">{error}</div>
+            </div>
+            <div className="modal-footer">
+              {!hideCancel && <Button onClick={onClose}>取消</Button>}
+              <button className="btn primary" type="submit" disabled={busy || submitDisabled} aria-busy={busy}>{busy ? "提交中…" : submitLabel}</button>
+            </div>
+          </form>
+        )}
       </section>
     </div>,
     document.body

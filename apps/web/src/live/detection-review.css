@@ -5,7 +5,7 @@
 .review-context-heading>div:first-child>span{font-size:12px;color:#7b8ba3;white-space:nowrap}
 .review-context-heading strong{font-size:18px;letter-spacing:.3px;color:#183657;overflow-wrap:anywhere}
 .review-context-badges{display:flex;flex-wrap:wrap;gap:8px}
-.review-context-facts{display:grid;grid-template-columns:1.15fr .7fr 1.15fr 1fr;gap:16px;margin:0;padding-top:13px;border-top:1px solid #edf1f7}
+.review-context-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:16px;margin:0;padding-top:13px;border-top:1px solid #edf1f7}
 .review-context-facts>div{min-width:0}
 .review-context-facts dt{color:#8795a9;font-size:11px;margin-bottom:5px}
 .review-context-facts dd{margin:0;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
@@ -146,3 +146,16 @@
 .detection-record-panel .filter-active-note{display:inline-flex;align-items:center;padding:2px 8px;border-radius:4px;font-size:11px;background:#fff5f6;color:#c54353;border:1px solid #f9d8dd}
 .detection-record-panel .filter-active-note.filter-active-pass{background:#f4faf8;color:#1b7a63;border-color:#d0ede4}
 @media(max-width:900px){.detection-record-panel .panel-tools{margin-left:0;justify-content:flex-start}.detection-record-panel .review-filter-switch{margin-right:0;width:100%;justify-content:space-around}}
+
+/* Measurement detail drawer deduplicated summary */
+.measurement-drawer-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.measurement-drawer-title{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+.measurement-drawer-title strong{font-size:18px;font-weight:650;color:#163c68;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.measurement-drawer-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px;padding:13px 15px;background:#f8faff;border:1px solid #e5ecf6;border-radius:8px}
+.measurement-drawer-meta .meta-item{min-width:0;display:flex;flex-direction:column;gap:4px}
+.measurement-drawer-meta .meta-item>div{font-size:12.5px;color:#264361;line-height:1.5;overflow-wrap:anywhere}
+.measurement-drawer-id{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:6px 0 8px}
+.drawer-content .ux-technical{margin:0}
+.drawer-content .ux-technical summary{padding:4px 0 8px;font-weight:600}
+.drawer-content .ux-technical p{margin-bottom:8px}
+@media(max-width:560px){.measurement-drawer-meta{grid-template-columns:1fr}}

@@ -21,12 +21,20 @@ function dateMillis(value,offsetMinutes){
   const ms=Date.parse(value.replace(' ','T')+'Z')-offsetMinutes*60000;
   insist(Number.isFinite(ms)&&dateText(ms,offsetMinutes)===value,'VENDOR_DATE_INVALID');return ms;
 }
-function validateQuery(q,metric,offsetMinutes=480){
+function validateQuery(q,metric,offsetMinutes=480,options={}){
   insist(q&&Object.getPrototypeOf(q)===Object.prototype,'VENDOR_QUERY_INVALID');
   insist([OVERLAP,GAP].includes(metric),'VENDOR_METRIC_UNSUPPORTED');
-  const keys=['lineId','startTime','endTime','limit','page',...(metric===GAP?['dataType']:[])];
-  insist(Object.keys(q).length===keys.length&&keys.every(k=>Object.hasOwn(q,k)),'VENDOR_QUERY_FIELDS');
-  insist(typeof q.lineId==='string'&&q.lineId.length>0&&q.lineId.length<=128,'VENDOR_LINE_REQUIRED');
+  const allowWildcard=Boolean(options&&options.allowWildcardLine);
+  const requiredKeys=['startTime','endTime','limit','page',...(metric===GAP?['dataType']:[])];
+  const allowedKeys=new Set(['lineId',...requiredKeys]);
+  if(allowWildcard){
+    insist(requiredKeys.every(k=>Object.hasOwn(q,k))&&Object.keys(q).every(k=>allowedKeys.has(k)),'VENDOR_QUERY_FIELDS');
+    if(q.lineId!==undefined&&q.lineId!=='')insist(typeof q.lineId==='string'&&q.lineId.length<=128,'VENDOR_LINE_REQUIRED');
+  }else{
+    const keys=['lineId',...requiredKeys];
+    insist(Object.keys(q).length===keys.length&&keys.every(k=>Object.hasOwn(q,k)),'VENDOR_QUERY_FIELDS');
+    insist(typeof q.lineId==='string'&&q.lineId.length>0&&q.lineId.length<=128,'VENDOR_LINE_REQUIRED');
+  }
   insist(Number.isInteger(q.limit)&&q.limit>=1&&q.limit<=500&&Number.isSafeInteger(q.page)&&q.page>=1,'VENDOR_PAGE_INVALID');
   insist(dateMillis(q.startTime,offsetMinutes)<=dateMillis(q.endTime,offsetMinutes),'VENDOR_TIME_RANGE_INVALID');
   if(metric===GAP)insist(['GAP','PITCH'].includes(q.dataType),'VENDOR_DATA_TYPE_INVALID');

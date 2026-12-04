@@ -124,20 +124,20 @@ test('WP4.2: renders M05 workbench tabs, KPIs and alarm item with defect meters'
   await renderComponent(p);
 
   // 1. 验证 Tabs 切换入口
-  expect(container.textContent).toContain('工业级报警事件（M05 聚类工作台');
-  expect(container.textContent).toContain('原始超限测点明细（FAIL 采样点记录');
+  expect(container.textContent).toContain('报警事件（1）');
+  expect(container.textContent).toContain('超限采样明细');
 
   // 2. 验证 KPI 卡片
-  expect(container.textContent).toContain('待确认响应 (PENDING)');
-  expect(container.textContent).toContain('正在排查处置 (PROCESSING)');
-  expect(container.textContent).toContain('待主管复核 (HANDLED)');
-  expect(container.textContent).toContain('已复核结案 (REVIEWED)');
+  expect(container.textContent).toContain('待确认响应');
+  expect(container.textContent).toContain('正在排查处置');
+  expect(container.textContent).toContain('待主管复核');
+  expect(container.textContent).toContain('已复核结案');
 
   // 3. 验证报警表格中的关键字段（编号、缺陷区段米数、采样点数、峰值）
   expect(container.textContent).toContain('ALR-TEST-001');
-  expect(container.textContent).toContain('2.00m ~ 3.50m');
+  expect(container.textContent).toContain('2m ~ 3.5m');
   expect(container.textContent).toContain('共包含 4 个超限测点');
-  expect(container.textContent).toContain('5.0000 %');
+  expect(container.textContent).toContain('5 %');
 });
 
 test('WP4.2: operator can acknowledge alarm via one-click Ack', async () => {
@@ -161,10 +161,14 @@ test('WP4.2: operator can open handle modal and submit opinion', async () => {
 
   await act(async () => handleBtn!.click());
 
-  // 验证弹窗打开
+  // 验证弹窗打开，且不包含已移除的佐证凭证输入框
   const modal = document.querySelector('.modal');
   expect(modal).not.toBeNull();
   expect(modal!.textContent).toContain('登记报警处置意见');
+  expect(modal!.textContent).not.toContain('现场佐证凭证名称');
+  expect(modal!.textContent).not.toContain('凭证网络链接 / 路径');
+  expect(modal!.querySelector('input[name=evidence_name]')).toBeNull();
+  expect(modal!.querySelector('input[name=evidence_url]')).toBeNull();
 
   // 输入意见并提交
   const textarea = modal!.querySelector<HTMLTextAreaElement>('textarea[name=opinion]')!;
@@ -176,10 +180,10 @@ test('WP4.2: operator can open handle modal and submit opinion', async () => {
     modal!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
 
-  expect(reqSpy).toHaveBeenCalledWith('/alarms/ALR-TEST-001:handle', expect.objectContaining({
+  expect(reqSpy).toHaveBeenCalledWith('/alarms/ALR-TEST-001:handle', {
     opinion: '已调节冷却水温并切除缺陷段',
     action_plan: '切除报废2~3.5m'
-  }));
+  });
 });
 
 test('WP4.2: reviewer can open review modal and approve closing', async () => {
@@ -223,6 +227,73 @@ test('WP4.2: clicking detail opens drawer with audit timeline', async () => {
   expect(drawer!.textContent).toContain('报警处置生命周期轨迹');
   expect(drawer!.textContent).toContain('质量检测引擎');
   expect(drawer!.textContent).toContain('连续4个测点超限，触发搭盖率报警');
+  // 验证四阶生命周期总览与待办节点占位（含中文状态流转标签）
+  expect(drawer!.textContent).toContain('监测触发');
+  expect(drawer!.textContent).toContain('当前待办');
+  expect(drawer!.textContent).toContain('操作员确认 · 现场操作员');
+  expect(drawer!.textContent).toContain('登记处置 · 现场操作员 / 工艺员');
+  expect(drawer!.textContent).toContain('主管复核 · 质检主管');
+  expect(drawer!.querySelectorAll('.timeline-item').length).toBe(4);
+});
+
+test('WP4.2: acknowledging inside drawer immediately syncs state, stepper and next action button', async () => {
+  const p = setup();
+  let currentDetail: AlarmDetail = sampleDetail;
+  vi.spyOn(p.api, 'request').mockImplementation(async (path: string) => {
+    if (path.startsWith('/alarms?')) {
+      return { items: [sampleAlarm], has_more: false, next_cursor: null } as AlarmListResponse;
+    }
+    if (path === '/alarms/ALR-TEST-001') {
+      return currentDetail;
+    }
+    if (path === '/alarms/ALR-TEST-001:ack') {
+      currentDetail = {
+        ...sampleAlarm,
+        handling_state: 'PROCESSING',
+        acknowledged_at: '2026-10-28T02:05:00.000Z',
+        acknowledged_by: '质量管理员（admin）',
+        actions: [
+          ...sampleDetail.actions,
+          {
+            id: 'act-2',
+            action: 'ACKNOWLEDGE',
+            actor_id: 'u-admin',
+            actor_name: '质量管理员（admin）',
+            from_state: 'PENDING',
+            to_state: 'PROCESSING',
+            opinion: '操作员已确认看到报警',
+            evidence_refs: null,
+            occurred_at: '2026-10-28T02:05:00.000Z'
+          }
+        ]
+      };
+      return { id: 'ALR-TEST-001', handling_state: 'PROCESSING', acknowledged_at: '2026-10-28T02:05:00.000Z', acknowledged_by: '质量管理员（admin）' };
+    }
+    if (path.startsWith('/measurements?')) {
+      return { items: [], total: 0, has_more: false, next_cursor: null };
+    }
+    return {} as any;
+  });
+
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<AnomalyRecords {...p} />));
+
+  const detailBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('轨迹详情'))!;
+  await act(async () => detailBtn.click());
+
+  const drawer = document.querySelector('.drawer')!;
+  const drawerAckBtn = Array.from(drawer.querySelectorAll('button')).find(b => b.textContent?.includes('一键确认报警'));
+  expect(drawerAckBtn).toBeDefined();
+
+  await act(async () => drawerAckBtn!.click());
+
+  // 抽屉无需关闭重开，底部按钮立即切换为「登记处置方案」，已记录节点增至 2 条，待办剩 2 条
+  expect(Array.from(drawer.querySelectorAll('button')).some(b => b.textContent?.includes('登记处置方案'))).toBe(true);
+  expect(drawer.querySelectorAll('.timeline-item.is-occurred').length).toBe(2);
+  expect(drawer.querySelectorAll('.timeline-item.is-pending').length).toBe(2);
+  expect(drawer.textContent).toContain('质量管理员（admin）');
 });
 
 test('WP4.2: user can switch to Tab 2 for raw measurement records', async () => {
@@ -233,5 +304,7 @@ test('WP4.2: user can switch to Tab 2 for raw measurement records', async () => 
   await act(async () => tab2Btn.click());
 
   expect(container.textContent).toContain('筛选范围超限记录');
-  expect(container.textContent).toContain('模拟来源（当前页）');
+  expect(container.textContent).toContain('涉及任务（当前页）');
+  expect(container.textContent).not.toContain('外部输入');
+  expect(container.textContent).not.toContain('设备采集');
 });

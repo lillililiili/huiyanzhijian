@@ -1,11 +1,11 @@
 import { Icon } from "./Icon";
 
-export function Empty({ text = "暂无数据" }: { text?: string }) {
+export function Empty({ text = "暂无数据", hint = "当前查询条件下暂无匹配记录" }: { text?: string; hint?: string }) {
   return (
     <div className="empty">
       <Icon name="database" size={32} />
       <strong>{text}</strong>
-      <span>调整查询条件，或创建一条新的记录</span>
+      {hint && <span>{hint}</span>}
     </div>
   );
 }

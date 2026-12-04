@@ -96,8 +96,9 @@ test("permission copy keeps four distinct sentences and the drawer role names", 
   assert.deepEqual(roleBadge("quality"), ["质量管理员", "green"]);
   assert.deepEqual(roleBadge("viewer"), ["只读查看者", "gray"]);
   assert.equal(routeNames.length, 24);
-  assert.equal(knownRoutes.size, routeNames.length + 1);
+  assert.equal(knownRoutes.size, routeNames.length + 2);
   assert.equal(knownRoutes.has("workorders"), true);
+  assert.equal(knownRoutes.has("initialization"), true);
   for (const route of routeNames) assert.equal(knownRoutes.has(route), true);
 });
 

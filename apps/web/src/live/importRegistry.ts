@@ -10,7 +10,7 @@ const metric=f('检测项','搭盖率 / 铜丝间隙 / 不圆度 / 护套厚度'
 const taskFields=[f('工单编号','已有工单编号','WO-001'),f('线缆编号','此工单下已有线缆编号','P-001'),f('设备编号','已有设备编号；工序由设备确定','HY-JX-01'),f('配方版本ID','从引用资料下载中复制启用版本ID','请填写配方版本ID'),f('护套配方版本ID','双测径设备必填；一次生成不圆度和护套两个任务'),f('计划长度m','大于0的十进制数；订单计划量，不是采样位置','100')];
 export const importKinds:ImportKind[]=[
  {id:'spec',title:'线缆规格',group:'基础档案',permission:'catalog:write',destination:'specs',description:'新增或更新规格及适用工序。更新按完整一行替换；已有任务快照不变。',fields:[action,f('规格编号','唯一编号，最多64字','SP035-300'),f('规格名称','必填，最多128字','35kV 300平方线缆'),f('电压kV','35～220，最多3位小数','35'),f('截面积mm2','正数，最多4位小数','300'),f('芯数','1～1000整数','1'),f('屏蔽结构','铜带/铜丝/组合/无','铜丝'),f('启用','是或否','是'),f('线缆型号','可空'),f('客户编码','可空'),f('产品类型','可空'),f('说明','可空，最多2000字'),f('适用工序及检测项','工序ID:检测项，多组用分号；工序ID见引用资料','请填写工序ID:铜丝间隙'),reason]},
- {id:'recipe',title:'检测标准与配方',group:'质量配置',permission:'rules:write',destination:'recipes',description:'新增配方或为已有版本追加版本。更新会停用旧版本；生产批准和历史快照不随导入改变。',fields:[action,f('原版本ID','新增留空；更新须填当前配方版本ID'),f('配方编号','唯一编号；更新不能改编号','JX-001'),f('配方名称','必填','铜丝间隙标准'),metric,f('判定方式','上限/下限/区间','上限'),f('下限','下限或区间必填；上限判定留空'),f('上限','上限或区间必填；下限判定留空','3'),f('单位','搭盖率/不圆度用%；间隙/护套用mm','mm'),f('规格编号','分号分隔；空表示全部适用规格；护套必须一个'),f('护套标准厚度mm','仅护套填写，正数；下限必须等于此值×95%'),f('标准依据','标准编号、条款或已确认协议；必填','请填写依据条款'),reason]},
+ {id:'recipe',title:'检测标准与配方',group:'质量配置',permission:'rules:write',destination:'recipes',description:'新增配方或为已有版本追加版本。更新会停用旧版本；已有任务的历史快照不随导入改变。',fields:[action,f('原版本ID','新增留空；更新须填当前配方版本ID'),f('配方编号','唯一编号；更新不能改编号','JX-001'),f('配方名称','必填','铜丝间隙标准'),metric,f('判定方式','上限/下限/区间','上限'),f('下限','下限或区间必填；上限判定留空'),f('上限','上限或区间必填；下限判定留空','3'),f('单位','搭盖率/不圆度用%；间隙/护套用mm','mm'),f('规格编号','分号分隔；空表示全部适用规格；护套必须一个'),f('护套标准厚度mm','仅护套填写，正数；下限必须等于此值×95%'),f('标准依据','标准编号、条款或已确认协议；必填','请填写依据条款'),reason]},
  {id:'recipe-state',title:'配方启停',group:'质量配置',permission:'rules:write',destination:'recipes',description:'逐版本启用或停用，不删除历史规则。',fields:[f('配方版本ID','从引用资料复制','请填写版本ID'),f('启用','是或否','是'),reason]},
  {id:'order',title:'工单与订单规格',group:'生产组织',permission:'task:write',destination:'workorders',description:'一个工单可关联多个规格。更新只调整规格集合，不改工单编号。',fields:[action,f('工单编号','唯一编号','WO-001'),specs]},
  {id:'spool',title:'线缆登记',group:'生产组织',permission:'task:write',destination:'trace',description:'向已有工单登记线缆，每条线缆明确一个规格。',fields:[f('工单编号','已有工单编号','WO-001'),f('线缆编号','同工单内不得重复','P-001'),f('规格编号','须属于此工单','SP035-300')]},
@@ -104,6 +104,7 @@ export async function verifyImported(api:ApiClient,c:ImportCommand){
  const path=c.readback.path.replace('$id',encodeURIComponent(id||''));let data:any;
  if(['spool','user'].includes(c.readback.field||'')){
   for(let page=1;;page++){const p=await api.request<any>(path+`?limit=100&page=${page}`);const found=p.items.find((x:any)=>x.id===id);if(found){data=found;break;}if(page*100>=p.total)break;}
+  if(!data&&c.readback.field==='spool'&&id){const scope=await api.request<any>(`/spool-summaries/${encodeURIComponent(id)}`);data=scope?.members?.find((x:any)=>x.id===id);}
  }else data=await api.request<any>(path);
  if(c.readback.field==='device')data=data.device.find((x:any)=>x.id===id);
  else if(c.readback.field==='device_id')data=(Array.isArray(data)?data:data.items).find((x:any)=>x.device_id===id);

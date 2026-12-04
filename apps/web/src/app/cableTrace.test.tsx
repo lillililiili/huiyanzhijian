@@ -24,7 +24,7 @@ test('cable summary retains repeated tasks and current/original identities, neve
 test('empty cable has zero tasks and samples, and no fabricated numeric extrema',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue({...summary,tasks:[],measurements:[]});
  await render(<CableTrace api={api} data={emptyWorkspace} commands={new Commands(api)} refresh={async()=>{}} user={user} id="main"/>);
- expect(container.textContent).toContain('任务：0');expect(container.textContent).toContain('样本：0');expect(container.textContent).toContain('未形成结论');expect(container.textContent).not.toContain('9.9999999999');
+ expect(container.textContent).toContain('任务：0');expect(container.textContent).toContain('样本：0');expect(container.textContent).toContain('符合：0');expect(container.textContent).not.toContain('9.9999999999');
 });
 const row=(id:string)=>({id,value:'8.0000000001',unit:'%',metric_code:'OVALITY',quality_result:'FAIL',receipt_status:'STORED',raw_payload:{task_id:'t',device_id:'d',sample_time:'2026-10-26T00:00:00Z',data_status:'VALID',data_environment:'SIMULATED'}} as Measurement);
 test('history sends server spool scope even before workspace loads, preserving validity/process filters',async()=>{

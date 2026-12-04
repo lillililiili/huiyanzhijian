@@ -2,24 +2,43 @@ import {type ApiClient,type Person,names} from './api';
 import {importKinds as legacyKinds,prepareImport,loadImportRefs,verifyImported,type ImportKind,type ImportCommand,type Refs} from './importRegistry';
 import {fieldError,importRowNumber,markImportRow,rowError,validateImportRow} from './importValidation';
 import {availableRecipes,sheathMinimum} from './recipeOptions';
+import {enabledMetrics,isAllMetricsEnabled,isDeviceMetricEnabled,isDualGaugeEnabled,isMetricEnabled} from '../shared/metricScope';
 const f=(label:string,hint:string,example='',required='必填')=>({label,hint,example,required});
-const rules=[f('检测标准编号','选用配方与判定规则页面的配方编号','JX-001'),f('标准版本','填写页面版本，如V1.0；不自动选择最新版本','V1.0'),f('护套标准编号','双测径设备需同时选择本规格护套配方','','双测径设备必填'),f('护套标准版本','护套配方的明确版本，如V1.0','','双测径设备必填')];
-const execution=[f('工单编号','所属订单 / 工单编号','WO-001'),f('线缆编号','该工单下的线缆盘号','P-001'),f('规格编号','该盘线缆的规格，须属于所属工单','SP035-300'),f('设备编号','执行设备；工序和检测项由已配置设备确定','HY-JX-01'),...rules,f('计划长度m','此线缆本次检测的计划量，大于0；不作为采样位置','100')];
-export const businessImportKinds:ImportKind[]=legacyKinds.map(k=>{
- let fields=k.fields.map(x=>({...x})),description=k.description;
- if(k.id==='spec')fields=fields.map(x=>x.label==='适用工序及检测项'?f(x.label,'按手动页面填写“工序名称:检测项”，多项分号分隔；检测项：搭盖率/铜丝间隙/不圆度/护套厚度','铜丝屏蔽:铜丝间隙'):x);
- if(k.id==='recipe')fields=fields.filter(x=>x.label!=='原版本ID').map(x=>x.label==='下限'?f(x.label,'下限/区间填写；护套留空，按标准值×95%自动计算','','下限或区间必填；护套自动计算'):x.label==='单位'?f(x.label,'按检测项自动确定，可留空；手填时须一致','mm','选填'):x).concat([f('原版本','更新时填写原配方版本，如V1.0；新增留空','','更新时必填')]);
- if(k.id==='recipe-state')fields=[f('配方编号','配方与判定规则页面的编号','JX-001'),f('标准版本','明确指定启停的版本','V1.0'),...k.fields.filter(x=>x.label!=='配方版本ID')];
- if(k.id==='spool-edit')description='按工单编号和盘号修改线缆编号或归组；归并目标须为同规格独立主盘，有运行任务时不能调整归组。';
- if(k.id==='spool-edit')fields=[f('工单编号','要修改线缆所属工单','WO-001'),f('原线缆编号','修改前的盘号','P-001'),f('线缆编号','修改后的盘号','P-002'),f('主盘所属工单','归并目标主盘的工单；解除归并时与主盘编号一起留空','','归并时必填'),f('主盘编号','相同规格的独立主盘；解除归并时留空','','归并时必填'),...k.fields.filter(x=>x.label==='变更原因')];
- if(k.id==='task'||k.id==='plan')fields=k.id==='task'?execution:[k.fields[0],...execution];
- if(k.id==='order'){
- fields=[f('操作','新增：新工单；补充：向已有工单追加规格/线缆/任务，不移除原内容','新增'),f('工单编号','一个订单对应一个工单；相同编号多行自动归为同一工单','WO-001'),f('规格编号','已有规格编号；仅建工单可用分号；有线缆时一行一个规格','SP035-300'),f('线缆编号','填写则登记此盘；同工单同盘多行仅登记一次','P-001','选填'),...execution.filter(x=>!['工单编号','线缆编号','规格编号'].includes(x.label)).map(x=>({...x,required:x.label.startsWith('护套')?'双测径设备必填':'分配任务时必填'}))];
- description='按订单组织导入：一行对应一盘线缆的一台检测设备及所用标准。同工单可多规格、多盘、多设备；先建工单和线缆，再分配任务。规格和标准须先维护。';
- }
- if(k.id==='recipe')description='按手动配方页面同步规格适用检测项，再创建或追加标准版本。护套下限按标准厚度×95%计算，历史任务保持原快照。';
- return {...k,fields,description,business:true} as ImportKind;
-});
+const cnMetricByCode:Record<string,string>={SHIELD_OVERLAP_RATE:'搭盖率',WIRE_GAP:'铜丝间隙',OVALITY:'不圆度',SHEATH_THICKNESS:'护套厚度'};
+export function getBusinessImportKinds(raw?:string):ImportKind[]{
+ const all=isAllMetricsEnabled(raw),hasSheath=isMetricEnabled('SHEATH_THICKNESS',raw),hasDual=isDualGaugeEnabled(raw);
+ const activeCodes=enabledMetrics(raw),activeCn=activeCodes.map(c=>cnMetricByCode[c]).join('/');
+ const ruleFields=[f('检测标准编号','选用配方与判定规则页面的配方编号','JX-001'),f('标准版本','填写页面版本，如V1.0；不自动选择最新版本','V1.0'),...(hasSheath?[f('护套标准编号','双测径设备需同时选择本规格护套配方','','双测径设备必填'),f('护套标准版本','护套配方的明确版本，如V1.0','','双测径设备必填')]:[])];
+ const execFields=[f('工单编号','所属订单 / 工单编号','WO-001'),f('线缆编号','该工单下的线缆盘号','P-001'),f('规格编号','该盘线缆的规格，须属于所属工单','SP035-300'),f('设备编号','执行设备；工序和检测项由已配置设备确定','HY-JX-01'),...ruleFields,f('计划长度m','此线缆本次检测的计划量，大于0；不作为采样位置','100')];
+ return legacyKinds.map(k=>{
+  let fields=k.fields.map(x=>({...x})),description=k.description;
+  if(k.id==='spec')fields=fields.map(x=>x.label==='适用工序及检测项'?f(x.label,`按手动页面填写“工序名称:检测项”，多项分号分隔；检测项：${activeCn}`,'铜丝屏蔽:铜丝间隙'):x);
+  if(k.id==='recipe'){
+   fields=fields.filter(x=>x.label!=='原版本ID'&&(hasSheath||x.label!=='护套标准厚度mm')).map(x=>
+    x.label==='检测项'?(all?x:f('检测项',activeCn,cnMetricByCode[activeCodes[0]]||'铜丝间隙')):
+    x.label==='下限'?f(x.label,hasSheath?'下限/区间填写；护套留空，按标准值×95%自动计算':'下限或区间填写；上限判定留空','',hasSheath?'下限或区间必填；护套自动计算':'下限或区间必填'):
+    x.label==='单位'?f(x.label,'按检测项自动确定，可留空；手填时须一致','mm','选填'):
+    x.label==='规格编号'&&!hasSheath?f('规格编号','分号分隔；空表示全部适用规格'):x
+   ).concat([f('原版本','更新时填写原配方版本，如V1.0；新增留空','','更新时必填')]);
+   description=hasSheath?'按手动配方页面同步规格适用检测项，再创建或追加标准版本。护套下限按标准厚度×95%计算，历史任务保持原快照。':'按手动配方页面同步规格适用检测项，再创建或追加标准版本；历史任务保持原快照。';
+  }
+  if(k.id==='recipe-state')fields=[f('配方编号','配方与判定规则页面的编号','JX-001'),f('标准版本','明确指定启停的版本','V1.0'),...k.fields.filter(x=>x.label!=='配方版本ID')];
+  if(k.id==='spool-edit'){
+   description='按工单编号和盘号修改线缆编号或归组；归并目标须为同规格独立主盘，有运行任务时不能调整归组。';
+   fields=[f('工单编号','要修改线缆所属工单','WO-001'),f('原线缆编号','修改前的盘号','P-001'),f('线缆编号','修改后的盘号','P-002'),f('主盘所属工单','归并目标主盘的工单；解除归并时与主盘编号一起留空','','归并时必填'),f('主盘编号','相同规格的独立主盘；解除归并时留空','','归并时必填'),...k.fields.filter(x=>x.label==='变更原因')];
+  }
+  if(k.id==='task'||k.id==='plan'){
+   fields=k.id==='task'?execFields:[k.fields[0],...execFields];
+   if(k.id==='task'&&!hasDual)description='为已登记线缆分配设备与规则，不在导入时启动检测。';
+  }
+  if(k.id==='order'){
+   fields=[f('操作','新增：新工单；补充：向已有工单追加规格/线缆/任务，不移除原内容','新增'),f('工单编号','一个订单对应一个工单；相同编号多行自动归为同一工单','WO-001'),f('规格编号','已有规格编号；仅建工单可用分号；有线缆时一行一个规格','SP035-300'),f('线缆编号','填写则登记此盘；同工单同盘多行仅登记一次','P-001','选填'),...execFields.filter(x=>!['工单编号','线缆编号','规格编号'].includes(x.label)).map(x=>({...x,required:x.label.startsWith('护套')?'双测径设备必填':'分配任务时必填'}))];
+   description='按订单组织导入：一行对应一盘线缆的一台检测设备及所用标准。同工单可多规格、多盘、多设备；先建工单和线缆，再分配任务。规格和标准须先维护。';
+  }
+  return {...k,fields,description,business:true} as ImportKind;
+ });
+}
+export const businessImportKinds:ImportKind[]=getBusinessImportKinds('ALL');
 export type BusinessCommand=ImportCommand&{kind:string;depends:string[];expected?:any;display:Record<string,string>;destination?:string;resolved?:{path:string;body:any;version?:string};reuse?:boolean};
 const split=(x:string)=>x?x.split(';').map(x=>x.trim()).filter(Boolean):[];
 const unique=(items:any[],value:string,key:string,field:string)=>{const hits=items.filter(x=>String(x[key])===value);if(hits.length!==1)fieldError(field,`${value}不存在或不唯一`);return hits[0];};
@@ -33,15 +52,17 @@ export async function loadBusinessRefs(api:ApiClient,kind:string){
  return r;
 }
 export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Record<string,string>[],refs:Refs,user:Person):Promise<BusinessCommand[]>{
- const schema=businessImportKinds.find(k=>k.id===kind);if(!schema)throw Error('不支持的业务导入');
+ const activeKinds=getBusinessImportKinds();
+ const schema=activeKinds.find(k=>k.id===kind);if(!schema)throw Error('不支持的业务导入');
  if(!user.permissions.includes(schema.permission))throw Error('没有此项维护权限');
  const r:Refs=structuredClone(refs),out:BusinessCommand[]=[];
  const rule=(code:string,revision:string,field:string)=>{const hits=r.catalog.recipes.filter((x:any)=>x.code===code&&x.revision===revision);if(hits.length!==1)fieldError(field,`${code} ${revision}不存在或不唯一，请填写确切编号与版本`);return hits[0];};
  const rowAt=(v:Record<string,string>,n:number,fn:()=>any)=>{try{return fn();}catch(e){throw Error(rowError(importRowNumber(v,n),(e as any).field||'业务关联',(e as Error).message));}};
  const normalize=(v:Record<string,string>,n:number)=>rowAt(v,n,()=>{
   validateImportRow(schema,v);const x={...v};
-  if(kind==='spec')x['适用工序及检测项']=split(v['适用工序及检测项']).map(pair=>{const i=pair.lastIndexOf(':');const name=pair.slice(0,i),metric=pair.slice(i+1);if(i<1||!mapMetric[metric])fieldError('适用工序及检测项','格式为工序名称:检测项，多项以分号隔开');const hits=r.catalog.inspection_process.filter((p:any)=>p.name===name||p.code===name);if(hits.length!==1)fieldError('适用工序及检测项',`工序“${name}”不存在或重名，请使用引用资料中的唯一工序编号`);return hits[0].id+':'+metric;}).join(';');
+  if(kind==='spec')x['适用工序及检测项']=split(v['适用工序及检测项']).map(pair=>{const i=pair.lastIndexOf(':');const name=pair.slice(0,i),metric=pair.slice(i+1);if(i<1||!mapMetric[metric])fieldError('适用工序及检测项','格式为工序名称:检测项，多项以分号隔开');if(!isMetricEnabled(mapMetric[metric]))fieldError('适用工序及检测项',`当前系统未启用“${metric}”检测项`);const hits=r.catalog.inspection_process.filter((p:any)=>p.name===name||p.code===name);if(hits.length!==1)fieldError('适用工序及检测项',`工序“${name}”不存在或重名，请使用引用资料中的唯一工序编号`);return hits[0].id+':'+metric;}).join(';');
   if(kind==='recipe'){
+   if(!mapMetric[v['检测项']]||!isMetricEnabled(mapMetric[v['检测项']]))fieldError('检测项','当前系统未启用该检测项');
    x['原版本ID']=v['操作']==='更新'?rule(v['配方编号'],v['原版本'],'原版本').id:'';
    x['单位']=v['单位']||(['铜丝间隙','护套厚度'].includes(v['检测项'])?'mm':'%');
    if(v['检测项']==='护套厚度'){const lower=sheathMinimum(v['护套标准厚度mm']);if(!lower)fieldError('护套标准厚度mm','须为最多8位小数的正数');if(v['下限']&&Number(v['下限'])!==Number(lower))fieldError('下限','与标准厚度×95%不一致');x['下限']=lower;}
@@ -49,7 +70,7 @@ export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Recor
    if(x['单位']==='%'&&[x['下限'],x['上限']].some(s=>s&&Number(s)>100))fieldError('判定方式','百分比限值不能超过100');
    if(v['操作']==='更新'&&rule(v['配方编号'],v['原版本'],'原版本').metric_code!==mapMetric[v['检测项']])fieldError('检测项','已有配方不能改变检测项');
   }
-  if(kind==='recipe-state')x['配方版本ID']=rule(v['配方编号'],v['标准版本'],'标准版本').id;
+  if(kind==='recipe-state'){const target=rule(v['配方编号'],v['标准版本'],'标准版本');if(!isMetricEnabled(target.metric_code))fieldError('配方编号','当前系统未启用该配方所属检测项');x['配方版本ID']=target.id;}
   if(kind==='spool-edit'){
    const w=unique(r.orders,v['工单编号'],'external_code','工单编号');const s=unique(r.spools.filter(s=>s.work_order_id===w.id),v['原线缆编号'],'spool_code','原线缆编号');x['线缆ID']=s.id;x['主盘ID']='';
    if(v['主盘编号']||v['主盘所属工单']){if(!v['主盘编号']||!v['主盘所属工单'])fieldError('主盘编号','归并须同时填写主盘工单和盘号');const mw=unique(r.orders,v['主盘所属工单'],'external_code','主盘所属工单'),m=unique(r.spools.filter(s=>s.work_order_id===mw.id),v['主盘编号'],'spool_code','主盘编号');if(m.id===s.id||m.canonical_spool_id||m.specification_id!==s.specification_id)fieldError('主盘编号','须为另一条相同规格的独立主盘');x['主盘ID']=m.id;}
@@ -61,6 +82,7 @@ export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Recor
  const legacy=(k:string,v:Record<string,string>,n:number)=>{const fields=legacyKinds.find(x=>x.id===k)!.fields;const input=Object.fromEntries(['行类型',...fields.map(f=>f.label)].map(key=>[key,v[key]||'']));try{return prepareImport(k,[markImportRow(input,importRowNumber(rows[n],n))],r,user)[0];}catch(e){throw Error((e as Error).message.replace(/护套配方版本ID/g,'护套标准编号 / 护套标准版本').replace(/配方版本ID/g,'检测标准编号 / 标准版本').replace(/原版本ID/g,'原版本').replace(/线缆ID/g,'原线缆编号').replace(/主盘ID/g,'主盘编号'));}};
  const taskRow=(v:Record<string,string>,n:number)=>rowAt(rows[n],n,()=>{
   const w=unique(r.orders,v['工单编号'],'external_code','工单编号'),s=unique(r.spools.filter(s=>s.work_order_id===w.id),v['线缆编号'],'spool_code','线缆编号'),spec=unique(r.catalog.product_specification,v['规格编号'],'code','规格编号'),d=unique(r.catalog.device,v['设备编号'],'code','设备编号');
+  if(!isDeviceMetricEnabled(d.metric_code))fieldError('设备编号','当前系统未启用该设备所属检测项');
   if(s.specification_id!==spec.id)fieldError('规格编号','与这盘线缆实际规格不一致');
   if(!(w.specification_ids||[w.specification_id]).includes(spec.id))fieldError('规格编号','不属于所选工单');
   if(!spec.enabled||!d.enabled||!(r.catalog.specification_applicability||[]).some((a:any)=>a.specification_id===spec.id&&a.process_id===d.process_id&&a.metric_code===d.metric_code))fieldError('设备编号','当前规格没有该启用设备的适用工序/检测项，请先维护规格或检测标准');
@@ -78,7 +100,7 @@ export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Recor
    const obj={...old,id:old?.id||token(c.key),external_code:code,specification_ids:ids,specification_id:ids[0]};if(old)Object.assign(old,obj);else r.orders.push(obj);
   });}
   const spoolSteps=new Map<string,BusinessCommand>();
-  normalized.forEach((v,n)=>rowAt(rows[n],n,()=>{if(!v['线缆编号']){if(execution.filter(x=>!['工单编号','线缆编号','规格编号'].includes(x.label)).some(x=>v[x.label]))fieldError('线缆编号','填写任务信息时必须指定线缆');return;}
+  normalized.forEach((v,n)=>rowAt(rows[n],n,()=>{if(!v['线缆编号']){if(schema.fields.filter(x=>!['操作','工单编号','线缆编号','规格编号'].includes(x.label)).some(x=>v[x.label]))fieldError('线缆编号','填写任务信息时必须指定线缆');return;}
    const w=unique(r.orders,v['工单编号'],'external_code','工单编号'),spec=unique(r.catalog.product_specification,v['规格编号'],'code','规格编号'),key=w.id+'|'+v['线缆编号'],existing=r.spools.find(s=>s.work_order_id===w.id&&s.spool_code===v['线缆编号']);
    if(existing){if(existing.specification_id!==spec.id)fieldError('规格编号','同一工单盘号的规格冲突');return;}
    const orderStep=out.find(c=>c.kind==='order'&&c.display['工单编号']===v['工单编号'])!;const c=add(legacy('spool',v,n),'spool',v,[orderStep.key]);c.label='线缆 '+v['工单编号']+' / '+v['线缆编号'];spoolSteps.set(key,c);r.spools.push({id:token(c.key),work_order_id:w.id,spool_code:v['线缆编号'],specification_id:spec.id});

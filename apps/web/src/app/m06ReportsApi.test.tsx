@@ -287,7 +287,8 @@ test('ReportsLivePage exports certificate via GET /api/v1/reports/:id/export', a
 
   expect(reqSpy).toHaveBeenCalledWith('/reports/rep-001/export');
   expect(document.body.textContent).toContain('标准质检合格证书与防伪凭据');
-  expect(document.body.textContent).toContain('VERIFIED_IMMUTABLE');
+  expect(document.body.textContent).toContain('防伪校验通过（不可篡改）');
+  expect(document.body.textContent).not.toContain('VERIFIED_IMMUTABLE');
 });
 
 test('ReportLiveView renders high-fidelity A4 paper layout with SHA-256 seal and metrics', async () => {

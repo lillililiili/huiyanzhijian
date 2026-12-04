@@ -26,7 +26,7 @@ export function recordGraphic(record:Measurement,task?:Task){
   else if(record.metric_code==='OVALITY'&&raw.algorithm==='sim-legacy-percent-mean.v1'&&x&&y&&Number(x)>0&&Number(y)>0){geometry={kind:'ovality',x,y};derived=200*Math.abs(Number(x)-Number(y))/(Number(x)+Number(y));}
   geometryReason='本条原始尺寸缺失或算法不支持，未生成线缆形态图。';
   if(geometry&&derived!==undefined&&compareDecimal(derived.toFixed(10),value)!==0){geometry=undefined;geometryReason='原始尺寸计算值与本条检测值冲突，未生成线缆形态图。';}
-  if(geometry)geometryReason='按本条SIM02原始观测尺寸绘制；非相机照片。';
+  if(geometry)geometryReason='按本条采样观测几何尺寸绘制示意；非现场相机实拍照片。';
  }
  return {name:matched.name,direction:matched.direction,value,boundary,delta:exactDistance(value,boundary),unit:record.unit,geometry,geometryReason};
 }

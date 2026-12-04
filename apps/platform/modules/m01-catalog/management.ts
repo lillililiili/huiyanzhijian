@@ -41,7 +41,8 @@ export class CatalogManagement {
   return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const args=[actor.factory,kind,id];
    const count=await db.query('SELECT count(*)::int AS n FROM m01.catalog_revision WHERE factory_id=$1 AND kind=$2 AND object_id=$3',args);
    const rows=await db.query('SELECT version,snapshot,actor_id,request_id,reason,recorded_at FROM m01.catalog_revision WHERE factory_id=$1 AND kind=$2 AND object_id=$3 ORDER BY version DESC LIMIT $4 OFFSET $5',[...args,limit,(page-1)*limit]);
-   return {items:rows.rows,total:count.rows[0].n,page,limit};
+   const actorNames=await this.identity.resolveActors(rows.rows.map(r=>r.actor_id),db);
+   return {items:rows.rows.map(r=>({...r,actor_name:r.actor_id?(actorNames[r.actor_id]||r.actor_id):null})),total:count.rows[0].n,page,limit};
   });
  }
  async command(ctx:Context,key:string,payload:unknown,fn:(db:PoolClient)=>Promise<any>){

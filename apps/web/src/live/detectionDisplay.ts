@@ -7,6 +7,18 @@ export function compactDecimal(value: string | null | undefined): string {
   return value.replace(/0+$/, '').replace(/\.$/, '');
 }
 
+// Industrial measured-value formatting: strip DB padding zeros while retaining at least `minDecimals` (default 2, e.g. 0.01 mm) and every deeper non-zero digit without rounding.
+export function formatMeasuredValue(value: string | null | undefined, minDecimals = 2): string {
+  if (value == null || value === '') return '—';
+  const trimmed = value.trim();
+  const m = trimmed.match(/^([+-]?\d+)(?:\.(\d+))?$/);
+  if (!m) return value;
+  const intPart = m[1];
+  const strippedFrac = (m[2] || '').replace(/0+$/, '');
+  const frac = strippedFrac.length >= minDecimals ? strippedFrac : strippedFrac.padEnd(minDecimals, '0');
+  return frac ? `${intPart}.${frac}` : intPart;
+}
+
 export function detectionLimit(rule: Rule | undefined, unit: string): string {
   const c = rule?.comparison;
   if (!c) return '仅采集';

@@ -11,11 +11,16 @@ export function labelTime(value?: string | null) {
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
   }).formatToParts(time);
   const part = (name: string) => parts.find(p => p.type === name)?.value;
-  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}${fraction ? '.' + fraction : ''} 北京时间`;
+  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}${fraction ? '.' + fraction : ''}`;
 }
 
 export function timeTick(value: string, subsecond: boolean) {
   const full = labelTime(value);
-  const time = full.match(/\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2})(\.\d+)? 北京时间$/);
+  const time = full.match(/\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2})(\.\d+)?$/);
   return time ? time[1] + (subsecond ? (time[2] || '.000') : '') : value;
+}
+
+export function labelSecond(value?: string | null) {
+  const full = labelTime(value);
+  return full.replace(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\.\d+$/, '$1');
 }

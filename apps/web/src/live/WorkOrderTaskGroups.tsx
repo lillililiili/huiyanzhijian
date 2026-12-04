@@ -5,6 +5,7 @@ import {Panel} from '../ui/Panel';
 import {DataTable} from '../ui/DataTable';
 import {names,taskState,type Task,type Workspace} from './api';
 import {groupSampleCounts,groupWorkOrderTasks} from './groupedTaskData';
+import {isDualGaugeEnabled} from '../shared/metricScope';
 import './workOrderTaskGroups.css';
 
 export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onPage,pageChange}:{tasks:Task[];data:Workspace;back:string;headers:string[];renderTask:(task:Task)=>ReactNode[];page:number;pageChange:(page:number)=>void}){
@@ -12,7 +13,7 @@ export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onP
   const groups=groupWorkOrderTasks(tasks),pages=Math.max(1,Math.ceil(groups.length/20));
   const page=Math.min(Math.max(1,onPage||1),pages),visible=groups.slice((page-1)*20,page*20);
   return <><Panel core table title="检测任务 · 按线缆与工序汇总">
-    <p className="wg-help">当前筛选内 {groups.length} 组 · {tasks.length} 个任务。展开查看各次采集；双项同步检测分别统计结果，不重复计算物理采集次数。</p>
+    <p className="wg-help">当前筛选内 {groups.length} 组 · {tasks.length} 个任务。展开查看各次采集{isDualGaugeEnabled()?'；双项同步检测分别统计结果，不重复计算物理采集次数':''}。</p>
     <div className="table-wrap"><table className="wg-table"><thead><tr>{['线缆 / 盘号','工序 / 检测项目','采集任务 / 执行状态','累计检测结果','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
     {!visible.length&&<tr><td colSpan={5}>未找到符合条件的任务</td></tr>}
     {visible.map((group,index)=>{
@@ -22,8 +23,8 @@ export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onP
       const process=data.catalog.inspection_process.find(p=>p.id===group.processId)?.name||group.processId||'工序未知';
       const counts=groupSampleCounts(group.tasks),devices=[...new Set(group.tasks.map(t=>t.device_id))];
       return <Fragment key={group.key}><tr className={open?'wg-open':''}>
-        <td><HashLink route={'trace?spool='+encodeURIComponent(group.spoolId)+'&back='+encodeURIComponent(back)}>{code}</HashLink><div className="small muted" title={group.spoolId}>线缆 ID · {group.spoolId.slice(-8)}</div></td>
-        <td><strong>{process}</strong><div className="small muted">{[...new Set(group.tasks.map(t=>names[t.metric_code]||t.metric_code))].join('、')}</div><div className="small muted" title={devices.join('、')}>{devices.length===1?devices[0]:`${devices.length} 台设备`} · {[...new Set(group.tasks.map(t=>t.data_environment==='SIMULATED'?'外部输入':'设备采集'))].join(' / ')}</div></td>
+        <td><HashLink title={group.spoolId} route={'trace?spool='+encodeURIComponent(group.spoolId)+'&back='+encodeURIComponent(back)}>{code}</HashLink></td>
+        <td><strong>{process}</strong><div className="small muted">{[...new Set(group.tasks.map(t=>names[t.metric_code]||t.metric_code))].join('、')}</div><div className="small muted" title={devices.join('、')}>{devices.length===1?devices[0]:`${devices.length} 台设备`}</div></td>
         <td><strong>{group.tasks.length} 个任务</strong><div className="wg-states">{Object.entries(taskState).map(([state,label])=>{const count=group.tasks.filter(t=>t.state===state).length;return count?<span key={state} className={'wg-state wg-'+state}>{label} {count}</span>:null;})}</div></td>
         <td>{counts?<><strong>{counts.total.toLocaleString('zh-CN')} 条结果</strong><div className="small"><span className={counts.failed?'text-red':''}>超限 {counts.failed.toLocaleString('zh-CN')}</span> · 无效 {counts.invalid.toLocaleString('zh-CN')}</div></>:<span className="muted">摘要不完整 · 展开查看</span>}</td>
         <td><button className="btn wg-toggle" aria-expanded={open} aria-controls={detailsId} aria-label={`${open?'收起':'展开'} ${code} · ${process} 的 ${group.tasks.length} 个任务`} onClick={()=>setExpanded(old=>{const next=new Set(old);if(open)next.delete(group.key);else next.add(group.key);return next;})}><span aria-hidden="true">{open?'▾':'▸'}</span> {open?'收起任务':`展开 ${group.tasks.length} 个任务`}</button></td>

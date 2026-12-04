@@ -38,10 +38,15 @@ export function prepareVendorSample(db:DatabaseSync,record:any){
 }
 
 export function vendorQuery(db:DatabaseSync,metric:string,device:string,input:any){
- validateQuery(input,metric,480);
+ validateQuery(input,metric,480,{allowWildcardLine:true});
  // End is inclusive to the last millisecond of the protocol's second-resolution query.
- const params=[device,metric,input.lineId,dateMillis(input.startTime,480),dateMillis(input.endTime,480)+999];
- const where='device_id=? AND metric=? AND line_id=? AND sample_ms BETWEEN ? AND ?';
+ const hasLine=typeof input.lineId==='string'&&input.lineId.length>0;
+ const params=hasLine
+  ?[device,metric,input.lineId,dateMillis(input.startTime,480),dateMillis(input.endTime,480)+999]
+  :[device,metric,dateMillis(input.startTime,480),dateMillis(input.endTime,480)+999];
+ const where=hasLine
+  ?'device_id=? AND metric=? AND line_id=? AND sample_ms BETWEEN ? AND ?'
+  :'device_id=? AND metric=? AND sample_ms BETWEEN ? AND ?';
  const count=input.dataType==='PITCH'?0:Number(db.prepare('SELECT count(*) AS n FROM vendor_http_sample WHERE '+where).get(...params)?.n||0);
  const rows=count?db.prepare('SELECT wire_json FROM vendor_http_sample WHERE '+where+' ORDER BY sample_ms,record_id LIMIT ? OFFSET ?').all(...params,input.limit,(input.page-1)*input.limit):[];
  return {code:200,msg:'操作成功',data:rows.map((r:any)=>JSON.parse(r.wire_json)),success:true,timestamp:String(Date.now()),count};

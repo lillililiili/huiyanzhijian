@@ -8,6 +8,7 @@ import {IdentityApi,deviceScope,type Actor,type Context} from '../m00-identity/a
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi} from '../m03-rules/api';
 import {TaskApi} from './api';
+import {currentMetricScope,currentDeviceMetricScope} from '../../infrastructure/metric-scope';
 
 function matchVersion(actual:unknown,version:string){requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);requireValue(String(actual)===version.replaceAll('"',''),'RESOURCE_VERSION_MISMATCH','资料已变化，请刷新后重试',412);}
 function meter(value:any){if(value===null)return;object(value,['counter_id','value_m']);idField(value.counter_id);requireValue(typeof value.value_m==='string'&&/^\d{1,14}(\.\d{1,10})?$/.test(value.value_m));}
@@ -31,10 +32,11 @@ export class ProductionApi{
    await this.identity.audit(ctx,'PLAN_CREATED','PLAN',id,{items:b.items.length},db);return {id,name:b.name};
   });
  }
- async plans(actor:Actor){return (await pool.query(`SELECT p.*,count(i.id)::int AS item_count,count(i.id) FILTER(WHERE i.removed_at IS NOT NULL)::int AS removed_count,count(i.id) FILTER(WHERE i.last_error IS NOT NULL AND i.removed_at IS NULL)::int AS failed_count,count(DISTINCT i.request->>'spool_id') FILTER(WHERE i.removed_at IS NULL)::int AS spool_count,count(t.id) FILTER(WHERE t.state='ENDED' AND i.removed_at IS NULL)::int AS ended_count,count(t.id) FILTER(WHERE t.state='RUNNING')::int AS running_count FROM m02.batch_plan p LEFT JOIN m02.plan_item i ON i.plan_id=p.id LEFT JOIN m02.inspection_task t ON t.id=i.task_id WHERE p.factory_id=$1 GROUP BY p.id ORDER BY p.created_at DESC,p.id LIMIT 500`,[actor.factory])).rows;}
+ async plans(actor:Actor){const s=currentMetricScope();return (await pool.query(`SELECT p.*,count(i.id)::int AS item_count,count(i.id) FILTER(WHERE i.removed_at IS NOT NULL)::int AS removed_count,count(i.id) FILTER(WHERE i.last_error IS NOT NULL AND i.removed_at IS NULL)::int AS failed_count,count(DISTINCT i.request->>'spool_id') FILTER(WHERE i.removed_at IS NULL)::int AS spool_count,count(t.id) FILTER(WHERE t.state='ENDED' AND i.removed_at IS NULL)::int AS ended_count,count(t.id) FILTER(WHERE t.state='RUNNING')::int AS running_count FROM m02.batch_plan p LEFT JOIN m02.plan_item i ON i.plan_id=p.id AND ($2::text[] IS NULL OR COALESCE(i.request->>'metric_code','')=ANY($2::text[])) LEFT JOIN m02.inspection_task t ON t.id=i.task_id AND ($2::text[] IS NULL OR t.metric_code=ANY($2::text[])) WHERE p.factory_id=$1 GROUP BY p.id ORDER BY p.created_at DESC,p.id LIMIT 500`,[actor.factory,s])).rows;}
  async plan(actor:Actor,id:string,db:PoolClient|typeof pool=pool){
+  const s=currentMetricScope();
   const p=await db.query('SELECT * FROM m02.batch_plan WHERE id=$1 AND factory_id=$2',[id,actor.factory]);requireValue(p.rowCount,'RESOURCE_NOT_FOUND','计划不存在',404);
-  const items=(await db.query(`SELECT i.*,CASE WHEN t.id IS NULL THEN NULL ELSE to_jsonb(t)||jsonb_build_object('simultaneous_tasks',COALESCE((SELECT jsonb_agg(c) FROM m02.inspection_task c WHERE c.acquisition_source_task_id=t.id),'[]'::jsonb)) END AS task FROM m02.plan_item i LEFT JOIN m02.inspection_task t ON t.id=i.task_id WHERE i.plan_id=$1 ORDER BY i.ordinal`,[id])).rows;
+  const items=(await db.query(`SELECT i.*,CASE WHEN t.id IS NULL THEN NULL ELSE to_jsonb(t)||jsonb_build_object('simultaneous_tasks',COALESCE((SELECT jsonb_agg(c) FROM m02.inspection_task c WHERE c.acquisition_source_task_id=t.id AND ($2::text[] IS NULL OR c.metric_code=ANY($2::text[]))),'[]'::jsonb)) END AS task FROM m02.plan_item i LEFT JOIN m02.inspection_task t ON t.id=i.task_id WHERE i.plan_id=$1 AND ($2::text[] IS NULL OR COALESCE(t.metric_code,i.request->>'metric_code')=ANY($2::text[])) ORDER BY i.ordinal`,[id,s])).rows;
   return {...p.rows[0],items};
  }
  async executePlan(ctx:Context,id:string,action:'generate'|'start'|'remove',b:any,key:string){
@@ -65,7 +67,7 @@ export class ProductionApi{
    return {id,results};
   });
  }
- async profiles(actor:Actor){return (await pool.query('SELECT * FROM m02.discovery_profile WHERE factory_id=$1 ORDER BY device_id',[actor.factory])).rows;}
+ async profiles(actor:Actor){const dev=currentDeviceMetricScope();return dev?(await pool.query('SELECT p.* FROM m02.discovery_profile p JOIN m01.device d ON d.factory_id=p.factory_id AND d.id=p.device_id WHERE p.factory_id=$1 AND d.metric_code=ANY($2::text[]) ORDER BY p.device_id',[actor.factory,dev])).rows:(await pool.query('SELECT * FROM m02.discovery_profile WHERE factory_id=$1 ORDER BY device_id',[actor.factory])).rows;}
  async configure(ctx:Context,deviceId:string,b:any,key:string,version:string){
   object(b,['enabled','specification_id','recipe_version_id'],['sheath_recipe_version_id']);requireValue(typeof b.enabled==='boolean');idField(deviceId);idField(b.specification_id);if(b.recipe_version_id!==null)idField(b.recipe_version_id);
   if(b.enabled)requireValue(b.recipe_version_id,'RULE_REQUIRED','启用自动发现必须选择判定配方',422);
@@ -145,12 +147,15 @@ export class ProductionApi{
   });
  }
  async taskDetail(actor:Actor,id:string){
-  const task=await this.tasks.get(actor,id);const [transitions,encounter,plan]=await Promise.all([pool.query('SELECT * FROM m02.task_transition WHERE task_id=$1 ORDER BY task_version',[id]),pool.query('SELECT * FROM m02.production_encounter WHERE task_id=$1',[id]),pool.query('SELECT p.id,p.name,i.id AS item_id FROM m02.batch_plan p JOIN m02.plan_item i ON i.plan_id=p.id WHERE i.task_id=$1',[task.acquisition_source_task_id||id])]);return {task,transitions:transitions.rows,encounter:encounter.rows[0]||null,plan:plan.rows[0]||null};
+  const task=await this.tasks.get(actor,id);const [transitions,encounter,plan]=await Promise.all([pool.query('SELECT * FROM m02.task_transition WHERE task_id=$1 ORDER BY task_version',[id]),pool.query('SELECT * FROM m02.production_encounter WHERE task_id=$1',[id]),pool.query('SELECT p.id,p.name,i.id AS item_id FROM m02.batch_plan p JOIN m02.plan_item i ON i.plan_id=p.id WHERE i.task_id=$1',[task.acquisition_source_task_id||id])]);
+  const actorNames=await this.identity.resolveActors(transitions.rows.map(t=>t.actor_id));
+  return {task,transitions:transitions.rows.map(t=>({...t,actor_name:t.actor_id?(actorNames[t.actor_id]||t.actor_id):null})),encounter:encounter.rows[0]||null,plan:plan.rows[0]||null};
  }
  async search(actor:Actor,q:Record<string,string>){return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return this.searchInTransaction(actor,q,db);});}
  async searchInTransaction(actor:Actor,q:Record<string,string>,db:PoolClient){
   const page=Number(q.page||1),limit=Number(q.limit||20);requireValue(Number.isSafeInteger(page)&&page>0&&page<=100000&&Number.isSafeInteger(limit)&&limit>0&&limit<=100);
   const values:any[]=[actor.factory],where=['t.factory_id=$1'];const add=(sql:string,value:any)=>{values.push(value);where.push(sql.replaceAll('?',`$${values.length}`));};
+  const scope=actor.kind==='USER'?currentMetricScope():null;if(scope)add('t.metric_code=ANY(?::text[])',scope);
   if(q.q){textField(q.q,128);add("concat_ws(' ',t.task_code,t.context_snapshot->'scan_execution'->>'source_task_code',s.spool_code,w.external_code,t.specification_id,p.name) ILIKE ?",'%'+q.q+'%');}
   for(const k of ['state','device_id','metric_code','specification_id','data_environment','creation_source','work_order_id'])if(q[k])add('t.'+k+'=?',q[k]);
   if(q.plan_id)add('p.id=?',q.plan_id);if(q.line_id)add("t.context_snapshot->'device'->>'line_id'=?",q.line_id);
@@ -158,7 +163,7 @@ export class ProductionApi{
   if(q.spool_id)add('COALESCE(s.canonical_spool_id,s.id)=?',q.spool_id);
   const from=`FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id LEFT JOIN m02.plan_item i ON i.task_id=COALESCE(t.acquisition_source_task_id,t.id) LEFT JOIN m02.batch_plan p ON p.id=i.plan_id WHERE ${where.join(' AND ')}`;
 
-   const summary=(await db.query(`SELECT count(*)::int AS total,count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int AS spools,count(*) FILTER(WHERE t.state='RUNNING')::int AS running,count(*) FILTER(WHERE t.state='ENDED')::int AS ended,count(*) FILTER(WHERE t.state='CREATED')::int AS waiting ${from}`,values)).rows[0];
+   const summary=(await db.query(`SELECT count(*)::int AS total,count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int AS spools,count(*) FILTER(WHERE t.state='RUNNING')::int AS running,count(*) FILTER(WHERE t.state='ENDED')::int AS ended,count(*) FILTER(WHERE t.state='CREATED')::int AS waiting,count(*) FILTER(WHERE t.state='CANCELLED')::int AS cancelled ${from}`,values)).rows[0];
    const items=(await db.query(`SELECT t.*,s.spool_code AS current_spool_code,w.external_code AS current_order_code,COALESCE(s.canonical_spool_id,s.id) AS canonical_spool_id,p.id AS plan_id,p.name AS plan_name ${from} ORDER BY t.created_at DESC,t.id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,limit,(page-1)*limit])).rows;return {items,...summary,page,limit,as_of:new Date().toISOString()};
  }
 }

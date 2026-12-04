@@ -6,10 +6,13 @@ import {Field,TextInput} from '../ui/Field';
 import {Note} from '../ui/Note';
 import {DataTable} from '../ui/DataTable';
 import {HashLink} from '../ui/HashLink';
-import {labelTime,type ApiClient,type Commands,type Person,type Task,type Workspace,type Spool} from './api';
+import {labelSecond,type ApiClient,type Commands,type Person,type Task,type Workspace,type Spool} from './api';
+import {formatAlarmActor} from './alarmTypes';
+import {ShortIdCopy} from './ShortIdCopy';
+import {isDualGaugeEnabled} from '../shared/metricScope';
 
 interface ChangeContext {spool_id:string;spool_code:string;work_order_id:string;external_code:string}
-interface Change {id:string;association_version:string;task_version:string;before_context:ChangeContext;after_context:ChangeContext;reason:string;actor_id:string;request_id:string;occurred_at:string}
+interface Change {id:string;association_version:string;task_version:string;before_context:ChangeContext;after_context:ChangeContext;reason:string;actor_id:string;actor_name?:string|null;request_id:string;occurred_at:string}
 interface History {task:Task;changes:Change[]}
 export function TaskAssociation({api,commands,task,data,user,refresh}:{api:ApiClient;commands:Commands;task:Task;data:Workspace;user:Person;refresh:()=>Promise<void>}){
  const [history,setHistory]=useState<History|null>(null),[error,setError]=useState(''),[reload,setReload]=useState(0);
@@ -18,11 +21,11 @@ export function TaskAssociation({api,commands,task,data,user,refresh}:{api:ApiCl
  const current=history?.task||task;
  const eligible=data.spools.filter(s=>s.id!==current.spool_id&&!s.canonical_spool_id&&s.specification_id===current.specification_id);
  const selected=editing?.targets.find(s=>s.id===target);
- const display=(c:ChangeContext)=><><HashLink route={`trace?spool=${c.spool_id}`}>{c.spool_code}</HashLink><div>{c.external_code}</div><small>{c.spool_id}</small></>;
+ const display=(c:ChangeContext)=><><HashLink route={`trace?spool=${c.spool_id}`}>{c.spool_code}</HashLink><div className="muted small">{c.external_code}</div></>;
  return <Panel core title="盘号关联更正" tools={<>{user.permissions.includes('task:write')&&['CREATED','ENDED'].includes(current.state)&&<Button disabled={!history||!eligible.length} onClick={()=>{setEditing({task:current,targets:eligible.map(s=>({...s}))});setTarget('');}}>更正关联盘号</Button>}<Button onClick={()=>setReload(n=>n+1)}>刷新更正履历</Button></>}>
-  <Note>更正本任务的当前归属；不圆度与护套厚度同次采集的两个任务会同步更正并分别留痕。其他采集任务、创建快照、采样原文和设备绑定保留。检测中、已取消或尚未完成出料的任务不能更正。</Note>
-  {error?<Note><span role="alert">{error}</span></Note>:!history?<p>正在读取更正履历…</p>:<><p>关联版本：{current.association_version||'1'} · 创建时盘号：{current.context_snapshot.spool_code} · 创建时工单：{current.context_snapshot.external_code}</p>
-   {history.changes.length?<DataTable headers={['关联 / 任务版本','更正前盘号 / 工单','更正后盘号 / 工单','原因','操作人 / 时间（北京时间）','请求ID']} rows={history.changes.map(c=>[`${c.association_version} / ${c.task_version}`,display(c.before_context),display(c.after_context),c.reason,<>{c.actor_id}<div>{labelTime(c.occurred_at)}</div></>,c.request_id])}/>:<p className="muted">尚无关联更正记录。</p>}</>}
+  <Note>{isDualGaugeEnabled()?'更正本任务的当前归属；不圆度与护套厚度同次采集的两个任务会同步更正并分别留痕。其他采集任务、创建快照、采样原文和设备绑定保留。检测中、已取消或尚未完成出料的任务不能更正。':'更正本任务的当前归属；其他采集任务、创建快照、采样原文和设备绑定保留。检测中、已取消或尚未完成出料的任务不能更正。'}</Note>
+  {error?<Note><span role="alert">{error}</span></Note>:!history?<p>正在读取更正履历…</p>:history.changes?.length?<><p>关联版本：{current.association_version||'1'} · 创建时盘号：{current.context_snapshot.spool_code} · 创建时工单：{current.context_snapshot.external_code}</p>
+   <DataTable headers={['关联 / 任务版本','更正前盘号 / 工单','更正后盘号 / 工单','原因','操作人 / 时间','追踪单号']} rows={history.changes.map(c=>[`${c.association_version} / ${c.task_version}`,display(c.before_context),display(c.after_context),c.reason,<>{formatAlarmActor(c.actor_name,c.actor_id)}<div className="muted small">{labelSecond(c.occurred_at)}</div></>,<ShortIdCopy value={c.request_id}/>])}/></>:<p className="muted">当前保持创建时原始盘号关联，尚无更正记录。</p>}
   {editing&&<Modal title="更正任务关联盘号" open onClose={()=>setEditing(null)} submitLabel="确认更正" onSubmit={async values=>{
    const to=editing.targets.find(s=>s.id===String(values.get('target_spool_id')));if(!to)throw Error('请选择目标盘');
    const reason=String(values.get('reason')||'').trim();if(!reason)throw Error('请填写更正原因');

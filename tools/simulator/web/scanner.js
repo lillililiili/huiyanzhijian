@@ -45,7 +45,7 @@ async function sendScanner(code){
   $('scanner-message').textContent='扫码成功 · '+target.device_id+' · '+result.label.order.spool+' · '+result.label.order.spec+' · 第'+(result.label.order.scanRound||1)+'次采集'+(target.adapter==='ODM'?' · 设备订单 '+result.label.order.deviceOrderNo:'')+'。';
   $('scanner-input').value='';$('scanner-order').value='';$('scanner-feed').hidden=false;
  }catch(e){$('scanner-message').textContent=e.message;}
- finally{scannerBusy=false;$('scanner-send').disabled=false;$('scanner-input').focus();void refreshScanner();}
+ finally{scannerBusy=false;$('scanner-send').disabled=false;$('scanner-input').focus();void refreshScanner();if(typeof refreshParallelScanners==='function')void refreshParallelScanners();}
 }
 $('scanner-form').onsubmit=e=>{e.preventDefault();void sendScanner($('scanner-input').value)};
 $('scanner-file').onchange=async e=>{
@@ -76,5 +76,5 @@ window.addEventListener('hashchange',()=>void refreshScanner());setInterval(refr
 let scannerPending=null;
 $('scanner-new-order').onclick=()=>{$('scanner-order').value='SIM-'+crypto.randomUUID();};
 $('scanner-retry').onclick=()=>{if(!scannerPending)return;const p=scannerPending;if(p.action==='stop'){void stopOdm(p.request_id);return;}$('scanner-input').value=p.barcode;$('scanner-order').value=p.line_id;scannerRequest={code:p.barcode,id:p.request_id,signature:JSON.stringify([p.barcode,p.line_id])};void sendScanner(p.barcode);};
-async function stopOdm(id){$('scanner-stop').disabled=true;try{const device=scannerTarget?.adapter==='ODM'?scannerTarget.device_id:null;if(!device)throw Error('请先扫描整机任务条码');const result=await api('/scanner/stop',{device_id:device,request_id:id||crypto.randomUUID()});renderScanner(result.state);$('scanner-message').textContent='本次检测已结束，历史和待传记录保留。';$('scanner-feed').hidden=true;}catch(e){$('scanner-message').textContent=e.message;await refreshScanner();}finally{$('scanner-stop').disabled=false;}}
+async function stopOdm(id){$('scanner-stop').disabled=true;try{const device=scannerTarget?.adapter==='ODM'?scannerTarget.device_id:null;if(!device)throw Error('请先扫描整机任务条码');const result=await api('/scanner/stop',{device_id:device,request_id:id||crypto.randomUUID()});renderScanner(result.state);$('scanner-message').textContent='本次检测已结束，历史和待传记录保留。';$('scanner-feed').hidden=true;if(typeof refreshParallelScanners==='function')void refreshParallelScanners();}catch(e){$('scanner-message').textContent=e.message;await refreshScanner();}finally{$('scanner-stop').disabled=false;}}
 $('scanner-stop').onclick=()=>void stopOdm();

@@ -25,9 +25,9 @@ test('order tasks retain the order scope on reset and hide duplicate creation co
  expect(query).toContain('work_order_id=order');expect(query).not.toContain('back=');expect(container.textContent).not.toContain('新建工单');
  const reset=[...container.querySelectorAll('a')].find(a=>a.textContent==='重置')!;expect(reset.hash).toContain('work_order_id=order');expect(reset.hash).toContain('tab=tasks');
 });
-test('detection task selector delegates management to task center',async()=>{
+test('detection task selector omits duplicate creation and sidebar management controls',async()=>{
  const p=props();vi.spyOn(p.api,'request').mockResolvedValue({items:[],total:0,page:1});await render(<ProductionTasks {...p} metric="OVALITY"/>);
- expect(container.textContent).toContain('任务管理');for(const s of ['新建工单','登记线缆','批量计划','自动发现配置'])expect(container.textContent).not.toContain(s);
+ expect(container.textContent).toContain('选择要查看的任务');for(const s of ['检测任务管理','新建工单','登记线缆','批量计划','自动发现配置'])expect(container.textContent).not.toContain(s);
 });
 test('task communication and invalid late sample do not overwrite running state',async()=>{
  await render(<ActivityStatus activity={{as_of:'',observation_seconds:30,task_state:'RUNNING',communication:'OFFLINE',last_heartbeat_at:null,sampling:'DELAYED_DATA',received_age_seconds:1,sample_age_seconds:60,latest:{record_id:'r',received_at:'2026-10-26T00:00:00.123456Z',sample_time:'',value:null,unit:'%',data_status:'INVALID',receipt_status:'STORED',quality_result:'NOT_EVALUATED'}}}/>);

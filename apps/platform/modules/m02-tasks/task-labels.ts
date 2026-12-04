@@ -4,6 +4,7 @@ import {requireValue,idField} from '../../infrastructure/errors';
 import {allow,deviceScope,type Actor} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {TaskApi} from './api';
+import {currentMetricScope} from '../../infrastructure/metric-scope';
 
 export function taskBarcode(id:string,revision:string){
  requireValue(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)&&/^[1-9][0-9]{0,18}$/.test(revision),'LABEL_INVALID','任务标识无效',422);
@@ -22,7 +23,8 @@ export class TaskLabels {
    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const order=(await db.query('SELECT id,external_code FROM m02.work_order WHERE factory_id=$1 AND id=$2',[actor.factory,orderId])).rows[0];
    requireValue(order,'RESOURCE_NOT_FOUND','工单不存在或无权访问',404);
-   const rows=(await db.query(`SELECT t.*,s.spool_code FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id WHERE t.factory_id=$1 AND t.work_order_id=$2 ORDER BY t.task_code,t.id LIMIT 1001`,[actor.factory,orderId])).rows;
+   const scope=currentMetricScope();
+   const rows=(await db.query(`SELECT t.*,s.spool_code FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id WHERE t.factory_id=$1 AND t.work_order_id=$2 AND ($3::text[] IS NULL OR t.metric_code=ANY($3::text[])) ORDER BY t.task_code,t.id LIMIT 1001`,[actor.factory,orderId,scope])).rows;
    requireValue(rows.length<=1000,'LABEL_LIMIT','本工单超过1000个任务，请分批安排工单后下载',422);
    return {order,as_of:new Date().toISOString(),items:rows.map(t=>({barcode:taskBarcode(t.id,String(t.association_version)),task_id:t.id,task_code:t.task_code,work_order_id:order.id,order_code:order.external_code,spool_code:t.spool_code,process_id:t.process_id,metric_code:t.metric_code,device_id:t.device_id,state:t.state,data_environment:t.data_environment,association_version:String(t.association_version),specification:t.context_snapshot.specification}))};
   });

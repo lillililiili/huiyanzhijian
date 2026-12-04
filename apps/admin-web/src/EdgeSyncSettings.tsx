@@ -6,7 +6,7 @@ import {Field} from '../../web/src/ui/Field';
 import {Modal} from '../../web/src/ui/Modal';
 import {Note} from '../../web/src/ui/Note';
 import {useRead} from '../../web/src/shared/useRead';
-import {labelTime,type ApiClient,type Commands,type Person} from '../../web/src/shared/api';
+import {labelSecond,labelTime,reasonDisplayLabel,type ApiClient,type Commands,type Person} from '../../web/src/shared/api';
 
 const states:Record<string,string>={UNCONFIGURED:'等待配置',PENDING:'等待推送',RETRYING:'推送失败 · 自动重试',NEXT_RUN:'边缘已接收 · 下一盘生效',ACTIVE:'本盘已生效',REQUIRES_DISTANCE:'需要配置仪器间距'};
 export function EdgeSyncSettings({api,commands,user}:{api:ApiClient;commands:Commands;user:Person}){
@@ -21,10 +21,10 @@ export function EdgeSyncSettings({api,commands,user}:{api:ApiClient;commands:Com
  {notice&&<Note>{notice}</Note>}{result.error&&<Note><span role="alert">同步状态读取失败：{result.error}。当前推送状态未知。</span></Note>}
  {!result.value&&!result.error&&<p>读取同步配置…</p>}
  {result.value&&<DataTable headers={['设备','A / B 间距','配置版本','距离推送与生效','操作']} rows={result.value.items.map(r=>[
-  <><strong>{r.device_name}</strong><div className="muted small">{r.device_id} · {r.environment==='SIMULATED'?'接入设备':'现场设备'}</div></>,
+  <><strong>{r.device_name}</strong><div className="muted small">{r.device_id}</div></>,
   r.distance_mm==null?'未配置':r.distance_mm+' mm',
   r.version==='0'?'—':`期望 V${r.version} / 已接收 ${r.delivered_version?'V'+r.delivered_version:'—'}`,
-  <><strong>{result.error?'状态未知':!r.target_ready?'推送通道未安装':states[r.delivery_state]||r.delivery_state}</strong><div className="muted small">最近尝试：{labelTime(r.last_attempt_at)}</div>{r.active_version&&<div className="muted small">当前盘 V{r.active_version}</div>}{r.last_error&&<div>{r.last_error}</div>}</>,
+  <><strong>{result.error?'状态未知':!r.target_ready?'推送通道未安装':states[r.delivery_state]||r.delivery_state}</strong><div className="muted small" title={labelTime(r.last_attempt_at)}>最近尝试：{labelSecond(r.last_attempt_at)}</div>{r.active_version&&<div className="muted small">当前盘 V{r.active_version}</div>}{r.last_error&&<div>{reasonDisplayLabel(r.last_error)}</div>}</>,
   <Button disabled={!r.target_ready||Boolean(result.error)} onClick={()=>setEdit(r)}>配置并推送</Button>
  ])}/>}
  {result.value?.items.length===0&&<Note>当前工厂尚未安装边缘推送通道。安装端关联设备、边缘地址及机器凭据后，此处即可配置；凭据不会在网页显示。</Note>}

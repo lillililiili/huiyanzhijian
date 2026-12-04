@@ -1,4 +1,5 @@
 import { type ApiClient, type Task } from './api';
+import { isMetricEnabled } from '../shared/metricScope';
 
 export const analyticsMetrics = [
   { code:'SHIELD_OVERLAP_RATE', name:'金属屏蔽搭盖率', short:'搭盖率', unit:'%', color:'#2468cc' },
@@ -6,6 +7,9 @@ export const analyticsMetrics = [
   { code:'OVALITY', name:'电缆不圆度', short:'不圆度', unit:'%', color:'#8270d8' },
   { code:'SHEATH_THICKNESS', name:'护套厚度', short:'护套厚度', unit:'mm', color:'#d29438' },
 ];
+export function activeAnalyticsMetrics(raw?: string) {
+  return analyticsMetrics.filter(m => isMetricEnabled(m.code, raw));
+}
 export const resultColors=['#25a18c','#ed6974','#aab7cc'];
 export const resultNames=['符合规则','超限'];
 export const numberText=(n:number)=>n.toLocaleString('zh-CN');
@@ -23,7 +27,7 @@ export async function loadAnalyticsTasks(api:ApiClient,signal:AbortSignal){
   }
   if(new Set(tasks.map(t=>t.id)).size!==first.total)throw new Error('任务分页范围已变化，请重新刷新统计');
   if(tasks.some(t=>!t.measurements))throw new Error('服务端未返回测量摘要，请稍后重试');
-  return {tasks,asOf:first.as_of};
+  return {tasks:tasks.filter(t=>isMetricEnabled(t.metric_code)),asOf:first.as_of};
 }
 
 export function summarizeTasks(tasks:Task[]){

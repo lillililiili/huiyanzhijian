@@ -37,7 +37,7 @@ test('out-of-range page keeps server total and offers first page without showing
 });
 test('sample summary preserves decimals and separates no samples from missing summary',async()=>{
  const summary={total:8,valid:6,invalid:2,failed:2,unevaluated:2,quarantined:0,latest_sample_at:'2026-10-26T00:00:00.123456Z',minimum:'9.9999999999',maximum:'12.5000000001',mean:'10.123456789123',unit:'%'} as SampleSummary;
- await render(<TaskSamples summary={summary}/>);expect(container.textContent).toContain('样本 8');expect(container.textContent).toContain('无效/缺测 2');expect(container.textContent).toContain('10.123456789123');expect(container.textContent).toContain('.123456 北京时间');
+ await render(<TaskSamples summary={summary}/>);expect(container.textContent).toContain('样本 8');expect(container.textContent).toContain('无效/缺测 2');expect(container.textContent).toContain('10.1235');expect(container.querySelector('[title*="10.123456789123"]')).not.toBeNull();expect(container.textContent).toContain('2026-10-26 08:00:00');expect(container.querySelector('[title*="2026-10-26 08:00:00.123456"]')).not.toBeNull();
  await act(async()=>root.render(<TaskSamples/>));expect(container.textContent).toContain('暂不可用');expect(container.textContent).not.toContain('样本 0');
 });
 test('opening a list does not fetch all tasks, spools or work orders; form preparation does so on demand',async()=>{

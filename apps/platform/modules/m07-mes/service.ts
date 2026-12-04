@@ -289,11 +289,13 @@ export class MesService {
   /**
    * 出站 Worker 批量处理轮询队列：消费 PENDING / FAILED (待重试) 记录，执行 HMAC 签名推送与业务 ACK 闭环
    */
-  async processOutboxBatch(batchSize = 10, db: Pick<PoolClient, 'query'> = pool) {
+  async processOutboxBatch(batchSize = 10, db: Pick<PoolClient, 'query'> = pool, factoryId?: string) {
     if (this.isProcessing) return { processed: 0, success: 0, failed: 0 };
     this.isProcessing = true;
 
     try {
+      const params: any[] = [batchSize];
+      const factoryClause = factoryId ? `AND d.factory_id = $${params.push(factoryId)}` : '';
       const candidates = await db.query(
         `SELECT d.*, ep.base_url, ep.api_token, ep.secret_key, ep.timeout_ms
          FROM m07.mes_delivery d
@@ -301,9 +303,10 @@ export class MesService {
          WHERE d.state IN ('PENDING', 'FAILED')
            AND d.attempt_count < d.max_attempts
            AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= now())
+           ${factoryClause}
          ORDER BY d.created_at ASC
          LIMIT $1`,
-        [batchSize]
+        params
       );
 
       let successCount = 0;

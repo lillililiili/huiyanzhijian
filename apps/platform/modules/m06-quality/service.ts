@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { pool, transaction } from '../../infrastructure/db';
 import { ApiError, requireValue } from '../../infrastructure/errors';
-import type { Actor } from '../m00-identity/api';
+import type { Actor, IdentityApi } from '../m00-identity/api';
 import { allow } from '../m00-identity/api';
 import { canonical, sha } from '../../infrastructure/canonical';
 
@@ -51,6 +51,7 @@ export interface MetricSummaryItem {
 }
 
 export class QualityReportService {
+  constructor(private readonly identity?: IdentityApi) {}
   /**
    * 确保兼容视图 m06.quality_report_snapshot 与 m06.report_approval 存在
    */
@@ -482,8 +483,14 @@ export class QualityReportService {
 
     const rows = (await db.query(sql, values)).rows;
     const more = rows.length > limit;
-    const items = rows.slice(0, limit).map((r) => ({
+    const sliced = rows.slice(0, limit);
+    const actorNames = this.identity
+      ? await this.identity.resolveActors(sliced.flatMap((r) => [r.generated_by, r.published_by]), db).catch(() => ({} as Record<string, string>))
+      : {};
+    const items = sliced.map((r) => ({
       ...r,
+      generated_by_name: r.generated_by ? (actorNames[r.generated_by] || r.generated_by) : null,
+      published_by_name: r.published_by ? (actorNames[r.published_by] || r.published_by) : null,
       overall_verdict: r.final_result==='NOT_EVALUATED'?'NOT_EVALUATED':r.final_result === 'PASS' ? 'PASSED' : 'FAILED',
     }));
 
@@ -520,9 +527,14 @@ export class QualityReportService {
 
     const row = res.rows[0];
     const overallVerdict = row.final_result==='NOT_EVALUATED'?'NOT_EVALUATED':row.final_result === 'PASS' ? 'PASSED' : 'FAILED';
+    const actorNames = this.identity
+      ? await this.identity.resolveActors([row.generated_by, row.published_by], db).catch(() => ({} as Record<string, string>))
+      : {};
 
     return {
       ...row,
+      generated_by_name: row.generated_by ? (actorNames[row.generated_by] || row.generated_by) : null,
+      published_by_name: row.published_by ? (actorNames[row.published_by] || row.published_by) : null,
       overall_verdict: overallVerdict,
       fingerprint_verified: true,
       verification_status: 'VERIFIED_IMMUTABLE',

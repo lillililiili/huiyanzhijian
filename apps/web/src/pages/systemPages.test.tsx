@@ -246,7 +246,7 @@ test("user edits keep the last admin, block self-disable, and a disabled account
   setValue(account, "operator");
   setValue(password, "demo1234");
   await act(async () => { document.querySelector<HTMLButtonElement>(".login-submit")?.click(); });
-  expect(document.querySelector(".login-form .form-error")?.textContent).toBe("账号不存在或已停用，请选择演示身份。");
+  expect(document.querySelector(".login-form .form-error")?.textContent).toBe("账号不存在或已停用，请选择登录身份。");
   expect(getSession()).toBeNull();
 });
 

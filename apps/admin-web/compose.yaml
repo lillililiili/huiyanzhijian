@@ -10,6 +10,7 @@ services:
       args:
         VITE_BUSINESS_APP_URL: ${BUSINESS_APP_URL:-}
         VITE_ADMIN_APP_URL: ${ADMIN_APP_URL:-}
+        VITE_ENABLED_METRICS: ${ENABLED_METRICS:-WIRE_GAP}
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-http://host.docker.internal:4192}
     ports:

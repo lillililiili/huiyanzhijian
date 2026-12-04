@@ -287,7 +287,8 @@ export class WebManager {
     try{return await edgeRequest('/scanner-state')}catch(e){throw new WebError(503,'EDGE_OFFLINE',e instanceof Error?e.message:'边缘终端暂不可用')}
   }
   async scannerTarget(code:string){
-    insist(typeof code==='string'&&/^(HYOV1[0-9A-F]{20}|HYT1[0-9A-F]{32}V[1-9][0-9]{0,18})$/.test(code),'不是本系统任务码');
+    const looksLikeTaskCode=typeof code==='string'&&/^\d{8,20}$/.test(code.trim());
+    insist(typeof code==='string'&&/^(HYOV1[0-9A-F]{20}|HYT1[0-9A-F]{32}V[1-9][0-9]{0,18})$/.test(code),looksLikeTaskCode?'不是本系统任务码：请勿直接填写12位任务流水号，请在主平台「下载任务条码」弹窗点击「复制条码串」（HYT1/HYOV1开头）或上传条码PNG图片':'不是本系统任务码：请粘贴 HYT1/HYOV1 开头的完整任务条码串或上传条码PNG图片');
     if(code.startsWith('HYT1'))return this.client.scanRequest('/simulator/scan-target/'+encodeURIComponent(code));
     const label=await this.resolveBarcode({barcode:code});
     const profile=(await this.client.request('/ingestion/profile','ProfileResponse')).data;

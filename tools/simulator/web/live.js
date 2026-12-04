@@ -22,7 +22,7 @@ function renderLive(data){
  $('live-context').textContent=run?(feed?feed.cable_name+' → '+feed.detector_name+' · '+run.device_id+' · '+(feed.mode==='AUTO'?'自动进出料':'已有任务')+' · 采样间隔 '+(feed.sampling_interval_ms??feed.speed.interval_ms)+' ms'+(feed.sampling_interval_ms==null?'（历史距离采样）':''):run.device_id+' · '+(run.starting?'尚未开始采样 · '+preparationStatus(run.job):'接口诊断运行')):'尚未开始送料。选择下方线缆与设备后开始。';
  const last=feed?.last_sample;
  let sampleTime=$('live-sample-time');if(!sampleTime){sampleTime=document.createElement('p');sampleTime.id='live-sample-time';sampleTime.className='small muted';$('live-context').after(sampleTime);}
- sampleTime.textContent=last?.time?'采集时间（北京时间）：'+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hour12:false}).format(new Date(last.time)):'采集时间：等待采样';
+ sampleTime.textContent=last?.time?'采集时间：'+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hour12:false}).format(new Date(last.time)):'采集时间：等待采样';
  $('live-meter-box').hidden=run?.metric_code!=='OVALITY';$('live-meter-value').textContent=last?.meter?last.meter.delay_ms+' ms / '+last.meter.distance_mm+' mm · V'+last.meter.sync_revision:feed?.meter_delay_ms!=null&&feed.meter_delay_ms!==''?feed.meter_delay_ms+' ms · 等待采样':'未配置计米器输出';
  $('live-position').textContent=feed?(last?.position_m??'未采样')+' / '+feed.length_m+' m':'—';
  $('live-progress').textContent=run&&!run.starting?run.generated+' / '+run.target+' 点':'—';

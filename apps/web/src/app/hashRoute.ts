@@ -1,4 +1,5 @@
 import { isMetricId, METRICS } from "../domain/metrics";
+import { defaultDetectionShortCode, metricsPageTitle } from "../shared/metricScope";
 
 export interface ParsedHash {
   route: string;
@@ -82,6 +83,8 @@ export function breadcrumbTitle(route: string, params: URLSearchParams) {
   if(route==="workorders"&&params.get("id"))return "工单详情";
   if(route==="tasks"&&params.get("view")==="plans")return params.get("plan")?"批量计划详情":"批量计划";
   if(route==="tasks"&&params.get("view")==="auto")return "自动发现配置";
+  if(route==="audit"&&params.get("view")==="logs")return "运行日志";
+  if(route==="audit"&&params.get("view")==="diagnostics")return "采集诊断";
   if (route === "detection") {
     const key = params.get("metric") || "dg";
     if(key === "ht") return "护套厚度检测";
@@ -89,6 +92,16 @@ export function breadcrumbTitle(route: string, params: URLSearchParams) {
     return `${name}检测`;
   }
   return routeTitles[route] || "工作台";
+}
+
+export function businessBreadcrumbTitle(route: string, params: URLSearchParams) {
+  if (route === "metrics") return metricsPageTitle();
+  if (route === "detection") {
+    const next = new URLSearchParams(params);
+    if (!next.get("metric")) next.set("metric", defaultDetectionShortCode());
+    return breadcrumbTitle(route, next);
+  }
+  return breadcrumbTitle(route, params);
 }
 
 export function detectionHeading(metric: string | null) {
@@ -99,7 +112,8 @@ export function detectionHeading(metric: string | null) {
 }
 
 export function documentTitle(route: string) {
-  return `${routeTitles[route] || "慧眼智检"} · 慧眼智检`;
+  const title = route === "metrics" ? metricsPageTitle() : routeTitles[route];
+  return `${title || "慧眼智检"} · 慧眼智检`;
 }
 
 export function subscribeHash(listener: () => void) {

@@ -5,8 +5,10 @@
 .b2-group{border:0;padding:0;margin:0 0 16px;min-width:0}.b2-group legend{font-weight:600;margin-bottom:8px}
 
 .b3-tabs { margin-bottom: 18px; gap: 24px; padding: 12px 16px; background: var(--card-bg, #fff); border-radius: 8px; border: 1px solid var(--border, #e5ebf2); }
+.ux-micro-progress{height:5px;width:100%;max-width:168px;background:#e6edf6;border-radius:999px;overflow:hidden;margin:5px 0 3px}.ux-micro-progress>span{display:block;height:100%;border-radius:999px;background:var(--blue,#155ab6);transition:width .2s}.ux-micro-progress.is-done>span{background:var(--green,#11836f)}
+.sidebar .subnav{margin-left:14px;padding-left:8px}.sidebar .subnav a{gap:7px;padding:7px 6px}
 
-.b3r1-task-table{min-width:1450px}.b3r1-task-table th:first-child{min-width:160px}.b3r1-task-table td:first-child>a{white-space:nowrap}.b3r1-task-table th:nth-child(7){min-width:220px}.b3r1-task-table th:nth-child(8){min-width:200px}.b3r1-task-table th:last-child{min-width:80px}
+.b3r1-task-table{width:100%;min-width:1020px}.b3r1-task-table th:first-child{min-width:130px}.b3r1-task-table td:first-child>a{white-space:nowrap}.b3r1-task-table th:nth-child(7){min-width:165px}.b3r1-task-table th:nth-child(8){min-width:150px}.b3r1-task-table th:last-child{min-width:72px}
 
 .b3r3-samples { min-width: 250px; line-height: 1.7; }
 
@@ -216,3 +218,36 @@
 /* Keep short activity badges on one line at compact desktop widths. */
 .collection-status>.badge{font-size:12px;padding:2px 6px;word-break:keep-all;overflow-wrap:normal}
 .b3r4-status-table th:nth-child(3){width:140px}
+
+/* UI09: 只读宽弹窗与长内部编号短码+一键复制 */
+.modal.modal-wide{width:min(880px,calc(100vw - 32px));max-width:880px}
+.short-id-pill{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;vertical-align:baseline}
+.short-id-pill code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#334155;background:#f1f5f9;padding:2px 6px;border-radius:4px}
+.short-id-copy{border:1px solid #cbd5e1;background:#fff;color:#155ab6;border-radius:4px;font-size:11px;line-height:1.35;padding:1px 6px;cursor:pointer}
+.short-id-copy:hover{background:#eff6ff;border-color:#93c5fd}
+
+/* UI10: 全站详情去重布局、行内强数字不折行与侧栏紧凑防裁切 */
+.page .detail-grid .meta-item>div strong,.measurement-drawer-meta .meta-item>div strong{display:inline;font-size:inherit;font-weight:600;margin-top:0}
+.measurement-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.measurement-drawer-title{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+.measurement-drawer-title strong{font-size:18px;font-weight:650;color:#163c68;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.measurement-drawer-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px;padding:13px 15px;background:#f8faff;border:1px solid #e5ecf6;border-radius:8px}
+.measurement-drawer-meta .meta-item{min-width:0;display:flex;flex-direction:column;gap:4px}
+.measurement-drawer-meta .meta-item>div{font-size:12.5px;color:#264361;line-height:1.5;overflow-wrap:anywhere}
+.measurement-drawer-id{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:6px 0 8px}
+.drawer-content .ux-technical{margin:0}
+.drawer-content .ux-technical summary{padding:4px 0 8px;font-weight:600}
+.drawer-content .ux-technical p{margin-bottom:8px}
+@media(max-width:560px){.measurement-drawer-meta{grid-template-columns:1fr}}
+
+.sidebar{padding:18px 14px 14px}
+.sidebar-logo{height:60px;margin:0 auto 8px}
+.sidebar-platform{padding:0 12px 14px;margin-bottom:10px}
+.sidebar .nav-item{min-height:39px;padding:8px 14px;margin:2px 0}
+.sidebar .subnav{margin-bottom:4px}
+.sidebar .subnav a{min-height:31px;padding:5px 6px}
+.sidebar-bottom{margin:12px 10px 0;padding-top:12px;line-height:1.75}
+.detail-grid .meta-item>div span:not(.badge):not(.short-id-pill),.detail-grid .meta-item>div strong{display:inline;margin-top:0;font-size:inherit;color:inherit}
+.detail-grid .meta-item>div strong{font-weight:600}
+.detail-grid .meta-item>div strong.text-red{color:#b91c1c}
+.detail-grid .meta-item>div .muted{color:var(--muted,#65758b)}

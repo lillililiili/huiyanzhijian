@@ -34,10 +34,10 @@ export interface AlarmItem {
 
 export interface AlarmAction {
   id: string;
-  action: 'TRIGGER' | 'ACKNOWLEDGE' | 'HANDLE' | 'REVIEW' | 'AUTO_RECOVER';
+  action: 'TRIGGER' | 'ACKNOWLEDGE' | 'HANDLE' | 'REVIEW' | 'RECOVER' | 'AUTO_RECOVER';
   actor_id: string;
   actor_name: string;
-  from_state: AlarmHandlingState;
+  from_state: AlarmHandlingState | null;
   to_state: AlarmHandlingState;
   opinion: string | null;
   evidence_refs: Array<{ name: string; url: string }> | null;
@@ -102,5 +102,134 @@ export const actionNames: Record<string, string> = {
   ACKNOWLEDGE: '操作员确认',
   HANDLE: '登记处置',
   REVIEW: '主管复核',
+  RECOVER: '系统自动恢复',
   AUTO_RECOVER: '系统自动恢复'
 };
+
+export const alarmStateLabels: Record<string, string> = {
+  START: '监测触发',
+  PENDING: '待确认',
+  PROCESSING: '处置中',
+  HANDLED: '待主管复核',
+  REVIEWED: '已复核结案'
+};
+
+export function formatAlarmState(state?: string | null): string {
+  if (!state) return '监测触发';
+  return alarmStateLabels[state] || state;
+}
+
+import { isDeviceMetricEnabled } from '../shared/metricScope';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function inferDeviceMetric(deviceId: string): string | null {
+  const upper = deviceId.toUpperCase();
+  if (upper.includes('-DG-') || upper.startsWith('DG')) return 'SHIELD_OVERLAP_RATE';
+  if (upper.includes('-JX-') || upper.startsWith('JX')) return 'WIRE_GAP';
+  if (upper.includes('-BY-') || upper.startsWith('BY')) return 'OVALITY';
+  return null;
+}
+
+export function formatAlarmActor(
+  actorName?: string | null,
+  actorId?: string | null,
+  preferredDeviceId?: string | null
+): string {
+  const raw = (actorName || actorId || '').trim();
+  if (!raw) return '系统';
+  if (raw === 'SYSTEM') return '质量检测引擎';
+  if (raw === 'b1-simulator' || raw === 'edge-simulator' || /simulator/i.test(raw)) return '采集端自动同步';
+  const credMatch = raw.match(/^设备凭据[（(](.+)[）)]$/);
+  if (credMatch) {
+    if (preferredDeviceId) return `设备凭据（${preferredDeviceId}）`;
+    const devices = credMatch[1]
+      .split(/[、,，\s]+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+      .filter(dev => {
+        const m = inferDeviceMetric(dev);
+        return !m || isDeviceMetricEnabled(m);
+      });
+    return devices.length ? `设备凭据（${devices.join('、')}）` : '设备凭据';
+  }
+  if (UUID_RE.test(raw)) return `操作账号 (${raw.slice(0, 8)})`;
+  return raw;
+}
+
+export function formatAlarmOpinion(opinion?: string | null): string {
+  if (!opinion) return '';
+  return opinion.replace(/连续超限采样毛刺防抖聚合/g, '连续超限采样自动合并');
+}
+
+export interface AlarmLifecycleStageDef {
+  key: 'TRIGGER' | 'ACKNOWLEDGE' | 'HANDLE' | 'REVIEW';
+  step: number;
+  title: string;
+  role: string;
+  fromState: string;
+  toState: AlarmHandlingState;
+  pendingDesc: string;
+}
+
+export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
+  {
+    key: 'TRIGGER',
+    step: 1,
+    title: '触发报警',
+    role: '质量检测引擎',
+    fromState: 'START',
+    toState: 'PENDING',
+    pendingDesc: '连续超限采样自动合并，触发质量报警'
+  },
+  {
+    key: 'ACKNOWLEDGE',
+    step: 2,
+    title: '操作员确认',
+    role: '现场操作员',
+    fromState: 'PENDING',
+    toState: 'PROCESSING',
+    pendingDesc: '等待操作员确认收到报警，启动现场异常排查'
+  },
+  {
+    key: 'HANDLE',
+    step: 3,
+    title: '登记处置',
+    role: '现场操作员 / 工艺员',
+    fromState: 'PROCESSING',
+    toState: 'HANDLED',
+    pendingDesc: '排查超限原因、落实纠正预防方案并登记处置意见'
+  },
+  {
+    key: 'REVIEW',
+    step: 4,
+    title: '主管复核',
+    role: '质检主管',
+    fromState: 'HANDLED',
+    toState: 'REVIEWED',
+    pendingDesc: '等待质检主管审核整改措施有效性，审批通过后闭环结案'
+  }
+];
+
+export function completedStageCount(state: AlarmHandlingState): number {
+  switch (state) {
+    case 'PENDING':
+      return 1;
+    case 'PROCESSING':
+      return 2;
+    case 'HANDLED':
+      return 3;
+    case 'REVIEWED':
+      return 4;
+    default:
+      return 1;
+  }
+}
+
+export function getPendingLifecycleStages(state: AlarmHandlingState): Array<AlarmLifecycleStageDef & { isCurrent: boolean }> {
+  const doneCount = completedStageCount(state);
+  return ALARM_LIFECYCLE_STAGES.slice(doneCount).map((stage, idx) => ({
+    ...stage,
+    isCurrent: idx === 0
+  }));
+}

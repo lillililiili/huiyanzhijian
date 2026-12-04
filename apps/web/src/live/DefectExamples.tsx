@@ -6,6 +6,8 @@ import {Panel} from '../ui/Panel';
 import {useDialog} from '../ui/useDialog';
 import {matchDefect} from './defectMatch';
 import {DefectRecordGraphic} from './DefectRecordGraphic';
+import {ShortIdCopy} from './ShortIdCopy';
+import {compactDecimal,formatMeasuredValue} from './detectionDisplay';
 import {labelTime,names,ruleText,type ApiClient,type Task,type Measurement,type Page} from './api';
 import './defect-examples.css';
 
@@ -48,10 +50,10 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  {busy&&!current&&<p role="status">正在读取真实异常记录…</p>}
  {!busy&&!error&&!current&&<p>当前查询范围没有有效、已存储的超限记录。</p>}
  {current&&<>
- <div className="row"><Badge tone="red">{names[current.metric_code]||current.metric_code} · 超限</Badge><strong>{match?.name||'图片暂不可匹配'}</strong><Badge tone="amber">本条实值绘图 · 非实拍</Badge></div>
- <dl className="defect-facts"><div><dt>采样时间</dt><dd>{labelTime(current.raw_payload.sample_time)}</dd></div><div><dt>{timeOnly?'接收时间':'来源米数（未验证）'}</dt><dd>{timeOnly?labelTime(current.received_at):`${current.raw_payload.position_m??'未知'} m`}</dd></div><div><dt>检测值</dt><dd>{current.value??'—'} {current.unit}</dd></div><div><dt>任务冻结规则</dt><dd>{task?ruleText(task.rule_snapshot):'不可用'}</dd></div></dl>
+ <div className="row"><Badge tone="red">{names[current.metric_code]||current.metric_code} · 超限</Badge><strong>{match?.name||'图片暂不可匹配'}</strong><Badge tone="blue">本条实值绘图</Badge></div>
+ <dl className="defect-facts"><div><dt>采样时间</dt><dd>{labelTime(current.raw_payload.sample_time)}</dd></div><div><dt>{timeOnly?'接收时间':'来源米数'}</dt><dd>{timeOnly?labelTime(current.received_at):current.raw_payload.position_m!=null?`${compactDecimal(current.raw_payload.position_m)} m`:'未上报'}</dd></div><div><dt>检测值</dt><dd title={current.value!=null?`${current.value} ${current.unit}`:undefined}>{formatMeasuredValue(current.value)} {current.unit}</dd></div><div><dt>任务冻结规则</dt><dd>{task?ruleText(task.rule_snapshot):'不可用'}</dd></div></dl>
  {match?.direction?<><div className={'defect-stage'+(zoom?' defect-stage-zoom':'')}><DefectRecordGraphic key={current.id} record={current} task={task} timeOnly={timeOnly}/></div><div className="row defect-toolbar"><Button onClick={()=>setZoom(v=>!v)}>{zoom?'适应窗口':'放大查看'}</Button></div></>:<p role="status" className="defect-disclaimer">{match?.reason}</p>}
- <p className="muted small defect-context">记录ID：{current.id} · {current.raw_payload.data_environment==='SIMULATED'?'外部输入':'设备数据'} · {current.raw_payload.device_id}</p>
+ <p className="muted small defect-context">记录ID：<ShortIdCopy value={current.id}/> · {current.raw_payload.device_id}</p>
  </>}
  </div>
  {!record&&<div className="row defect-toolbar"><Button disabled={busy||selected===0} onClick={()=>{setSelected(n=>n-1);setZoom(false);setError('');}}>上一条异常</Button><span>{rows.length?`第 ${selected+1} 条 · 已加载 ${rows.length} 条`:''}{last?.has_more?' · 还有更多':''}</span><Button disabled={busy||(!last?.has_more&&selected+1>=rows.length)} onClick={()=>void next()}>{busy?'正在查询…':'下一条异常'}</Button></div>}

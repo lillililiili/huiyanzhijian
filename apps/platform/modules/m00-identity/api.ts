@@ -31,7 +31,17 @@ export class IdentityApi{
   return {kind:'USER',id:r.rows[0].user_id,factory,permissions:[...new Set<string>(roles.rows.filter(x=>x.factory_id===factory).flatMap(x=>x.permission_codes))],devices:[],environment:null,csrfHash:r.rows[0].csrf_hash,sessionHash:sha(token)};
  }
  async device(token:string):Promise<Actor>{const r=await pool.query('SELECT * FROM m00.access_credential WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now()',[sha(token)]);if(!r.rowCount)throw new ApiError(401,'AUTH_EXPIRED','设备凭据缺失、过期或已撤销');const c=r.rows[0];return {kind:'DEVICE',id:c.id,factory:c.factory_id,permissions:c.scopes,devices:c.device_ids,environment:c.data_environment};}
- async profile(actor:Actor){const r=await pool.query('SELECT login_name,display_name FROM m00.app_user WHERE id=$1',[actor.id]);return {id:actor.id,username:r.rows[0].login_name,name:r.rows[0].display_name,permissions:actor.permissions,factory_id:actor.factory};}
+ async profile(actor:Actor){const r=await pool.query('SELECT login_name,display_name FROM m00.app_user WHERE id=$1',[actor.id]);return {id:actor.id,username:r.rows[0]?.login_name||actor.id,name:r.rows[0]?.display_name||actor.id,permissions:actor.permissions,factory_id:actor.factory};}
+ async resolveActors(ids:Array<string|null|undefined>,db:Pick<PoolClient,'query'>=pool):Promise<Record<string,string>>{
+  const unique=[...new Set(ids.map(x=>typeof x==='string'?x.trim():'').filter(Boolean))];
+  const out:Record<string,string>={SYSTEM:'系统自动',U001:'质量管理员（admin）'};
+  const lookup=unique.filter(x=>x!=='SYSTEM');if(!lookup.length)return out;
+  const users=await db.query('SELECT id::text AS id,login_name,display_name FROM m00.app_user WHERE id::text=ANY($1::text[]) OR login_name=ANY($1::text[])',[lookup]);
+  for(const u of users.rows){const label=u.display_name&&u.login_name?`${u.display_name}（${u.login_name}）`:(u.display_name||u.login_name);out[u.id]=label;if(u.login_name)out[u.login_name]=label;}
+  const creds=await db.query('SELECT id::text AS id,device_ids FROM m00.access_credential WHERE id::text=ANY($1::text[])',[lookup]);
+  for(const c of creds.rows)if(!out[c.id])out[c.id]=`设备凭据（${Array.isArray(c.device_ids)&&c.device_ids.length?c.device_ids.join('、'):c.id}）`;
+  return out;
+ }
  async logout(ctx:Context){await pool.query('UPDATE m00.user_session SET revoked_at=now() WHERE token_hash=$1',[ctx.actor.sessionHash]);await this.audit(ctx,'LOGOUT','SESSION',null);return {logged_out:true};}
  async factories(actor:Actor){return (await pool.query('SELECT DISTINCT factory_id FROM m00.user_role WHERE user_id=$1',[actor.id])).rows.map(r=>r.factory_id);}
  async switchFactory(ctx:Context,factory:string){requireValue((await this.factories(ctx.actor)).includes(factory),'ACCESS_DENIED','未分配该工厂',403);await pool.query('UPDATE m00.user_session SET active_factory=$2 WHERE token_hash=$1 AND revoked_at IS NULL',[ctx.actor.sessionHash,factory]);await this.audit(ctx,'FACTORY_SWITCH','SESSION',null,{from:ctx.actor.factory,to:factory});return {factory_id:factory};}

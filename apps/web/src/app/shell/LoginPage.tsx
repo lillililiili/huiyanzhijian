@@ -7,11 +7,12 @@ import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Modal } from "../../ui/Modal";
 import { Note } from "../../ui/Note";
+import { isAllMetricsEnabled, isMetricEnabled, sidebarMetricTagline } from "../../shared/metricScope";
 
 const products = [
-  ["dg", "金属屏蔽搭盖率", "≥ 10%"],
-  ["jx", "铜丝屏蔽相邻铜丝间隙", "≤ 3mm"],
-  ["by", "电缆不圆度", "≤ 8%"]
+  ["dg", "SHIELD_OVERLAP_RATE", "金属屏蔽搭盖率", "≥ 10%"],
+  ["jx", "WIRE_GAP", "铜丝屏蔽相邻铜丝间隙", "≤ 3mm"],
+  ["by", "OVALITY", "电缆不圆度", "≤ 8%"]
 ] as const;
 
 const roleTabs = [
@@ -62,11 +63,13 @@ export function LoginPage({ store, users = [], authenticate, applicationName = "
     queueReturnAfterLogin();
   }
 
+  const visibleProducts = authenticate ? products.filter(([, code]) => isMetricEnabled(code)) : products;
+
   return (
     <div className="login-page">
       <header className="login-top">
         <img src="assets/images/logo.png" alt="慧眼智检 AI线缆智能检测装备" />
-        <span>35–220kV 高压电缆　 |　 四项关键指标量测</span>
+        <span>35–220kV 高压电缆　 |　 {authenticate && !isAllMetricsEnabled() ? sidebarMetricTagline() : "四项关键指标量测"}</span>
       </header>
       <div className="login-stage">
         <section className="login-brand">
@@ -74,14 +77,14 @@ export function LoginPage({ store, users = [], authenticate, applicationName = "
           <h1>慧眼智检</h1>
           <h2>{applicationName}</h2>
           <p className="brand-line">检测有据 · 质量可溯 · 数据可联</p>
-          <div className="family-photo">
+          {(!authenticate || isAllMetricsEnabled()) && <div className="family-photo">
             <img src="assets/images/device-family.png" alt="慧眼智检三款智能检测装备，外观引用产品原型截图" />
-          </div>
-          <div className="login-products">
-            {products.map(([id, name, value], index) => (
+          </div>}
+          <div className={visibleProducts.length === 1 ? "login-products single-product" : "login-products"}>
+            {visibleProducts.map(([id, , name, value], index) => (
               <div key={id}>
                 <strong>{name}</strong>
-                <small>0{index + 1}</small>
+                {visibleProducts.length > 1 && <small>0{index + 1}</small>}
                 <em>{authenticate ? "按任务配方判定" : value}</em>
                 <img src={`assets/images/metric-${id}.png`} alt={`${name}专题图标`} />
               </div>
@@ -134,10 +137,8 @@ export function LoginPage({ store, users = [], authenticate, applicationName = "
       <footer className="login-bottom">
         <span>山东沉积岩信息科技有限公司</span>
         <strong>慧眼智检 · 质见未来</strong>
-        <span>设备外观参考产品手册</span>
-        <span>localhost 与 127.0.0.1 是不同的存储来源</span>
       </footer>
-      <Modal title="联系管理员" open={contactOpen} submitLabel="知道了" onClose={() => setContactOpen(false)} onSubmit={() => undefined}>
+      <Modal title="联系管理员" open={contactOpen} hideCancel submitLabel="知道了" onClose={() => setContactOpen(false)} onSubmit={() => undefined}>
         <Note>{authenticate ? "请联系平台管理员获取账号或重置密码。" : "离线预览可选择下方身份后登录。"}</Note>
         <p>所属机构：山东沉积岩信息科技有限公司</p>
         {!authenticate && <p className="muted">管理员账号：admin；检测操作员：operator；只读账号：viewer。离线预览密码至少4位。</p>}

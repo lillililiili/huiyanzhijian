@@ -12,8 +12,8 @@ const user:Person={id:'ux03',factory_id:'f',username:'ux03',name:'ux03',permissi
 async function render(node:ReactNode){container=document.createElement('div');document.body.append(container);root=createRoot(container);await act(async()=>root.render(node));}
 afterEach(async()=>{if(root)await act(async()=>root.unmount());container?.remove();sessionStorage.removeItem(planDraftKey(user));vi.restoreAllMocks();});
 test('business time converts offset and day without losing microseconds; invalid times stay explicit',()=>{
- expect(labelTime('2026-10-26T20:59:59.123456789Z')).toBe('2026-10-27 04:59:59.123456789 北京时间');
- expect(labelTime('2026-10-26T12:17:40.123456+08:00')).toBe('2026-10-26 12:17:40.123456 北京时间');
+ expect(labelTime('2026-10-26T20:59:59.123456789Z')).toBe('2026-10-27 04:59:59.123456789');
+ expect(labelTime('2026-10-26T12:17:40.123456+08:00')).toBe('2026-10-26 12:17:40.123456');
  expect(labelTime('2026-10-26T12:17:40')).toContain('时区未明确');
  expect(labelTime(null)).toBe('—');
  expect(timeTick('2026-10-26T04:17:40.123456Z',true)).toBe('12:17:40.123456');

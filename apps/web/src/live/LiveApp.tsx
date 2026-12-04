@@ -6,10 +6,11 @@ import { currentHash, documentTitle, navigate, parseHash, subscribeHash } from "
 import { Note } from "../ui/Note";
 import { Button } from "../ui/Button";
 import { ToastViewport } from "../ui/Toast";
-import { ApiClient, ApiError, Commands, emptyWorkspace, type Person, type Workspace, type Catalog, type Task, type WorkOrder, type Spool, type DeviceStatus } from "./api";
+import { ApiClient, ApiError, Commands, emptyWorkspace, labelSecond, type Person, type Workspace, type Catalog, type Task, type WorkOrder, type Spool, type DeviceStatus } from "./api";
 import './ux02.css';
 import { LivePages } from "./LivePages";
 import {AdminPreferences} from '../shared/preferences';
+import {filterWorkspaceByMetrics,isMetricEnabled} from '../shared/metricScope';
 import {useRead} from '../shared/useRead';
 import {useSessionWatch} from '../shared/useSessionWatch';
 import {AdminRedirect} from '../shared/AdminRedirect';
@@ -26,8 +27,18 @@ export function LiveApp() {
   const [connection,setConnection]=useState("正在读取平台状态");
   const [error, setError] = useState("");
   const [settingsTick,setSettingsTick]=useState(0);
+  const [clockNow, setClockNow] = useState(() => labelSecond(new Date().toISOString()));
+  const [pendingAlarmIds, setPendingAlarmIds] = useState<{ id: string }[]>([]);
   const settings=useRead<any>(api,user?'/admin/settings':null,settingsTick+':'+user?.id);
   useEffect(()=>{const changed=()=>setSettingsTick(n=>n+1);window.addEventListener('huiyan-settings-changed',changed);return()=>window.removeEventListener('huiyan-settings-changed',changed);},[]);
+  useEffect(()=>{if(!user)return;return startVisiblePolling(()=>setClockNow(labelSecond(new Date().toISOString())),1000);},[user]);
+  useEffect(()=>{
+    if(!user||!user.permissions.includes("alarms:read")&&!user.permissions.includes("data:read"))return;
+    let alive=true;
+    const fetchPending=()=>{void api.request<{items?:{id:string;metric_code:string}[]}>("/alarms?handling_state=PENDING&limit=50").then(res=>{if(alive&&Array.isArray(res?.items))setPendingAlarmIds(res.items.filter(a=>isMetricEnabled(a.metric_code)).map(a=>({id:a.id})));}).catch(()=>{});};
+    fetchPending();
+    return startVisiblePolling(fetchPending,15000);
+  },[api,user,parsed.raw]);
   const generation = useRef(0), loading = useRef(false);
   const target = useRef(parsed.route === "login" ? "tasks" : parsed.raw);
   const clear = useCallback(() => { generation.current++; setUser(null); setData(emptyWorkspace); setWorkspaceStatus("loading"); api.csrf = ""; }, [api]);
@@ -41,7 +52,7 @@ export function LiveApp() {
       const [catalog, tasks, spools, orders, devices, health] = await Promise.all([
         api.request<Catalog>("/catalog"), !listOnly||forceWorkspace?api.all<Task>("/tasks"):Promise.resolve(null), !listOnly||forceWorkspace?api.all<Spool>("/spools"):Promise.resolve(null), !listOnly||forceWorkspace?api.all<WorkOrder>("/work-orders"):Promise.resolve(null), api.request<DeviceStatus[]>("/device-status"),api.request<{database:string;ovality_timeseries?:string;analysis_worker:{healthy:boolean}}>("/health/ready")
       ]);
-      if (gen === generation.current) { if(tasks && spools && orders)setWorkspaceStatus("ready"); setData(previous=>({catalog,tasks:tasks||previous.tasks,spools:spools||previous.spools,orders:orders||previous.orders,devices})); setError("");setConnection(health.ovality_timeseries==="DOWN"?"不圆度历史存储异常 · 其他服务状态见监控":health.database==="UP"&&health.analysis_worker.healthy?"平台与数据库正常 · 来源见任务":"平台部分服务异常"); }
+      if (gen === generation.current) { if(tasks && spools && orders)setWorkspaceStatus("ready"); setData(previous=>filterWorkspaceByMetrics({catalog,tasks:tasks||previous.tasks,spools:spools||previous.spools,orders:orders||previous.orders,devices})); setError("");setConnection(isMetricEnabled("OVALITY")&&health.ovality_timeseries==="DOWN"?"不圆度历史存储异常 · 其他服务状态见监控":health.database==="UP"&&health.analysis_worker.healthy?"平台运行正常":"平台部分服务异常"); }
     } catch (e) { if (gen === generation.current) {setError(e instanceof Error ? e.message : "刷新失败");setWorkspaceStatus(s=>s==="ready"?s:"failed");} if(forceWorkspace)throw e; }
     finally { loading.current = false; }
   }, [api,listOnly]);
@@ -70,7 +81,7 @@ export function LiveApp() {
     generation.current++; api.csrf = result.csrf_token; setUser(result.user); setError(""); navigate(target.current);
   }} />{error && <Note>{error}</Note>}<ToastViewport /></>;
   const session = { ...user, role: user.permissions.includes("audit:read") ? "admin" as const : user.permissions.includes("task:write") ? "quality" as const : "viewer" as const };
-  return <><AppShell application="business" session={session} state={{ alarms: [], settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", demoTime: new Date().toLocaleString("zh-CN", { hour12: false }) } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={false} onLogout={async () => {
+  return <><AppShell application="business" session={session} state={{ alarms: pendingAlarmIds as any, settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", organization: settings.value?.platform?.organization_name||undefined, demoTime: clockNow } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={true} onLogout={async () => {
     try { await api.request("/auth/logout", {}); clear(); navigate("login"); }
     catch (e) { setError(e instanceof Error ? e.message : "退出失败，请重试"); }
   }}>

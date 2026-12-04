@@ -1,3 +1,5 @@
+import { enabledMetrics, isAllMetricsEnabled } from "./metricScope";
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code: string, readonly requestId = "") { super(message); }
 }
@@ -25,8 +27,9 @@ export class ApiClient {
     signal?.addEventListener("abort", abort, { once: true });
     const timeout = setTimeout(abort, timeoutMs);
     try {
+      const scopeHeaders: Record<string, string> = isAllMetricsEnabled() ? {} : { "X-Enabled-Metrics": enabledMetrics().join(",") };
       response = await this.send.call(globalThis, `/api/v1${path}`, { method: body === undefined ? "GET" : "POST", credentials: "same-origin", cache: "no-store",
-        headers: body === undefined ? headers : { "Content-Type": "application/json", "X-CSRF-Token": this.csrf, ...headers },
+        headers: body === undefined ? { ...scopeHeaders, ...headers } : { "Content-Type": "application/json", "X-CSRF-Token": this.csrf, ...scopeHeaders, ...headers },
         body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal });
     } catch (e) { if (signal?.aborted) throw e; throw new ApiError("网络请求未完成，请重试；写入将沿用原请求键", 0, "NETWORK_ERROR"); }
     finally { clearTimeout(timeout); signal?.removeEventListener("abort", abort); }
@@ -72,11 +75,95 @@ export const emptyWorkspace: Workspace = { catalog: { product_specification: [],
 export const names: Record<string, string> = { SHIELD_OVERLAP_RATE: "金属屏蔽搭盖率", WIRE_GAP: "铜丝屏蔽间隙", OVALITY: "电缆不圆度", SHEATH_THICKNESS: "护套厚度" };
 export const codes: Record<string, string> = { dg: "SHIELD_OVERLAP_RATE", jx: "WIRE_GAP", by: "OVALITY", ht: "SHEATH_THICKNESS" };
 export const shortCode = (code: string) => Object.keys(codes).find(key => codes[key] === code) || "dg";
-export const labelTime = (value?: string | null) => value ? value.replace("T", " ").replace("Z", " UTC") : "—";
+export { labelTime, labelSecond } from "../live/displayTime";
 export const taskState: Record<string, string> = { CREATED: "待开始", RUNNING: "任务运行中", ENDED: "已结束", CANCELLED: "已取消" };
 export const quality: Record<string, string> = { PASS: "符合当前规则", FAIL: "超限", NOT_EVALUATED: "缺少有效判定依据" };
 const ruleNumber=(v:string|null)=>v===null?'—':v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
-export function ruleText(rule: Rule) { const c = rule.comparison; return c ? `${rule.approval_state === "TEST_ONLY" ? "未批准规则 · " : ""}${c.operator === "GE" ? `≥ ${ruleNumber(c.lower)}` : c.operator === "LE" ? `≤ ${ruleNumber(c.upper)}` : `${ruleNumber(c.lower)} ～ ${ruleNumber(c.upper)}`} · ${rule.method_version || "—"}` : "未批准规则 · 仅采集"; }
+export function trimNumber(value?: string | number | null, maxDecimals?: number): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const str = String(value).trim();
+  if (!/^-?\d+(\.\d+)?$/.test(str)) return str;
+  if (typeof maxDecimals === "number" && str.includes(".")) {
+    const num = Number(str);
+    if (Number.isFinite(num)) {
+      const fixed = num.toFixed(maxDecimals);
+      return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
+    }
+  }
+  return str.includes(".") ? str.replace(/0+$/, "").replace(/\.$/, "") : str;
+}
+export function shieldStructureLabel(code?: string | null): string {
+  if (!code) return "—";
+  const map: Record<string, string> = {
+    tape: "铜带绕包屏蔽",
+    wire: "铜丝疏绕屏蔽",
+    combined: "铜带+铜丝复合屏蔽",
+    none: "无金属屏蔽"
+  };
+  return map[code] || code;
+}
+export function eligibilityLabel(code?: string | null): string {
+  if (!code) return "—";
+  const map: Record<string, string> = {
+    EFFECTIVE: "正式有效",
+    TEST_ONLY: "有效记录",
+    QUARANTINED: "隔离不计",
+    UNVERIFIED: "位置未验证",
+    VERIFIED: "位置已核验"
+  };
+  return map[code] || code;
+}
+export function reasonDisplayLabel(code?: string | null): string {
+  if (!code || code === "NONE") return "—";
+  const map: Record<string, string> = {
+    OUT_OF_TOLERANCE: "超出判定界限",
+    BELOW_LOWER: "低于配方下限",
+    ABOVE_UPPER: "超出配方上限",
+    WITHIN_TOLERANCE: "符合允许界限",
+    RULE_MISSING: "任务未配置判定标准",
+    METHOD_NOT_APPROVED: "历史规则或测量方法待核对",
+    METHOD_MISMATCH: "测量方法与任务规则不一致",
+    UNIT_MISMATCH: "测量单位与规则不一致",
+    TASK_BINDING_UNVERIFIED: "任务绑定未核实",
+    SAMPLE_TIME_UNVERIFIED: "采样时间超出容差",
+    VENDOR_UNIT_UNCONFIRMED: "来源单位未确认",
+    VENDOR_VALUE_MISSING: "来源数值缺失",
+    VENDOR_VALUE_INVALID: "来源数值无效",
+    SHEATH_NOT_PROVIDED: "未携带护套配对",
+    SHEATH_INVALID: "护套配对校验失败",
+    SHEATH_UNAVAILABLE: "未完成护套配对",
+    RECORD_PAYLOAD_CONFLICT: "同编号采样内容冲突",
+    CAPTURE_SEQUENCE_CONFLICT: "采集序号重复冲突",
+    RECORD_INVALID: "采样数据格式或指标校验未通过",
+    RAW_SCHEMA_UNSUPPORTED: "设备原始报文版本未登记",
+    RAW_LIMIT_EXCEEDED: "原始数据大小或层级超限",
+    WINDOW_INVALID: "位置或时间统计区间起止倒序",
+    EVIDENCE_NOT_READY: "当前阶段暂未开通附件证据上传",
+    ACCESS_DENIED: "设备已停用或无当前操作权限",
+    SOURCE_NOT_ALLOWED: "数据来源与设备凭据范围不一致",
+    REQUEST_INVALID: "上报字段格式有误",
+    SCHEMA_VERSION_UNSUPPORTED: "接入协议版本不支持",
+    BATCH_LIMIT_EXCEEDED: "单批上报条数超过上限"
+  };
+  return map[code] || code;
+}
+export function taskEndReasonLabel(reason?: string | null): string {
+  if (!reason) return "—";
+  const map: Record<string, string> = {
+    done: "采集完成正常结束",
+    scan_switch: "换盘扫码自动切换结束",
+    edge_stop: "设备关机/停机同步结束",
+    plan_remove: "批量计划移除未执行项",
+    cancelled: "人工取消任务"
+  };
+  return map[reason] || reason;
+}
+export function deviceDisplayLabel(data: Workspace, id?: string | null): string {
+  if (!id) return "—";
+  const d = data.catalog.device.find(item => item.id === id);
+  return d?.name ? `${d.name}（${d.id}）` : id;
+}
+export function ruleText(rule: Rule) { const c = rule.comparison; return c ? (c.operator === "GE" ? `≥ ${ruleNumber(c.lower)}` : c.operator === "LE" ? `≤ ${ruleNumber(c.upper)}` : `${ruleNumber(c.lower)} ～ ${ruleNumber(c.upper)}`) : "仅采集"; }
 // Keep keys for unknown outcomes; an explicit changed command gets a new key.
 export class Commands {
   private keys = new Map<string, string>();
@@ -89,7 +176,7 @@ export class Commands {
   }
 }
 
-export const specificationLabel = (s?: Specification) => s ? `${s.code||s.id} · ${s.voltage_kv}kV · ${s.conductor_area_mm2}mm² · ${s.core_count}芯` : "—";
+export const specificationLabel = (s?: Specification) => s ? `${s.code||s.id} · ${trimNumber(s.voltage_kv)}kV · ${trimNumber(s.conductor_area_mm2)}mm² · ${s.core_count}芯` : "—";
 
 export const spoolMembers = (data: Workspace, id: string) => { const root = data.spools.find(s => s.id === id)?.canonical_spool_id || id; return data.spools.filter(s => s.id === root || s.canonical_spool_id === root).map(s => s.id); };
 

@@ -17,7 +17,8 @@ export class RuleManagement {
    const target=await this.rules.get(actor.factory,id,db);
    const versions=(await this.rules.list(actor.factory,db)).filter(r=>r.group_id===target.group_id);
    const events=(await db.query('SELECT recipe_version_id,enabled,version,actor_id,reason,recorded_at FROM m03.recipe_state_event WHERE factory_id=$1 AND recipe_version_id=ANY($2::text[]) ORDER BY id DESC',[actor.factory,versions.map(r=>r.id)])).rows;
-   return {versions,events};
+   const actorNames=await this.identity.resolveActors([...versions.map(v=>v.actor_id),...events.map(e=>e.actor_id)],db);
+   return {versions:versions.map(v=>({...v,actor_name:v.actor_id?(actorNames[v.actor_id]||v.actor_id):null})),events:events.map(e=>({...e,actor_name:e.actor_id?(actorNames[e.actor_id]||e.actor_id):null}))};
   });
  }
  async command(ctx:Context,key:string,payload:unknown,fn:(db:PoolClient)=>Promise<any>){

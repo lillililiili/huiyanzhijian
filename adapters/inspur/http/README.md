@@ -63,3 +63,9 @@
 ## 迁移与上线
 017仅给已有两项设备追加原文格式注册，bootstrap同时覆盖新安装；不改历史原文、任务快照或不圆度。先备份、正常迁移，再更新模拟器镜像；只构建未部署。现存迁移校验漂移必须先人工核对，禁止跳过校验/覆盖旧checksum。
 模拟器Dockerfile已包含共用M08目录；部署仍保留现有数据卷。回退旧模拟器后历史新格式仍能查询；新队列的设备源/重试需要ODM01版本，不将新样本反写成旧格式。
+
+## 定时时间窗轮询与自动建盘模式（ODM04 `auto-collector.cjs`）
+设备厂家已确认 `POST /sys/copperStrip/getGapRealTimeData` 支持仅传时间段（`startTime`～`endTime`、`lineId` 留空 `""`）拉取新增测量记录，且现场工人在设备端录入框直接扫码或输入订单/盘号（`lineId`）。
+- 单次拉取：`node adapters/inspur/http/auto-collector.cjs <配置文件> --once`
+- 常驻轮询：`node adapters/inspur/http/auto-collector.cjs <配置文件>`（默认每 `pollIntervalMs=60000` 毫秒滑动时间窗轮询，带 `overlapMs=10000` 毫秒重叠去重与 `15000` 毫秒设备心跳保活）
+- 遇到新 `row.lineId` 时，自动调用中心 `POST /api/v1/devices/:deviceId/odm-auto-bind`：优先匹配待开始任务或条码，若不存在则按该设备的自动发现档案（或默认启用规格与配方）自动建工单、建盘、启动检测任务并登记 `m02.odm_order_binding`；切换新 `lineId` 时自动收尾上一盘任务并触发自动报告生成。空 `lineId` 热机试拍记录记入本地 `skipped_unlabeled` 表留痕，不阻塞后续正式生产记录。

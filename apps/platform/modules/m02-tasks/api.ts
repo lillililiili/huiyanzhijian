@@ -9,6 +9,7 @@ import {validate} from '../../infrastructure/schema';
 import {IdentityApi,allow,deviceScope,type Context,type Actor} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi,units} from '../m03-rules/api';
+import {currentMetricScope} from '../../infrastructure/metric-scope';
 export class TaskApi{
  constructor(private identity:IdentityApi,private catalog:CatalogApi,private rules:RuleApi){}
  async command(ctx:Context,key:string,payload:unknown,fn:(db:PoolClient)=>Promise<any>){
@@ -67,11 +68,40 @@ export class TaskApi{
  async ensureCompanion(ctx:Context,source:any,db:PoolClient){return ensureSheathTask(db,ctx,source,this.identity,()=>this.nextCode(db,ctx.actor.factory));}
  async sheathCompanion(factory:string,id:string,db:Pick<PoolClient,'query'>=pool){return (await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND acquisition_source_task_id=$2',[factory,id])).rows[0]||null;}
  async syncCompanion(ctx:Context,source:any,db:PoolClient){return syncSheathState(db,ctx,source,this.identity);}
- async get(actor:Actor,id:string){const r=await pool.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2',[id,actor.factory]);if(!r.rowCount)throw new ApiError(404,'RESOURCE_NOT_FOUND','任务不存在');const t=r.rows[0],paired=await pool.query('SELECT id,task_code,metric_code,state FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$3)',[actor.factory,t.acquisition_source_task_id||null,t.id]);return {...t,simultaneous_tasks:paired.rows};}
+ async get(actor:Actor,id:string){const s=actor.kind==='USER'?currentMetricScope():null;const r=await pool.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2',[id,actor.factory]);if(!r.rowCount||(s&&!s.includes(r.rows[0].metric_code)))throw new ApiError(404,'RESOURCE_NOT_FOUND','任务不存在');const t=r.rows[0],paired=await pool.query('SELECT id,task_code,metric_code,state FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$3)',[actor.factory,t.acquisition_source_task_id||null,t.id]);return {...t,simultaneous_tasks:s?paired.rows.filter(p=>s.includes(p.metric_code)):paired.rows};}
  // Public read models for M04; all association SQL stays in M02.
  async associationRevision(actor:Actor,db:Pick<PoolClient,'query'>=pool){return (await db.query('SELECT count(*)::text AS revision FROM m02.task_association_change WHERE factory_id=$1',[actor.factory])).rows[0].revision;}
  async businessContexts(actor:Actor,ids:string[],db:Pick<PoolClient,'query'>=pool){
   return (await db.query(`SELECT t.id AS task_id,t.task_code,t.spool_id,t.work_order_id,t.original_spool_id,t.original_work_order_id,t.association_version,t.context_snapshot->>'spool_code' AS original_spool_code,s.spool_code,w.external_code FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id WHERE t.factory_id=$1 AND t.id=ANY($2::text[])`,[actor.factory,ids])).rows;
+ }
+ async resolveTaskFilter(actor:Actor,term:string,db:Pick<PoolClient,'query'>=pool):Promise<string>{
+  const v=term.trim();if(!v||v.length>128)return term;
+  const r=await db.query('SELECT id FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR task_code=$2) ORDER BY created_at DESC LIMIT 1',[actor.factory,v]);
+  return r.rows[0]?.id||term;
+ }
+ async resolveResourceLabels(actor:Actor,refs:Array<{type:string;id:string}>,db:Pick<PoolClient,'query'>=pool):Promise<Record<string,string>>{
+  const out:Record<string,string>={};
+  const idsFor=(types:string[])=>[...new Set(refs.filter(r=>types.includes(r.type)&&r.id).map(r=>r.id))];
+  const taskIds=idsFor(['TASK']);
+  if(taskIds.length){
+   for(const c of await this.businessContexts(actor,taskIds,db))out[`TASK:${c.task_id}`]=`${c.task_code}${c.spool_code?`（盘号 ${c.spool_code}）`:''}`;
+  }
+  const woIds=idsFor(['WORK_ORDER']);
+  if(woIds.length){
+   const r=await db.query('SELECT id,external_code FROM m02.work_order WHERE factory_id=$1 AND id=ANY($2::text[])',[actor.factory,woIds]);
+   for(const w of r.rows)out[`WORK_ORDER:${w.id}`]=w.external_code;
+  }
+  const spoolIds=idsFor(['SPOOL']);
+  if(spoolIds.length){
+   const r=await db.query('SELECT id,spool_code FROM m02.cable_spool WHERE factory_id=$1 AND id=ANY($2::text[])',[actor.factory,spoolIds]);
+   for(const s of r.rows)out[`SPOOL:${s.id}`]=s.spool_code;
+  }
+  const planIds=idsFor(['PLAN']);
+  if(planIds.length){
+   const r=await db.query('SELECT id,name FROM m02.batch_plan WHERE factory_id=$1 AND id=ANY($2::text[])',[actor.factory,planIds]);
+   for(const p of r.rows)out[`PLAN:${p.id}`]=p.name;
+  }
+  return out;
  }
  async taskIdsForProcess(actor:Actor,process:string,db:Pick<PoolClient,'query'>=pool){
   idField(process);return (await db.query('SELECT id FROM m02.inspection_task WHERE factory_id=$1 AND process_id=$2 ORDER BY id',[actor.factory,process])).rows.map(t=>t.id as string);
@@ -82,10 +112,11 @@ export class TaskApi{
   requireValue(selected,'RESOURCE_NOT_FOUND','线缆不存在或无权访问',404);
   const root=selected.canonical_spool_id||selected.id;
   const members=(await db.query('SELECT s.*,w.external_code FROM m02.cable_spool s JOIN m02.work_order w ON w.id=s.work_order_id WHERE s.factory_id=$1 AND (s.id=$2 OR s.canonical_spool_id=$2) ORDER BY s.id',[actor.factory,root])).rows;
-  const tasks=(await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=ANY($2::text[]) ORDER BY created_at,id',[actor.factory,members.map(s=>s.id)])).rows;
-  return {requested_id:id,root_id:root,members,tasks,scope_hash:digest({members:members.map(s=>[s.id,s.version,s.canonical_spool_id]),tasks:tasks.map(t=>[t.id,t.spool_id,t.association_version])})};
+  const s=actor.kind==='USER'?currentMetricScope():null;
+  const tasks=(await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=ANY($2::text[]) AND ($3::text[] IS NULL OR metric_code=ANY($3::text[])) ORDER BY created_at,id',[actor.factory,members.map(s=>s.id),s])).rows;
+  return {requested_id:id,root_id:root,members,tasks,scope_hash:digest({members:members.map(s=>[s.id,s.version,s.canonical_spool_id]),tasks:tasks.map(t=>[t.id,t.spool_id,t.association_version]),...(s?{enabled_metrics:s}:{})})};
  }
- async list(actor:Actor,type:'work_order'|'cable_spool'|'inspection_task',limit:number,after:string){return (await pool.query(`SELECT * FROM m02.${type} WHERE factory_id=$1 AND ($2='' OR id>$2) ORDER BY id LIMIT $3`,[actor.factory,after,limit])).rows;}
+ async list(actor:Actor,type:'work_order'|'cable_spool'|'inspection_task',limit:number,after:string){const s=type==='inspection_task'&&actor.kind==='USER'?currentMetricScope():null;return s?(await pool.query(`SELECT * FROM m02.${type} WHERE factory_id=$1 AND ($2='' OR id>$2) AND metric_code=ANY($4::text[]) ORDER BY id LIMIT $3`,[actor.factory,after,limit,s])).rows:(await pool.query(`SELECT * FROM m02.${type} WHERE factory_id=$1 AND ($2='' OR id>$2) ORDER BY id LIMIT $3`,[actor.factory,after,limit])).rows;}
  async transition(ctx:Context,id:string,action:'start'|'end',b:any,key:string,version:string){
   object(b,action==='end'?['reason']:[]);if(action==='end')textField(b.reason,1000);
   requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);

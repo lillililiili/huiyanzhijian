@@ -84,7 +84,7 @@ test("ended task summary uses complete records and focuses the latest server fai
   expect(container.querySelector('.review-result-pass strong')?.textContent).toBe('1 条');
   expect(container.querySelector('.review-result-fail strong')?.textContent).toBe('1 条');
   expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect(container.textContent).not.toContain('未判定');
-  expect(container.querySelector('.review-latest-failure')?.textContent).toContain('7.6 %');
+  expect(container.querySelector('.review-latest-failure')?.textContent).toContain('7.60 %');
   expect(container.querySelector('.review-latest-failure')?.textContent).toContain('接收：');
   await click("下一页");
   expect(container.textContent).toContain("第 2 / 2 页");
@@ -106,7 +106,7 @@ test("pending records remain separate and an unjudged high value is not shown as
   expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect(container.textContent).not.toContain('未判定');
   expect(container.querySelector('.review-result-fail strong')?.textContent).toBe('0 条');
   expect(container.querySelector('.review-latest-failure')?.textContent).toContain('暂无有效已存储的超限记录');
-  expect(container.querySelector('.review-range')?.textContent).toContain('8.8 %');
+  expect(container.querySelector('.review-range')?.textContent).toContain('8.80 %');
   expect(container.querySelector('.review-latest-failure button')).toBeNull();
 });
 test("running task chart and breakdown use all records independently of the table page",async()=>{
@@ -253,7 +253,7 @@ test("measurement filter switch toggles between all records, anomalies (FAIL), a
   await act(async () => buttons[1].click());
   expect(requests.some(r => r.includes("task_id=task-001") && r.includes("quality=FAIL"))).toBe(true);
   expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
-  expect(container.textContent).toContain("已筛选：仅显示服务端判定为超限的记录");
+  expect(container.textContent).toContain("已筛选：仅显示超限记录");
   expect(container.querySelectorAll('.review-kpi')[1].querySelector('strong')?.textContent).toBe('2');
   expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
   expect(container.querySelector('tbody')?.textContent).toContain('8.5');
@@ -283,11 +283,96 @@ test("zero failures and failed filter requests are distinct, and receipt totals 
   const task={id:'task',task_code:'202610280021',state:'ENDED',metric_code:'OVALITY',device_id:'HY-BY-01',spool_id:'spool',context_snapshot:{},rule_snapshot:{comparison:null},data_environment:'SIMULATED'} as any;
   await render(<Measurements api={api} data={emptyWorkspace} task={task} params={new URLSearchParams()} live/>);
   await act(async()=>container.querySelector<HTMLButtonElement>('.filter-fail')!.click());
-  expect(container.textContent).toContain('当前范围没有服务端判定为超限的记录');
+  expect(container.textContent).toContain('当前范围没有超限记录');
   expect(container.querySelectorAll('.review-kpi')[1].querySelector('strong')?.textContent).toBe('200');
   expect(request.mock.calls.some(([path])=>path.includes('limit=1&')&&!path.includes('quality='))).toBe(true);
   failRequest=true;
   await click('刷新查询');
   expect(container.textContent).toContain('筛选查询失败');
-  expect(container.textContent).not.toContain('当前范围没有服务端判定为超限的记录');
+  expect(container.textContent).not.toContain('当前范围没有超限记录');
+});
+
+test("history drawer deduplicates list fields, opens raw JSON by default, and shows original spool only when re-associated", async () => {
+  const api = new ApiClient();
+  const normalPass: Measurement = {
+    ...row("rec-pass", "5"),
+    value: "3.0000000000",
+    unit: "mm",
+    metric_code: "WIRE_GAP",
+    quality_result: "PASS",
+    evaluation_reason: "WITHIN_TOLERANCE",
+    business_context: {
+      task_id: "task-jx",
+      task_code: "202611300001",
+      spool_id: "sp-1",
+      spool_code: "SP-SEG-UKUCM",
+      work_order_id: "wo-1",
+      external_code: "WO-1",
+      original_spool_id: "sp-1",
+      original_work_order_id: "wo-1",
+      original_spool_code: "SP-SEG-UKUCM",
+      association_version: "1",
+    },
+    raw_payload: {
+      ...row("rec-pass", "5").raw_payload,
+      sample_time: "2026-11-30T05:48:40.773Z",
+      task_id: "task-jx",
+      device_id: "HY-JX-01",
+    },
+  };
+  const reassociatedFail: Measurement = {
+    ...normalPass,
+    id: "rec-reassoc",
+    quality_result: "FAIL",
+    evaluation_reason: "OUT_OF_TOLERANCE",
+    business_context: {
+      ...normalPass.business_context!,
+      spool_code: "SP-NEW-02",
+      original_spool_code: "SP-OLD-01",
+      association_version: "2",
+    },
+  };
+  vi.spyOn(api, "request").mockResolvedValue({ items: [normalPass, reassociatedFail], total: 2, has_more: false, next_cursor: null, as_of: "cutoff" });
+  const data = {
+    ...emptyWorkspace,
+    tasks: [{
+      id: "task-jx",
+      task_code: "202611300001",
+      spool_id: "sp-1",
+      metric_code: "WIRE_GAP",
+      device_id: "HY-JX-01",
+      state: "ENDED",
+      data_environment: "SIMULATED",
+      rule_snapshot: { approval_state: "TEST_ONLY", comparison: { operator: "LE", lower: null, upper: "3" } },
+      context_snapshot: { spool_code: "SP-SEG-UKUCM" },
+    }],
+  } as any;
+  await render(<Measurements api={api} data={data} params={new URLSearchParams()} />);
+  expect(container.querySelector("tbody")?.textContent).toContain("13:48:40.773");
+  expect(container.querySelector("tbody")?.textContent).toContain("3.00 mm");
+  const detailButtons = [...container.querySelectorAll("button")].filter(b => b.textContent === "详情");
+  await act(async () => detailButtons[0].click());
+  const drawer = document.body.querySelector('[role="dialog"]')!;
+  expect(drawer.querySelector(".measurement-drawer-title")?.textContent).toContain("3.00 mm");
+  expect(drawer.querySelector(".measurement-drawer-title")?.textContent).toContain("13:48:40.773");
+  expect(drawer.textContent).toContain("3.0000000000 mm");
+  expect(drawer.textContent).toContain("接收时间");
+  expect(drawer.textContent).toContain("已存储 · 位置未验证");
+  expect(drawer.textContent).toContain("任务冻结限值");
+  expect(drawer.textContent).toContain("≤ 3 mm");
+  expect(drawer.textContent).not.toContain("设备：");
+  expect(drawer.textContent).not.toContain("来源米数：");
+  expect(drawer.textContent).not.toContain("符合当前规则 · —");
+  expect(drawer.textContent).not.toContain("查询时关联盘号");
+  expect(drawer.textContent).not.toContain("创建时盘号");
+  expect(drawer.querySelector("details.ux-technical")?.hasAttribute("open")).toBe(false);
+  expect(drawer.textContent).toContain("记录编号");
+  expect(drawer.textContent).toContain("记录ID：rec-pass");
+
+  await act(async () => detailButtons[1].click());
+  const drawer2 = document.body.querySelector('[role="dialog"]')!;
+  expect(drawer2.textContent).toContain("创建时盘号");
+  expect(drawer2.textContent).toContain("SP-OLD-01 · 关联版本 2");
+  expect(drawer2.textContent).toContain("判定原因");
+  expect(drawer2.textContent).toContain("超出判定界限");
 });

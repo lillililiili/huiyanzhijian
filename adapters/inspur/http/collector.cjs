@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll}=require('./client.cjs');
-const {validateConfig,mapRecord,schemas,insist}=require('./contract.cjs');
+const {validateConfig,mapRecord,schemas,dateMillis,insist}=require('./contract.cjs');
 const MAX_INGEST_BODY_BYTES=1048576; // Existing M04 request-body contract, UTF-8 bytes.
 const canonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
 class Collector {
@@ -32,7 +32,8 @@ class Collector {
   const session=await this.platform('/device-sessions',{schema_version:'1.0',device_id:c.deviceId,client_session_id:randomUUID(),data_environment:c.environment,producer_version:'ODM01.v1'});
   const context={lineId:c.lineId,metric:c.metric,device_id:c.deviceId,capture_session_id:'odm-'+randomUUID(),task_id:a.task_id,binding_id:a.binding_id,binding_version:a.binding_version,recipe_version_id:a.recipe_version_id,method_id:a.rule_snapshot?.method_id??null,position_segment_id:null};
   // Persist before ACK: a lost response is retried with the same id and payload.
-  const ack={schema_version:'1.0',ack_id:randomUUID(),connection_id:session.connection_id,binding_id:a.binding_id,binding_version:a.binding_version,snapshot_hash:a.snapshot_hash,result:'APPLIED',effective_at:new Date().toISOString(),capture_session_id:context.capture_session_id,first_capture_sequence:'1',reason_code:null};
+  const effectiveMs=Math.min(Date.now(),dateMillis(c.startTime,c.timezoneOffsetMinutes));
+  const ack={schema_version:'1.0',ack_id:randomUUID(),connection_id:session.connection_id,binding_id:a.binding_id,binding_version:a.binding_version,snapshot_hash:a.snapshot_hash,result:'APPLIED',effective_at:new Date(effectiveMs).toISOString(),capture_session_id:context.capture_session_id,first_capture_sequence:'1',reason_code:null};
   context.ack=ack;this.db.prepare('INSERT INTO metadata VALUES(1,?,?,1)').run(fingerprint,JSON.stringify(context));return context;
  }
  async collect(){
@@ -80,5 +81,6 @@ class Collector {
  }
  close(){this.db.close();}
 }
-module.exports={Collector};
+const {AutoCollector}=require('./auto-collector.cjs');
+module.exports={Collector,AutoCollector};
 if(require.main===module){let collector;(async()=>{const config=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));collector=new Collector(config);const states=await collector.collect();console.log(JSON.stringify({event:'ODM01_COLLECTED',states}));if(states.some(s=>s.state==='PENDING'||s.state==='REJECTED'))process.exitCode=2;})().catch(e=>{console.error(JSON.stringify({event:'ODM01_STOPPED',code:/^[A-Z0-9_]+$/.test(e.message)?e.message:'SOURCE_OR_PLATFORM_UNAVAILABLE',queue_retained:true}));process.exitCode=1;}).finally(()=>collector?.close());}

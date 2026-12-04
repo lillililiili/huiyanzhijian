@@ -23,8 +23,8 @@ const name = 'hy_m05_test_' + Date.now();
 const env = {
   ...process.env,
   ...local,
-  DATABASE_URL: local.DATABASE_URL.replace('/huiyan_b1', '/' + name),
-  MIGRATION_DATABASE_URL: local.MIGRATION_DATABASE_URL.replace('/huiyan_b1', '/' + name),
+  DATABASE_URL: local.DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/' + name + '$1'),
+  MIGRATION_DATABASE_URL: local.MIGRATION_DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/' + name + '$1'),
   PORT: '4218',
 };
 
@@ -133,10 +133,22 @@ test('M05 Industrial Alarm lifecycle, debounce clustering, handling & review sta
         ($3, 1, 'FAIL', 'BELOW_LOWER', '{}')
       `, [record1, record2, record3]);
 
+      await owner.query(`
+        INSERT INTO m04.measurement_projection(record_id, numeric_value, calculation_version) VALUES
+        ($1, 6.5, 'PERF01'),
+        ($2, 5.0, 'PERF01'),
+        ($3, 7.0, 'PERF01')
+      `, [record1, record2, record3]);
+
       // 触发聚合（支持 /api/v1/alarms:aggregate 与 options 参数）
       const agg = ok(await req('/alarms:aggregate', { task_id: taskId, options: { windowSeconds: 180, windowMeters: 5.0 } }, admin));
       assert.equal(agg.total_fail_points, 3);
       assert.equal(agg.created_alarms, 1, '连续毛刺在时间与米数窗口内必须合并为一个报警');
+
+      // 重复触发聚合必须幂等，不得重复累加 sample_count
+      const aggRepeat = ok(await req('/alarms:aggregate', { task_id: taskId, options: { windowSeconds: 180, windowMeters: 5.0 } }, admin));
+      assert.equal(aggRepeat.created_alarms, 0);
+      assert.equal(aggRepeat.updated_alarms, 0, '无新超限样本时重复聚类不得虚增计数');
 
       // 多维筛选：按 task_id, status, severity, metric 过滤
       const filtered = ok(await req(`/alarms?task_id=${taskId}&status=TRIGGERED&severity=CRITICAL&metric=SHIELD_OVERLAP_RATE`, undefined, admin));
@@ -202,6 +214,8 @@ test('M05 Industrial Alarm lifecycle, debounce clustering, handling & review sta
 
       const actions = detail.actions.map((act: any) => act.action);
       assert.deepEqual(actions, ['TRIGGER', 'ACKNOWLEDGE', 'HANDLE', 'REVIEW']);
+      assert.ok(detail.actions[1].actor_name.includes('admin'), '操作人名称应解析为可读姓名（账号）而非内部UUID');
+      assert.ok(detail.actions[2].opinion.includes('复查下一段张力平稳度并在交接班记录留痕'), '纠正预防方案应一并保存在处置意见中');
 
       // 5. 校验审计事件库 m00.audit_event 中确实写入了主管复核关闭事件
       const audits = await owner.query(
@@ -216,5 +230,8 @@ test('M05 Industrial Alarm lifecycle, debounce clustering, handling & review sta
       api.kill();
     }
     await owner.end();
+    const cleanup = new Pool({ connectionString: local.MIGRATION_DATABASE_URL });
+    await cleanup.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`).catch(() => {});
+    await cleanup.end();
   }
 });

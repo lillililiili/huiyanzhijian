@@ -39,7 +39,7 @@ export function detectionTrendOption(points: Measurement[], unit: string, rule?:
       if (!point) return '';
       return `${escape(labelTime(point.raw_payload.sample_time))}<br/><b>${escape(point.value ?? '无效 / 缺测')} ${escape(point.unit)}</b><br/>${escape(measurementJudgment(point))} · 点击查看原始记录`;
     } },
-    xAxis: [{ type: 'time', min:timeMin,max:timeMax,boundaryGap:[0,0], name: '采样时间（北京时间）', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#8190a5', fontSize: 11 }, axisLine: { lineStyle: { color: '#dce5f0' } }, axisTick: { show: false }, axisLabel: { color: '#7a8ba2', fontSize: 11, hideOverlap: true, formatter: (v: number) => timeTick(new Date(v).toISOString(), subsecond) } }, {type:'time',gridIndex:1,min:timeMin,max:timeMax,boundaryGap:[0,0],show:false}],
+    xAxis: [{ type: 'time', min:timeMin,max:timeMax,boundaryGap:[0,0], name: '采样时间', nameLocation: 'middle', nameGap: 31, nameTextStyle: { color: '#8190a5', fontSize: 11 }, axisLine: { lineStyle: { color: '#dce5f0' } }, axisTick: { show: false }, axisLabel: { color: '#7a8ba2', fontSize: 11, hideOverlap: true, formatter: (v: number) => timeTick(new Date(v).toISOString(), subsecond) } }, {type:'time',gridIndex:1,min:timeMin,max:timeMax,boundaryGap:[0,0],show:false}],
     yAxis: [{ type: 'value', name: unit, scale: true, ...valueExtent, splitNumber: 4, nameTextStyle: { color: '#8190a5' }, axisLabel: { color: '#7a8ba2', fontSize: 11 }, splitLine: { lineStyle: { color: '#e9eff6', type: 'dashed' } } }, {type:'value',gridIndex:1,scale:true,...valueExtent,show:false}],
     dataZoom: [
       { id: 'review-inside', type: 'inside', xAxisIndex:[0], filterMode: 'none' },
