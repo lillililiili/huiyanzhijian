@@ -84,7 +84,7 @@ function Summary({s}:{s:Snapshot}){
       {s.task_order&&(
         <div className="rp-conclusion">
           <strong>任务单 {s.task_order.line_id}</strong>
-          <p>匹配规格：{s.task_order.specifications.length?s.task_order.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'):'未匹配'}{s.task_order.specification_pending_tasks.length?`。其中 ${s.task_order.specification_pending_tasks.length} 个任务规格待确认，记录未出合格判定。`:'。'}</p>
+          <p>规格：{s.task_order.specifications.length?s.task_order.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'):'未匹配'}{s.task_order.specification_pending_tasks.length?`。${s.task_order.specification_pending_tasks.length} 个任务规格未定，不判定。`:'。'}</p>
         </div>
       )}
     </>

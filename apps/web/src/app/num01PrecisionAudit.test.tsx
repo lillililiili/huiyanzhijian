@@ -176,10 +176,10 @@ test('NUM01 UI: DefectRecordGraphic formats 3.1000000000 mm to 3.10 mm, TaskSamp
     totals: { total: 5, valid: 0, passed: 0, failed: 0, invalid: 2, unevaluated: 3, quarantined: 0 },
   } as unknown as Snapshot;
   expect(conclusion(unjudgedSnap)).not.toContain('符合率为 —');
-  expect(conclusion(unjudgedSnap)).toContain('暂不计算记录符合率');
+  expect(conclusion(unjudgedSnap)).toContain('不计算符合率');
   // 同一事实只说一次：不再出现“尚无有效的明确判定”与“尚无明确判定记录”并列
-  expect(conclusion(unjudgedSnap).match(/尚无.{0,4}明确判定/g)?.length).toBe(1);
-  expect(conclusion({...unjudgedSnap,totals:{...unjudgedSnap.totals,total:30,passed:0,failed:0,invalid:0,unevaluated:30}} as any)).toBe(`纳入 30 条检测记录，涉及 ${unjudgedSnap.spools.length} 根线缆、${unjudgedSnap.tasks.length} 个检测任务。全部记录需核查有效性或判定依据，尚无明确判定，暂不计算记录符合率。`);
+  expect(conclusion(unjudgedSnap).match(/未判定/g)?.length).toBe(1);
+  expect(conclusion({...unjudgedSnap,totals:{...unjudgedSnap.totals,total:30,passed:0,failed:0,invalid:0,unevaluated:30}} as any)).toBe(`共 30 条记录（${unjudgedSnap.spools.length} 根线缆、${unjudgedSnap.tasks.length} 个任务）。均未判定，不计算符合率。`);
 
   await render(
     <ReportSummaryVisuals

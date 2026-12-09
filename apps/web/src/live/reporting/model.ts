@@ -38,11 +38,11 @@ export function methodDisplayLabel(id?:string|null):string{
 export const groupKey=(s:MetricStats)=>[s.metric_code,s.unit,s.method_id].join('|');
 export function ruleText(r:any,u=''):string{if(!r?.comparison)return '缺少判定规则';const b=r.comparison;const bounds=[b.lower!=null?`≥ ${formatNominal(String(b.lower))}`:'',b.upper!=null?`≤ ${formatNominal(String(b.upper))}`:''].filter(Boolean).join('，');return `${bounds} ${unit(u||r.unit||'')}`.trim();}
 export function matrix(s:Snapshot){const active=activeReportMetrics();return s.spools.map(sp=>({spool:sp,columns:Object.keys(active).map(metric=>{const tasks=s.tasks.filter(t=>t.spool_id===sp.id&&t.metric_code===metric);const stats=s.taskStats.filter(t=>tasks.some(x=>x.id===t.task_id));const total=stats.reduce((n,x)=>n+x.total,0),failed=stats.reduce((n,x)=>n+x.failed,0),other=stats.reduce((n,x)=>n+x.invalid+x.unevaluated,0);return {metric,total,failed,other,label:!total?'无记录':failed?`${num(failed,0)} 条超限`:other?'需核查':'记录符合'};})}));}
-export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '所选范围无检测记录。';const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
- // 每个事实只说一次：无判定时不重复“无判定”，全部需核查时不用“另有”。
- const head=`纳入 ${num(t.total,0)} 条检测记录，涉及 ${s.spools.length} 根线缆、${s.tasks.length} 个检测任务。`;
- if(!judged)return head+(review?(review===t.total?'全部记录':`其中 ${num(review,0)} 条记录`)+'需核查有效性或判定依据，':'')+'尚无明确判定，暂不计算记录符合率。';
- return head+(t.failed?`其中 ${num(t.failed,0)} 条超出任务冻结界限，应完成问题复核。`:'已判定记录均符合任务冻结界限。')+(review?`另有 ${num(review,0)} 条记录需核查有效性或判定依据。`:'')+`记录符合率为 ${rate(t)}，分母为有明确判定的有效记录。`;
+export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无检测记录。';const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
+ // 说人话：短句、一事一说，只给数字和要做的事。
+ const head=`共 ${num(t.total,0)} 条记录（${s.spools.length} 根线缆、${s.tasks.length} 个任务）。`;
+ if(!judged)return head+'均未判定，不计算符合率。';
+ return head+(t.failed?`超限 ${num(t.failed,0)} 条，需复核。`:'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
 }
 
 export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}
