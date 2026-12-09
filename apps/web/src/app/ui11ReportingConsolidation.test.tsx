@@ -132,7 +132,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect((call[1] as any).line_id).toBe("RW-0001");
     expect(host.textContent).toContain("任务单 RW-0001");
     expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
-    expect(host.textContent).toContain("1 个任务规格未定，不判定");
+    expect(host.textContent).toContain("规格：SP110-1000（110kV 1×1000）；另有 1 个任务未匹配。");
   });
 
   it("replaces two-item reports group in business sidebar with a single direct link while keeping prototype nav intact", () => {
