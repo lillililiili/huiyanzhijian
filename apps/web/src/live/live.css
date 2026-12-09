@@ -243,7 +243,7 @@
 .sidebar{padding:18px 14px 14px}
 .sidebar-logo{height:60px;margin:0 auto 8px}
 .sidebar-platform{padding:0 12px 14px;margin-bottom:10px}
-.sidebar .nav-item{min-height:39px;padding:8px 14px;margin:2px 0}
+.sidebar .nav-item{min-height:39px;padding:8px 11px;gap:10px;font-size:13.5px;margin:2px 0}
 .sidebar .subnav{margin-bottom:4px}
 .sidebar .subnav a{min-height:31px;padding:5px 6px}
 .sidebar-bottom{margin:12px 10px 0;padding-top:12px;line-height:1.75}
@@ -251,3 +251,39 @@
 .detail-grid .meta-item>div strong{font-weight:600}
 .detail-grid .meta-item>div strong.text-red{color:#b91c1c}
 .detail-grid .meta-item>div .muted{color:var(--muted,#65758b)}
+
+/* UI12: 全站筛选栏与行内表单控件自适应合理宽度（消除单筛选项撑满整行、展开跳动与时间框挤压截断） */
+.filters{align-items:center;gap:12px 16px}
+.filters>a{display:inline-flex;align-items:center;min-height:37px;padding:0 4px;white-space:nowrap}
+.filters .field,.page .filters .field,.page .filters .ux-advanced .field{flex:0 1 auto;width:auto;min-width:0;max-width:100%}
+.filters .field>span{white-space:nowrap}
+.filters .field select{width:164px;min-width:132px;max-width:100%}
+.filters .field select[name="limit"]{width:88px;min-width:80px}
+.filters .field select[name="spool"],
+.filters .field select[name="spool_id"],
+.filters .field select[name="task_id"],
+.filters .field select[name="specification_id"],
+.filters .field select[name="device_id"],
+.filters .field select[name="action"],
+.filters .field select[name="resource_type"],
+.filters .field select[name="module"],
+.filters .field select[name="event"]{width:236px;min-width:170px}
+.filters .field input:where(:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"])){width:220px;min-width:160px;max-width:100%}
+.filters .field input[name="q"],
+.filters .field input[name="request_id"],
+.filters .field input[name="trace_id"],
+.filters .field input[name="resource_id"],
+.filters .field input[name="task_id"]{width:244px}
+.filters .field input[type="datetime-local"]{width:214px;min-width:200px}
+.filters .field input[type="datetime-local"][step="0.001"]{width:234px;min-width:222px}
+.ux-advanced .filters{padding:12px 0 4px;gap:12px 16px}
+.core-panel-table>.filters{padding:14px 0;margin:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none}
+.filter-actions{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}
+@media(max-width:700px){
+  .filters .field,.page .filters .field,.page .filters .ux-advanced .field{flex:1 1 100%;width:100%}
+  .filters .field select,
+  .filters .field select[name="limit"],
+  .filters .field input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="file"]),
+  .filters .field input[type="datetime-local"],
+  .filters .field input[type="datetime-local"][step="0.001"]{width:100%;min-width:0}
+}

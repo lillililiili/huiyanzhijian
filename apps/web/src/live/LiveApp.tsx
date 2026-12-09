@@ -2,7 +2,7 @@ import {startVisiblePolling,watchesTask} from '../shared/refreshPolicy';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppShell } from "../app/shell/AppShell";
 import { LoginPage } from "../app/shell/LoginPage";
-import { currentHash, documentTitle, navigate, parseHash, subscribeHash } from "../app/hashRoute";
+import { businessDocumentTitle, currentHash, navigate, parseHash, subscribeHash } from "../app/hashRoute";
 import { Note } from "../ui/Note";
 import { Button } from "../ui/Button";
 import { ToastViewport } from "../ui/Toast";
@@ -73,7 +73,7 @@ export function LiveApp() {
     }
     if(parsed.route==='dashboard')return startVisiblePolling(()=>refresh(),5000);
   },[api,user,parsed.route,selectedId,selectedState,refresh]);
-  useEffect(() => { document.title = documentTitle(parsed.route); if (user && parsed.route === "login") navigate(target.current); }, [parsed.route, user]);
+  useEffect(() => { document.title = businessDocumentTitle(parsed.route); if (user && parsed.route === "login") navigate(target.current); }, [parsed.route, user]);
   if (['users','audit','settings'].includes(parsed.route)) return <AdminRedirect route={parsed.route} params={parsed.params}/>;
   if (checking) return <div className="shell-proof"><h1>慧眼智检</h1><p>正在验证平台会话…</p></div>;
   if (!user) return <><LoginPage authenticate={async (username, password) => {

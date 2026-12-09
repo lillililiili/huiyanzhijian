@@ -143,27 +143,36 @@
 }
 
 .log-advanced {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.log-advanced[open] {
   flex-basis: 100%;
-  order: 10;
-  padding-top: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed #dce6f5;
 }
 
 .log-advanced summary {
   cursor: pointer;
   color: #185db6;
   font-size: 12px;
+  line-height: 37px;
+  white-space: nowrap;
+  user-select: none;
 }
 
 .admin-limit-field {
-  flex: 0 0 110px;
-  max-width: 130px;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .log-advanced .row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 14px;
-  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-top: 6px;
 }
 
 .log-advanced .field {
@@ -176,7 +185,8 @@
   .receipt-overview-card {
     grid-template-columns: 1fr;
   }
-  .log-advanced .row {
-    grid-template-columns: 1fr 1fr;
+  .log-advanced summary {
+    white-space: normal;
+    line-height: 1.5;
   }
 }

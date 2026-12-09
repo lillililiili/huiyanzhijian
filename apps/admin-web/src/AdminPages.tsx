@@ -1,5 +1,5 @@
 import { LogDialog } from './LogDetail';
-import { useState, useContext } from 'react';
+import { useState, useContext, type ReactNode } from 'react';
 import { PageTitle } from '../../web/src/ui/PageTitle';
 import { Panel } from '../../web/src/ui/Panel';
 import { DataTable } from '../../web/src/ui/DataTable';
@@ -10,7 +10,7 @@ import { Modal } from '../../web/src/ui/Modal';
 import { Badge } from '../../web/src/ui/Badge';
 import { useRead } from '../../web/src/shared/useRead';
 import { navigate } from '../../web/src/app/hashRoute';
-import { labelTime, type ApiClient, type Commands, type Person } from '../../web/src/shared/api';
+import { labelTime, names, shieldStructureLabel, trimNumber, type ApiClient, type Commands, type Person } from '../../web/src/shared/api';
 import { labelSecond } from '../../web/src/live/displayTime';
 import { AdminPreferences } from '../../web/src/shared/preferences';
 import { isDualGaugeEnabled } from '../../web/src/shared/metricScope';
@@ -21,8 +21,11 @@ import {
   auditResultNames,
   batchStateNames,
   formatAdminActor,
+  formatAuditAction,
+  formatAuditResource,
   formatHttpOutcome,
   ingestionReasonLabel,
+  isLongIdentifier,
   isoToLocalInput,
   levelNames,
   localInputToIso,
@@ -52,12 +55,71 @@ type Result = {
 
 const format = (v: any) => JSON.stringify(v, null, 2);
 
-function formatDiffValue(k: string, v: any, factoryNames: Record<string, string> = {}): string {
+function formatDiffValue(k: string, v: any, factoryNames: Record<string, string> = {}): ReactNode {
   if (v === null || v === undefined || v === '') return '—';
-  if (k === 'status') return v === 'ACTIVE' ? '启用' : v === 'DISABLED' ? '停用' : String(v);
-  if (k === 'enabled') return v === true ? '启用' : v === false ? '停用' : String(v);
+  if (typeof v === 'boolean') {
+    if (k === 'enabled') return v ? '启用' : '停用';
+    return v ? '是' : '否';
+  }
+  if (k === 'status' || k === 'state' || k === 'previous_state' || k === 'target_state') {
+    const map: Record<string, string> = {
+      ACTIVE: '启用',
+      DISABLED: '停用',
+      INACTIVE: '未启用',
+      ARCHIVED: '已归档',
+      CREATED: '已创建',
+      READY: '待启动',
+      RUNNING: '采集中',
+      PAUSED: '已暂停',
+      ENDED: '已结束',
+      CANCELLED: '已取消',
+      TRIGGERED: '已触发',
+      ACKNOWLEDGED: '已确认',
+      HANDLED: '已处置',
+      VERIFIED_CLOSED: '已复核结案',
+    };
+    return map[String(v)] || String(v);
+  }
   if (k === 'density') return v === 'compact' ? '紧凑' : v === 'comfortable' ? '舒适' : String(v);
-  if (k === 'updated_at') return labelSecond(String(v));
+  if (k === 'shield_structure') return shieldStructureLabel(String(v));
+  if (k === 'metric_code') return names[String(v)] || String(v);
+  if (k === 'simultaneous_metrics' && Array.isArray(v)) {
+    return v.length ? v.map(x => names[String(x)] || String(x)).join('、') : '—';
+  }
+  if (k === 'specification_ids' && Array.isArray(v)) {
+    return v.length ? v.join('、') : '—';
+  }
+  if (k === 'data_environment') {
+    return v === 'REAL' ? '设备现场采集' : v === 'SIMULATED' ? '模拟测试数据' : String(v);
+  }
+  if (k === 'source_system' || k === 'creation_source') {
+    const map: Record<string, string> = {
+      PLATFORM: '平台创建',
+      MES: 'MES下发',
+      ODM_AUTO: '设备自动发现',
+      SCAN: '现场扫码',
+      MANUAL: '人工录入',
+    };
+    return map[String(v)] || String(v);
+  }
+  if (k === 'unit') return v === '1' ? '比值' : String(v);
+  if (k === 'core_count') return `${v} 芯`;
+  if (k === 'voltage_kv') return `${trimNumber(String(v))} kV`;
+  if (k === 'conductor_area_mm2') return `${trimNumber(String(v))} mm²`;
+  if (['planned_length_m', 'reported_length_m', 'start_position_m', 'end_position_m'].includes(k)) return `${trimNumber(String(v))} m`;
+  if (['distance_mm', 'nominal_thickness_mm'].includes(k)) return `${trimNumber(String(v))} mm`;
+  if (['delay_ms', 'tolerance_ms'].includes(k)) return `${trimNumber(String(v))} ms`;
+  if (k === 'delivery_state') {
+    const map: Record<string, string> = { PENDING: '等待推送', DELIVERED: '已送达', FAILED: '推送失败', RETRYING: '重试中' };
+    return map[String(v)] || String(v);
+  }
+  if (k === 'approval_state') {
+    const map: Record<string, string> = { APPROVED: '企业正式标准', TEST_ONLY: '企业配置标准', UNAPPROVED: '待审核' };
+    return map[String(v)] || String(v);
+  }
+  if (k.endsWith('_at') && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
+    return labelSecond(v);
+  }
   if (k === 'roles' && Array.isArray(v)) {
     return v.length
       ? v
@@ -67,6 +129,12 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
           )
           .join('；')
       : '无访问权限';
+  }
+  if (['lower', 'upper', 'value', 'minimum', 'maximum', 'mean', 'peak_value', 'total_covered_meters'].includes(k)) {
+    return trimNumber(String(v));
+  }
+  if (typeof v === 'string' && (k.endsWith('_id') || k === 'snapshot_hash') && isLongIdentifier(v)) {
+    return <ShortIdCopy value={v} />;
   }
   return typeof v === 'object' ? format(v) : String(v);
 }
@@ -84,30 +152,114 @@ function AuditEventDialog({
     display_name: '姓名',
     login_name: '登录账号',
     status: '启用状态',
+    state: '任务/对象状态',
+    previous_state: '变更前状态',
+    target_state: '目标状态',
     enabled: '启用状态',
     roles: '所属工厂与角色',
     version: '数据版本',
+    version_number: '版本号',
+    spool_version: '线盘版本',
+    association_version: '关联版本',
     platform_name: '平台名称',
     organization_name: '机构名称',
     default_page_size: '默认每页条数',
     page_size: '个人每页条数',
     density: '表格显示密度',
+    external_code: '工单号',
+    work_order_id: '关联工单编号',
     spool_code: '线缆盘号',
+    spool_id: '关联线盘编号',
+    canonical_spool_id: '归并主盘编号',
+    specification_id: '产品规格编号',
+    specification_ids: '适用产品规格',
+    recipe_version_id: '判定配方版本',
+    sheath_recipe_version_id: '护套判定配方版本',
+    previous_version_id: '上一配方版本',
+    process_id: '检测工序',
+    device_id: '采集设备',
+    line_id: '产线/订单标识',
+    task_id: '检测任务编号',
+    source_task_id: '来源任务编号',
+    previous_task_id: '前序任务编号',
+    ended_task_id: '自动结束任务编号',
+    binding_id: '绑定凭据编号',
+    group_id: '任务组编号',
+    item_id: '计划项编号',
+    event_id: '事件编号',
+    encounter_id: '进出料批次号',
+    change_id: '变更流水号',
     name: '名称',
     code: '编码',
+    manufacturer: '设备厂商',
+    model: '设备型号',
+    firmware: '固件版本',
+    capability_version: '能力协议版本',
+    raw_schema_versions: '支持报文版本',
+    source_identification: '样本标识方式',
+    simultaneous_metrics: '同步检测项目',
+    simultaneous_task_ids: '同步关联任务',
     serial_number: '出厂序列号',
+    voltage_kv: '额定电压',
+    conductor_area_mm2: '导体截面积',
+    core_count: '芯数',
+    shield_structure: '屏蔽结构',
+    cable_model: '线缆型号',
+    customer_code: '客户代码',
+    product_type: '产品类型',
+    description: '说明',
+    planned_length_m: '计划长度',
+    reported_length_m: '上报长度',
+    distance_mm: '安装间距',
+    delay_ms: '补偿延迟',
+    tolerance_ms: '同步容差',
+    delivery_state: '推送状态',
+    last_attempt_at: '最近推送尝试',
+    delivered_at: '推送送达时间',
+    approval_state: '规则状态',
+    approved: '审核通过',
+    metric_code: '检测项目',
+    unit: '单位',
+    revision: '版本号',
+    standard_reference: '标准依据',
+    nominal_thickness_mm: '护套标称厚度',
+    creation_source: '创建来源',
+    source_system: '来源系统',
+    data_environment: '数据来源环境',
+    applicability: '适用条件',
+    rule_snapshot: '规则快照',
+    snapshot_hash: '快照校验摘要',
+    report_code: '报告编号',
+    kind: '统计周期类型',
+    record_count: '纳入采样条数',
+    batch_name: '导入批次名称',
+    total_rows: '总行数',
+    inserted_count: '入库条数',
+    fail_count: '超限条数',
+    notes: '处置说明',
+    opinion: '复核意见',
+    result: '处理结果',
+    round: '采集轮次',
+    credentials_changed: '密码已更新',
+    sessions_revoked: '历史会话已注销',
     updated_at: '更新时间',
   };
-  const before = r.details?.before || {};
-  const after = r.details?.after || {};
-  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
-    k => !['id', 'user_id', 'factory_id', 'editable', 'created_at'].includes(k)
-  );
-  const actionLabel = auditActionNames[r.action] || r.action || '系统操作';
-  const resourceTypeLabel = auditResourceNames[r.resource_type] || r.resource_type || '—';
+  const rawBefore = r.details?.before;
+  const rawAfter = r.details?.after;
+  const isArrayDiff = Array.isArray(rawBefore) || Array.isArray(rawAfter);
+  const before = !isArrayDiff && rawBefore && typeof rawBefore === 'object' ? rawBefore : {};
+  const after = !isArrayDiff && rawAfter && typeof rawAfter === 'object' ? rawAfter : {};
+  const keys = isArrayDiff
+    ? ['specification_ids']
+    : [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+        k => !['id', 'user_id', 'factory_id', 'editable', 'created_at'].includes(k)
+      );
+  const actionLabel = formatAuditAction(r.action);
+  const resourceTypeLabel = formatAuditResource(r.resource_type);
   const actorLabel = formatAdminActor(r.actor_name, r.actor_type, r.actor_id);
   const reasonText = r.details?.reason || (r.details?.code ? ingestionReasonLabel(r.details.code) : '');
   const hasStructuredDiff = keys.length > 0;
+  const formatFieldLabel = (k: string) => fields[k] || (/^[a-z0-9_]+$/i.test(k) ? `扩展属性（${k}）` : k);
 
   return (
     <AdminReadDialog
@@ -149,9 +301,9 @@ function AuditEventDialog({
           <DataTable
             headers={['变更项', '变更前', '变更后']}
             rows={keys.map(k => [
-              fields[k] || k,
-              formatDiffValue(k, before[k], factoryNames),
-              formatDiffValue(k, after[k], factoryNames),
+              formatFieldLabel(k),
+              formatDiffValue(k, isArrayDiff ? rawBefore : before[k], factoryNames),
+              formatDiffValue(k, isArrayDiff ? rawAfter : after[k], factoryNames),
             ])}
           />
         </>
@@ -427,6 +579,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
           new FormData(e.currentTarget).forEach((v, k) => {
             if (v) q.set(k, String(v));
           });
+          setTick(t => t + 1);
           navigate('users?' + q);
         }}
       >
@@ -447,14 +600,15 @@ export function AdminUsers({ api, commands, user, params }: Props) {
             ))}
           </select>
         </Field>
-        <button className="btn primary">查询</button>
-        <Button onClick={() => setTick(tick + 1)}>刷新</Button>
-        <Button
-          disabled={!params.get('q') && !params.get('status') && !params.get('limit')}
-          onClick={() => navigate('users')}
-        >
-          重置
-        </Button>
+        <div className="filter-actions">
+          <button className="btn primary">查询</button>
+          <Button
+            disabled={!params.get('q') && !params.get('status') && !params.get('limit')}
+            onClick={() => navigate('users')}
+          >
+            重置
+          </Button>
+        </div>
       </form>
       <Feedback error={result.error || options.error} loading={!result.value && !result.error} />
       {result.value && (
@@ -981,6 +1135,7 @@ export function AdminEvents({ api, user, params }: Props) {
                 if (!raw) return;
                 next.set(k, k === 'from' || k === 'to' ? localInputToIso(raw) : raw);
               });
+              setTick(t => t + 1);
               navigate('audit?' + next);
             }}
           >
@@ -989,6 +1144,16 @@ export function AdminEvents({ api, user, params }: Props) {
                 {renderFilterControl(k)}
               </Field>
             ))}
+
+            <div className="admin-limit-field">
+              <Field label="每页条数">
+                <select name="limit" defaultValue={q.get('limit')!}>
+                  {[20, 50, 100].map(n => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </Field>
+            </div>
 
             <details
               className="log-advanced"
@@ -1010,43 +1175,35 @@ export function AdminEvents({ api, user, params }: Props) {
               </div>
             </details>
 
-            <div className="admin-limit-field">
-              <Field label="每页条数">
-                <select name="limit" defaultValue={q.get('limit')!}>
-                  {[20, 50, 100].map(n => (
-                    <option key={n}>{n}</option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-            <button className="btn primary">查询</button>
-            <Button onClick={() => setTick(tick + 1)}>刷新</Button>
-            <Button
-              disabled={!allFields.some(k => Boolean(params.get(k))) && !params.get('limit')}
-              onClick={() => navigate(mode === 'audits' ? 'audit' : `audit?view=${mode}`)}
-            >
-              重置
-            </Button>
-            {mode === 'audits' && (
+            <div className="filter-actions">
+              <button className="btn primary">查询</button>
               <Button
-                disabled={!result.value || exporting}
-                onClick={async () => {
-                  setExportError('');
-                  setExporting(true);
-                  try {
-                    const query = new URLSearchParams(q);
-                    if (result.value?.as_of) query.set('to', result.value.as_of);
-                    exportPage(await api.request<Result>('/admin/audits?' + query));
-                  } catch (e) {
-                    setExportError((e as Error).message);
-                  } finally {
-                    setExporting(false);
-                  }
-                }}
+                disabled={!allFields.some(k => Boolean(params.get(k))) && !params.get('limit')}
+                onClick={() => navigate(mode === 'audits' ? 'audit' : `audit?view=${mode}`)}
               >
-                导出当前页
+                重置
               </Button>
-            )}
+              {mode === 'audits' && (
+                <Button
+                  disabled={!result.value || exporting}
+                  onClick={async () => {
+                    setExportError('');
+                    setExporting(true);
+                    try {
+                      const query = new URLSearchParams(q);
+                      if (result.value?.as_of) query.set('to', result.value.as_of);
+                      exportPage(await api.request<Result>('/admin/audits?' + query));
+                    } catch (e) {
+                      setExportError((e as Error).message);
+                    } finally {
+                      setExporting(false);
+                    }
+                  }}
+                >
+                  导出当前页
+                </Button>
+              )}
+            </div>
           </form>
 
           {exportError && (
@@ -1094,7 +1251,7 @@ export function AdminEvents({ api, user, params }: Props) {
                       ? [
                           <>
                             <span title={labelTime(r.occurred_at)}>{labelSecond(r.occurred_at)}</span>
-                            <div className="muted small">耗时 {r.duration_ms ?? 0} ms</div>
+                            <div className="muted small">{r.status ? `耗时 ${r.duration_ms ?? 0} ms` : (r.duration_ms ? `耗时 ${r.duration_ms} ms` : '内部事件')}</div>
                           </>,
                           <>
                             <Badge
@@ -1145,9 +1302,9 @@ export function AdminEvents({ api, user, params }: Props) {
                             <span title={labelTime(r.occurred_at)}>{labelSecond(r.occurred_at)}</span>,
                             formatAdminActor(r.actor_name, r.actor_type, r.actor_id),
                             <>
-                              <strong>{auditActionNames[r.action] || r.action}</strong>
+                              <strong>{formatAuditAction(r.action)}</strong>
                               <div className="muted small">
-                                {auditResourceNames[r.resource_type] || r.resource_type}
+                                {formatAuditResource(r.resource_type)}
                                 {r.resource_label ? ` · ${r.resource_label}` : ''}
                               </div>
                             </>,

@@ -39,7 +39,7 @@ test('scope conflict aborts complete export without producing a partial file',as
 });
 test('switching cable clears drawer and ignores a delayed old next-page result',async()=>{
  let resolveNext:(v:unknown)=>void=()=>{};const api=new ApiClient();vi.spyOn(api,'request').mockImplementation(async path=>path.includes('cursor=')?new Promise(r=>{resolveNext=r;}):{items:[row(path.includes('spool_id=second')?'second-record':'first-record')],has_more:true,next_cursor:'cursor'});
- await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams('spool=first')}/>);await click('详情');expect(document.body.textContent).toContain('记录ID：first-record');
+ await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams('spool=first')}/>);await click('详情');expect(document.body.textContent).toContain('first-record');expect(document.body.textContent).not.toContain('复制记录ID');
  await click('下一页');await act(async()=>root.render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams('spool=second')}/>));
- await act(async()=>resolveNext({items:[row('stale-record')],has_more:false,next_cursor:null}));expect(document.body.textContent).not.toContain('记录ID：first-record');expect(container.textContent).not.toContain('stale-record');expect(container.textContent).toContain('第1页');
+ await act(async()=>resolveNext({items:[row('stale-record')],has_more:false,next_cursor:null}));expect(document.body.textContent).not.toContain('first-record');expect(container.textContent).not.toContain('stale-record');expect(container.textContent).toContain('第1页');
 });

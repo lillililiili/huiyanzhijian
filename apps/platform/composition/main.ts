@@ -35,7 +35,9 @@ import {TaskLabels} from '../modules/m02-tasks/task-labels';
 import {ScanLifecycle} from '../modules/m02-tasks/scan-lifecycle';
 import {OdmAutoBinding} from '../modules/m02-tasks/odm-auto';
 import {MeasurementApi} from '../modules/m04-measurements/api';
+import {parseEvidenceRequest} from '../modules/m04-measurements/evidence';
 import {MeasurementImportService} from '../modules/m04-measurements/import';
+const BINARY_RESPONSE_SENT=Symbol('BINARY_RESPONSE_SENT');
 const identity=new IdentityApi(),catalog=new CatalogApi(),rules=new RuleApi(),tasks=new TaskApi(identity,catalog,rules),measurements=new MeasurementApi(identity,catalog,tasks,rules);
 const ruleManagement=new RuleManagement(identity,catalog,rules);
 const productionQueries=new ProductionQueries();
@@ -93,7 +95,7 @@ class ApiController{
    const path=req.path.replace(/\/$/,'');const method=req.method;let data:any;
    if(method==='GET'&&path==='/api/v1/health/live')data={alive:true};
    else if(method==='GET'&&path==='/api/v1/health/ready'){
-    await pool.query('SELECT 1');const w=await pool.query("SELECT process_name,last_seen_at>now()-interval '15 seconds' AS healthy,capabilities FROM ops.process_heartbeat WHERE process_name='analysis-worker'");data={database:'UP',ovality_timeseries:await ovalityTimeseries.health(),analysis_worker:w.rows[0]||{healthy:false,capabilities:[]},implemented:['device-ingestion-1.0','task-binding'],not_implemented:['analysis','reports','MES','hardware','source-alarms','evidence','position-1.1']};
+    await pool.query('SELECT 1');const w=await pool.query("SELECT process_name,last_seen_at>now()-interval '15 seconds' AS healthy,capabilities FROM ops.process_heartbeat WHERE process_name='analysis-worker'");data={database:'UP',ovality_timeseries:await ovalityTimeseries.health(),analysis_worker:w.rows[0]||{healthy:false,capabilities:[]},implemented:['device-ingestion-1.0','task-binding','evidence'],not_implemented:['analysis','reports','MES','hardware','source-alarms','position-1.1']};
    }else{
     requireValue(path.startsWith('/api/v1/'),'RESOURCE_NOT_FOUND','接口不存在',404);rate('ip:'+req.ip,600);
     if(path==='/api/v1/mes/mock-receiver'&&method==='POST'){
@@ -104,8 +106,8 @@ class ApiController{
      const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];const actor:Actor=bearer?await identity.device(bearer):await identity.person(cookie(req,'hy_session'));const ctx={actor,requestId};
      logActor=actor;setLogActor(actor);setLogInput(undefined,req.query,path);
      if(actor.kind==='USER'&& !['GET','HEAD'].includes(method))identity.csrf(actor,String(req.headers['x-csrf-token']||''));
-     const b=await body(req);if(actor.kind==='DEVICE')rate(deviceRateBucket(actor.id,actor.devices,path,b),120);const key=String(req.headers['idempotency-key']||''),version=String(req.headers['if-match']||'');const p=page(req);setLogInput(b,req.query,path);
-     if(path==='/api/v1/auth/me'&&method==='GET'){requireValue(actor.kind==='USER','ACCESS_DENIED','需要人员身份',403);const csrf=cookie(req,'hy_csrf');identity.csrf(actor,csrf);data={user:await identity.profile(actor),csrf_token:csrf};}
+     const isEvidenceUpload=(path==='/api/v1/evidence'||path==='/api/v1/device-evidence')&&method==='POST';const b=isEvidenceUpload?undefined:await body(req);if(actor.kind==='DEVICE'&&!isEvidenceUpload)rate(deviceRateBucket(actor.id,actor.devices,path,b),120);const key=String(req.headers['idempotency-key']||''),version=String(req.headers['if-match']||'');const p=page(req);if(!isEvidenceUpload)setLogInput(b,req.query,path);
+     if(isEvidenceUpload){allow(actor,'device:ingest','DEVICE');const parsed=await parseEvidenceRequest(req);setLogInput(parsed.metadata,req.query,path);rate('evidence:'+deviceRateBucket(actor.id,actor.devices,path,parsed.metadata),600);data=await measurements.uploadEvidence(ctx,parsed);}else if(path==='/api/v1/auth/me'&&method==='GET'){requireValue(actor.kind==='USER','ACCESS_DENIED','需要人员身份',403);const csrf=cookie(req,'hy_csrf');identity.csrf(actor,csrf);data={user:await identity.profile(actor),csrf_token:csrf};}
      else if(path==='/api/v1/auth/logout'&&method==='POST'){allow(actor,'data:read','USER');data=await identity.logout(ctx);res.clearCookie('hy_session',cookieOptions);res.clearCookie('hy_csrf',{...cookieOptions,httpOnly:false});}
      else if(path==='/api/v1/ingestion/profile'&&method==='GET'){allow(actor,'device:ingest','DEVICE');data=await measurements.profile(actor);}
      else if(path==='/api/v1/simulator/catalog'&&method==='GET'){
@@ -390,7 +392,7 @@ class ApiController{
       else if((path==='/api/v1/measurements/import:parse'||path==='/api/v1/measurements/import/parse')&&method==='POST')data=await measurementImport.parse(actor,b);
       else if((path==='/api/v1/measurements/import:submit'||path==='/api/v1/measurements/import/submit')&&method==='POST')data=await measurementImport.submit(ctx,b,alarms);
       else if(path==='/api/v1/measurements'&&method==='GET')data=await measurements.query(actor,req.query as Record<string,string>);
-      else if(/^\/api\/v1\/measurements\/[^/]+$/.test(path)&&method==='GET')data=await measurements.detail(actor,path.split('/')[4]);
+      else if(/^\/api\/v1\/measurements\/[^/]+\/image$/.test(path)&&method==='GET'){const img=await measurements.image(actor,decodeURIComponent(path.split('/')[4]));res.setHeader('Content-Type',img.contentType);res.setHeader('Content-Length',String(img.buffer.length));res.setHeader('ETag',`"${img.sha256}"`);res.setHeader('Cache-Control','private, no-store');res.status(200).end(img.buffer);return BINARY_RESPONSE_SENT;}else if(/^\/api\/v1\/measurements\/[^/]+$/.test(path)&&method==='GET')data=await measurements.detail(actor,path.split('/')[4]);
       else if(path==='/api/v1/device-status'&&method==='GET'){const devScope=currentDeviceMetricScope(),rows=await measurements.status(actor);if(devScope){const allowed=new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id));data=rows.filter((r:any)=>allowed.has(r.device_id));}else data=rows;}
       else if(path==='/api/v1/audit-events'&&method==='GET')data=paged(await identity.audits(actor,p.limit+1,p.after),p.limit);
       else if(path==='/api/v1/ingestion-batches'&&method==='GET'){allow(actor,'audit:read');data=paged(await measurements.batches(actor,p.limit+1,p.after),p.limit);}
@@ -401,7 +403,7 @@ class ApiController{
      }
     }
    }
-   if(path.startsWith('/api/v1/catalog/')&&data?.version)res.setHeader('ETag',`"${data.version}"`);
+   if(data===BINARY_RESPONSE_SENT)return;if(path.startsWith('/api/v1/catalog/')&&data?.version)res.setHeader('ETag',`"${data.version}"`);
    res.status(200).json({code:'OK',message:'成功',request_id:requestId,data});
   }catch(err){
    failure=err;let e:ApiError;if(err instanceof ApiError)e=err;else if((err as any)?.code==='23505')e=new ApiError(409,'RESOURCE_CONFLICT','记录已经存在或设备已被占用');else e=new ApiError(503,'DEPENDENCY_UNAVAILABLE','服务暂时不可用，请凭请求号核查',[],'UNKNOWN');status=e.status;code=e.code;

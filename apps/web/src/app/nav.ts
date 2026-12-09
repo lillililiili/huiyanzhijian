@@ -92,6 +92,8 @@ export const navEntries: NavEntry[] = [
 export const businessNavEntries: NavEntry[] = navEntries.flatMap(entry =>
   entry.type === 'group' && entry.key === 'data'
     ? [{type:'link' as const,route:'history',label:'历史数据',icon:'history'}]
+    : entry.type === 'group' && entry.key === 'reports'
+    ? [{type:'link' as const,route:'reports',label:'统计与质量报告',icon:'report'}]
     : entry.type === 'link' && entry.route === 'workorders'
     ? [entry, {type:'link' as const,route:'trace',label:'线缆管理',icon:'box'}] : [entry]);
 export const pendingBusinessRoutes = new Set<string>();
@@ -127,6 +129,10 @@ export function groupsForRoute(route: string) {
 
 export function linkActive(itemRoute: string, current: string) {
   return current === itemRoute || (itemRoute === "tasks" && current === "task") || (itemRoute === "alarms" && current === "alarm");
+}
+
+export function businessLinkActive(itemRoute: string, current: string) {
+  return linkActive(itemRoute, current) || (itemRoute === "reports" && (current === "report" || current === "analytics"));
 }
 
 export function groupActive(group: NavGroup, current: string) {

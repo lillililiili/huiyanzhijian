@@ -45,7 +45,7 @@ test('ended task is a manual history view with no auto-follow or duplicate expor
  const p=props();const interval=vi.spyOn(window,'setInterval');
  vi.spyOn(p.api,'request').mockImplementation(async path=>path.startsWith('/task-activity/')?{task_state:'ENDED',communication:'OFFLINE',sampling:'NO_DATA',observation_seconds:30}:{items:[],has_more:false});
  await render(<Measurements api={p.api} data={p.data} task={{id:'ended',version:'1',state:'ENDED',rule_snapshot:{comparison:null},data_environment:'SIMULATED'} as any} params={p.params} live/>);
- expect(container.textContent).toContain('检测记录回看');expect(container.textContent).toContain('刷新查询');expect(container.textContent).not.toContain('继续自动刷新');expect(container.textContent).not.toContain('导出完整筛选CSV');expect(interval).not.toHaveBeenCalled();
+ expect(container.textContent).toContain('检测记录回看');expect(container.textContent).toContain('刷新');expect(container.textContent).not.toContain('刷新查询');expect(container.textContent).not.toContain('继续自动刷新');expect(container.textContent).not.toContain('导出完整筛选CSV');expect(interval).not.toHaveBeenCalled();
 });
 test('order detail API failure does not offer record-changing actions',async()=>{
  const p=props('id=missing');vi.spyOn(p.api,'request').mockRejectedValue(new Error('工单不存在'));await render(<WorkOrders {...p}/>);

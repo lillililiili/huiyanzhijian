@@ -205,6 +205,7 @@ describe("CFG01 metric scope & WIRE_GAP-only presentation", () => {
 
     const text = host.textContent || "";
     expect(text).toContain("铜丝屏蔽相邻铜丝间隙检测");
+    expect(host.querySelector('[data-key="detection"]')).toBeNull();
     expect(text).toContain("铜丝屏蔽间隙");
     expect(text).toContain("检测指标");
     expect(text).toContain("聚焦铜丝屏蔽间隙关键量测");

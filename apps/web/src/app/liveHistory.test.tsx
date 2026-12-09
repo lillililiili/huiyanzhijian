@@ -287,7 +287,7 @@ test("zero failures and failed filter requests are distinct, and receipt totals 
   expect(container.querySelectorAll('.review-kpi')[1].querySelector('strong')?.textContent).toBe('200');
   expect(request.mock.calls.some(([path])=>path.includes('limit=1&')&&!path.includes('quality='))).toBe(true);
   failRequest=true;
-  await click('刷新查询');
+  await click('刷新');
   expect(container.textContent).toContain('筛选查询失败');
   expect(container.textContent).not.toContain('当前范围没有超限记录');
 });
@@ -366,8 +366,8 @@ test("history drawer deduplicates list fields, opens raw JSON by default, and sh
   expect(drawer.textContent).not.toContain("查询时关联盘号");
   expect(drawer.textContent).not.toContain("创建时盘号");
   expect(drawer.querySelector("details.ux-technical")?.hasAttribute("open")).toBe(false);
-  expect(drawer.textContent).toContain("记录编号");
-  expect(drawer.textContent).toContain("记录ID：rec-pass");
+  expect(drawer.textContent).toContain("记录编号rec-pass");
+  expect(drawer.textContent).not.toContain("记录ID：");
 
   await act(async () => detailButtons[1].click());
   const drawer2 = document.body.querySelector('[role="dialog"]')!;
@@ -375,4 +375,85 @@ test("history drawer deduplicates list fields, opens raw JSON by default, and sh
   expect(drawer2.textContent).toContain("SP-OLD-01 · 关联版本 2");
   expect(drawer2.textContent).toContain("判定原因");
   expect(drawer2.textContent).toContain("超出判定界限");
+});
+
+test("wire gap live table, defect modal, detail drawer, and CSV export expose meter position and line speed while keeping vendor noise collapsed", async () => {
+  vi.mocked(downloadFile).mockClear();
+  const api = new ApiClient();
+  const gapFail = {
+    ...row("gap-fail-1", "18.50"),
+    metric_code: "WIRE_GAP",
+    value: "3.42",
+    unit: "mm",
+    quality_result: "FAIL",
+    evaluation_reason: "OUT_OF_TOLERANCE",
+    raw_payload: {
+      ...row("gap-fail-1", "18.50").raw_payload,
+      task_id: "task-jx-live",
+      device_id: "HY-JX-01",
+      position_m: "18.50",
+      raw: {
+        schema_version: "inspur-gap-http.v1",
+        data: {
+          vendor_record_json: JSON.stringify({
+            id: "8ac810e78f601957018f6020989f0000",
+            dataType: "GAP",
+            workTableTeam: "admin",
+            customerNames: "1",
+            seat: 18.5,
+            buildWidth: 3.42,
+            coreSpeed: 24.6,
+            x0: 880,
+            y0: 1127,
+            x1: 1880,
+            y1: 1115,
+            horspace: null,
+          }),
+        },
+      },
+    } as any,
+  } as Measurement;
+
+  vi.spyOn(api, "request").mockResolvedValue({
+    items: [gapFail],
+    total: 1,
+    has_more: false,
+    next_cursor: null,
+    as_of: "2026-12-08T02:05:00Z",
+  });
+
+  const jxTask = {
+    id: "task-jx-live",
+    task_code: "202612090001",
+    spool_id: "sp-jx",
+    metric_code: "WIRE_GAP",
+    device_id: "HY-JX-01",
+    state: "ENDED",
+    data_environment: "REAL",
+    rule_snapshot: { approval_state: "APPROVED", comparison: { operator: "LE", lower: null, upper: "3" } },
+    context_snapshot: { spool_code: "SP-JX-001" },
+  } as any;
+  const data = { ...emptyWorkspace, tasks: [jxTask] } as any;
+
+  // 1. Live detection view shows 米数位置 column in table and meter position + line speed in drawer
+  await render(<Measurements api={api} data={data} task={jxTask} params={new URLSearchParams()} live />);
+  await act(async () => { await Promise.resolve(); });
+  expect(container.querySelector("table")?.textContent).toContain("米数位置");
+  expect(container.querySelector("tbody")?.textContent).toContain("18.5 m");
+
+  const detailBtn = [...container.querySelectorAll("button")].find(b => b.textContent === "详情")!;
+  await act(async () => detailBtn.click());
+  const drawer = document.body.querySelector('[role="dialog"]')!;
+  const metaText = drawer.querySelector(".measurement-drawer-meta")?.textContent || "";
+  expect(metaText).toContain("米数位置18.5 m");
+  expect(metaText).toContain("当时线速度24.6 m/min");
+  expect(metaText).not.toContain("admin");
+  expect(metaText).not.toContain("1880");
+
+  // 2. History CSV export includes 当时线速度(m/min) column with 24.6
+  await render(<Measurements api={api} data={data} params={new URLSearchParams()} />);
+  await click("导出完整筛选CSV");
+  const csv = String(vi.mocked(downloadFile).mock.calls[0][1]);
+  expect(csv).toContain('"来源米数(m)","当时线速度(m/min)","实测值"');
+  expect(csv).toContain('"18.5","24.6","3.42"');
 });

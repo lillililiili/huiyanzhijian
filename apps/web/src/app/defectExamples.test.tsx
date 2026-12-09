@@ -99,3 +99,47 @@ test('reverse-direction limit draws its actual comparison without a contrary sto
  await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} context="不圆度" onClose={()=>{}}/>));expect(document.querySelector('[role=dialog]')).toBeNull();expect(request).not.toHaveBeenCalled();
  await act(async()=>root!.render(<DefectRecordGraphic record={r} task={t}/>));expect(host.innerHTML).toBe('');
  });
+
+ test('IMG06 renders archived device camera snapshot via scoped requestBlob, distinguishes REAL vs non-REAL provenance, toggles graphic comparison, and falls back gracefully on image load error',async()=>{
+ if(typeof URL.createObjectURL!=='function'){
+  Object.defineProperty(URL,'createObjectURL',{configurable:true,writable:true,value:()=>'blob:mock-defect-photo'});
+ }
+ if(typeof URL.revokeObjectURL!=='function'){
+  Object.defineProperty(URL,'revokeObjectURL',{configurable:true,writable:true,value:()=>{}});
+ }
+ const api=new ApiClient();
+ const blobSpy=vi.spyOn(api,'requestBlob').mockResolvedValueOnce(new Blob([new Uint8Array([137,80,78,71])],{type:'image/png'})).mockResolvedValueOnce(new Blob([new Uint8Array([137,80,78,71])],{type:'image/png'})).mockRejectedValueOnce(new Error('404'));
+ const {t,r}=metricCase('WIRE_GAP');
+ const realPhotoRecord:Measurement={...r,id:'rec-photo-real',value:'3.1000000000',has_image:true,raw_payload:{...r.raw_payload,data_environment:'REAL'}};
+ await render(<DefectExampleViewer api={api} task={t} record={realPhotoRecord} context="铜丝间隙真机抓拍测试" onClose={()=>{}}/>);
+ expect(blobSpy).toHaveBeenCalledWith('/measurements/rec-photo-real/image',expect.any(AbortSignal));
+ const dialog=document.querySelector('[role=dialog]')!;
+ expect(dialog.textContent).toContain('设备现场抓拍');
+ expect(dialog.textContent).toContain('3.10 mm');
+ expect(dialog.textContent).toContain('≤ 3 mm');
+ expect(dialog.textContent).not.toContain('3.1000000000');
+ const img=dialog.querySelector('img')!;
+ expect(img).toBeTruthy();
+
+ // Toggle to proportional numeric comparison view and back to camera photo
+ await click('查看实值比例对照');
+ expect(dialog.querySelector('img')).toBeNull();
+ expect(dialog.querySelector('svg')).toBeTruthy();
+ await click('返回设备现场抓拍');
+ expect(dialog.querySelector('img')).toBeTruthy();
+
+ // Non-REAL (simulated) archived image never claims physical camera photograph
+ const simPhotoRecord:Measurement={...r,id:'rec-photo-sim',value:'3.4000000000',has_image:true};
+ await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={simPhotoRecord} context="接口图像测试" onClose={()=>{}}/>));
+ const simDialog=document.querySelector('[role=dialog]')!;
+ expect(simDialog.textContent).toContain('接口归档图像');
+ expect(simDialog.textContent).toContain('非现场相机实拍外观证明');
+
+ // Simulate image fetch failure -> automatically falls back to numeric graphic without broken image
+ const brokenPhotoRecord:Measurement={...r,id:'rec-photo-broken',value:'3.2000000000',has_image:true};
+ await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={brokenPhotoRecord} context="失败回退测试" onClose={()=>{}}/>));
+ const fallbackDialog=document.querySelector('[role=dialog]')!;
+ expect(fallbackDialog.querySelector('img')).toBeNull();
+ expect(fallbackDialog.querySelector('svg')).toBeTruthy();
+ expect(fallbackDialog.textContent).toContain('抓拍图片暂不可读');
+ });

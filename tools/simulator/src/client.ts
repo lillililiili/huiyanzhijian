@@ -5,7 +5,7 @@ import formats from 'ajv-formats';
 import {createHash} from 'node:crypto';
 import {ModelError} from './cable-model';
 import {edgeRequest} from './edge-client';
-import {readVendorMeasurements,vendorContract} from './vendor-http';
+import {readVendorMeasurements,syncSimulatedVendorEvidence,vendorContract} from './vendor-http';
 import type {Queue} from './queue';
 const contractPaths = [
  process.env.CONTRACT_ROOT ? resolve(process.env.CONTRACT_ROOT, 'devices/v1/device-ingestion.schema.json') : '',
@@ -56,6 +56,10 @@ export class DeviceClient{
    if(!records.every((r:any)=>r.values?.length===1&&r.values[0].metric_code==='OVALITY'))throw Error('不圆度必须独立批次经边缘上传');
    const b=await edgeRequest('/measurements',payload);check(definition,b);return b;
   }
-  const r=await fetch(this.url+'/api/v1'+path,{method:payload===undefined?'GET':'POST',headers:{Authorization:'Bearer '+this.token,...(payload===undefined?{}:{'Content-Type':'application/json'})},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(5000),redirect:'error'});if(!r.ok){const retry=Number(r.headers.get('retry-after')||0)*1000;throw new HttpFailure(r.status,Number.isFinite(retry)?retry:0);}const b=await r.json();check(definition,b);return b;
+  const r=await fetch(this.url+'/api/v1'+path,{method:payload===undefined?'GET':'POST',headers:{Authorization:'Bearer '+this.token,...(payload===undefined?{}:{'Content-Type':'application/json'})},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(5000),redirect:'error'});if(!r.ok){const retry=Number(r.headers.get('retry-after')||0)*1000;throw new HttpFailure(r.status,Number.isFinite(retry)?retry:0);}const b=await r.json();check(definition,b);
+  if(path==='/measurements:ingest'&&this.queue&&Array.isArray((payload as any)?.records)&&Array.isArray((b as any)?.data?.items)){
+   await syncSimulatedVendorEvidence(this.queue.db,this.url,this.token,(payload as any).records,(b as any).data.items);
+  }
+  return b;
  }
 }

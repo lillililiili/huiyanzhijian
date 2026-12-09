@@ -3,6 +3,7 @@ import * as echarts from 'echarts';
 import type {EChartsOption} from 'echarts';
 import type {Task} from './api';
 import {labelTime} from './api';
+import {formatStatMean,minDecimalsForUnit} from '../shared/numericFormat';
 import {activeAnalyticsMetrics,analyticsMetrics,resultColors,resultNames,summarizeTasks} from './analyticsData';
 
 export function AnalyticsChart({option,label,height=260}:{option:EChartsOption;label:string;height?:number}){
@@ -11,10 +12,18 @@ export function AnalyticsChart({option,label,height=260}:{option:EChartsOption;l
     if(!host.current)return;
     const chart=echarts.init(host.current,undefined,{renderer:'svg'});
     chart.setOption(option);
-    const resize=()=>chart.resize();
+    let raf=0;
+    const resize=()=>{
+      if(typeof requestAnimationFrame==='function'){
+        if(raf)cancelAnimationFrame(raf);
+        raf=requestAnimationFrame(()=>{raf=0;if(!chart.isDisposed())chart.resize();});
+      }else{
+        chart.resize();
+      }
+    };
     const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(resize);
     observer?.observe(host.current);window.addEventListener('resize',resize);
-    return()=>{observer?.disconnect();window.removeEventListener('resize',resize);chart.dispose();};
+    return()=>{if(raf&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(raf);observer?.disconnect();window.removeEventListener('resize',resize);chart.dispose();};
   },[option]);
   return <div ref={host} role="img" aria-label={label} style={{height,width:'100%'}}/>;
 }
@@ -40,7 +49,7 @@ export function trendOption(tasks:Task[],metric:string):EChartsOption{
   const rows=trendTasks(tasks,metric),meta=analyticsMetrics.find(m=>m.code===metric)||activeAnalyticsMetrics()[0]||analyticsMetrics[0];
   return {animation:false,color:[meta.color],tooltip:{trigger:'axis',renderMode:'richText',formatter:(p:any)=>{
     const t=rows[p?.[0]?.dataIndex];if(!t)return '';
-    return `${t.task_code}\n${labelTime(t.measurements!.latest_sample_at)}\n任务均值 ${t.measurements!.mean} ${meta.unit}\n超限 ${t.measurements!.failed} 条`;
+    return `${t.task_code}\n${labelTime(t.measurements!.latest_sample_at)}\n任务均值 ${formatStatMean(t.measurements!.mean,minDecimalsForUnit(meta.unit))} ${meta.unit}\n超限 ${t.measurements!.failed} 条`;
   }},grid:{left:18,right:24,top:26,bottom:68,containLabel:true},
     xAxis:{type:'category',boundaryGap:false,data:rows.map(t=>labelTime(t.measurements!.latest_sample_at).slice(5,16)),axisLine:{lineStyle:{color:'#dce5f0'}},axisTick:{show:false},axisLabel:{color:'#8290a6',hideOverlap:true}},
     yAxis:{type:'value',name:meta.unit,scale:true,splitLine:{lineStyle:{color:'#eaf0f7',type:'dashed'}},axisLabel:{color:'#8290a6'}},

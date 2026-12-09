@@ -318,3 +318,178 @@ test('UI10: deduplicates audit/log modals, filters unenabled device credentials,
     else process.env.VITE_ENABLED_METRICS = prevEnv;
   }
 });
+
+test('UI12: places .log-advanced before .filter-actions so action buttons stay grouped without order inversion', async () => {
+  const props = makeProps();
+  vi.spyOn(props.api, 'request').mockImplementation(async (path: string) => {
+    if (path.startsWith('/admin/users/options')) {
+      return { factories: [{ id: 'f1', name: '华东示范工厂' }], roles: [{ code: 'admin', name: '管理员' }] };
+    }
+    return { items: [], total: 0, page: 1, limit: 20 };
+  });
+
+  await render(<AdminEvents {...props} params={new URLSearchParams()} />);
+  const form = container.querySelector<HTMLFormElement>('form.filters')!;
+  const advanced = form.querySelector('details.log-advanced')!;
+  const actions = form.querySelector('.filter-actions')!;
+  expect(advanced).not.toBeNull();
+  expect(actions).not.toBeNull();
+  // Ensure .log-advanced precedes .filter-actions in DOM order
+  expect(advanced.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(actions.querySelectorAll('button').length).toBe(3); // 查询 + 重置 + 导出当前页
+});
+
+test('NUM01: AuditEventDialog formats decimal fields with units and Chinese labels, and internal non-HTTP logs show 内部事件 instead of 0 ms', async () => {
+  const props = makeProps();
+  vi.spyOn(props.api, 'request').mockImplementation(async (path: string) => {
+    if (path.startsWith('/admin/logs?')) {
+      return {
+        items: [
+          {
+            id: 'log-internal-1',
+            service: 'platform-api',
+            level: 'INFO',
+            event: 'API_READY',
+            message: '服务启动就绪',
+            status: 0,
+            duration_ms: 0,
+            request_id: 'aaaa1111-2222-3333-4444-555566667777',
+            context: { exit_code: 0 },
+            occurred_at: '2026-12-08T02:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 20,
+      };
+    }
+    return {
+      items: [
+        {
+          id: 'audit-spec-1',
+          actor_type: 'USER',
+          actor_id: 'u-1',
+          actor_name: '管理员（admin）',
+          action: 'SPECIFICATION_UPDATE',
+          resource_type: 'SPECIFICATION',
+          resource_id: 'SP110-800',
+          resource_label: 'SP110-800 · 高压单芯电缆',
+          result: 'SUCCESS',
+          request_id: 'bbbb1111-2222-3333-4444-555566667777',
+          occurred_at: '2026-12-08T02:00:00Z',
+          details: {
+            reason: '校准规格参数',
+            before: {
+              voltage_kv: '110.000',
+              conductor_area_mm2: '630.0000',
+              core_count: 1,
+              shield_structure: 'wire',
+              planned_length_m: '1000.0000000000',
+            },
+            after: {
+              voltage_kv: '110.000',
+              conductor_area_mm2: '800.0000',
+              core_count: 1,
+              shield_structure: 'wire',
+              planned_length_m: '1250.5000000000',
+            },
+          },
+        },
+      ],
+      total: 1,
+      page: 1,
+      limit: 20,
+    };
+  });
+
+  await render(<AdminEvents {...props} params={new URLSearchParams()} />);
+  await act(async () => {
+    [...container.querySelectorAll('button')].find(b => b.textContent === '查看详情')!.click();
+  });
+  const auditModal = document.querySelector('.admin-read-modal')!;
+  const diffTableText = auditModal.querySelector('table')!.textContent!;
+  expect(diffTableText).toContain('额定电压');
+  expect(diffTableText).toContain('110 kV');
+  expect(diffTableText).not.toContain('110.000');
+  expect(diffTableText).toContain('导体截面积');
+  expect(diffTableText).toContain('800 mm²');
+  expect(diffTableText).not.toContain('800.0000');
+  expect(diffTableText).toContain('铜丝疏绕屏蔽');
+  expect(diffTableText).toContain('1250.5 m');
+
+  await render(<AdminEvents {...props} params={new URLSearchParams('view=logs')} />);
+  expect(container.textContent).toContain('内部事件');
+  expect(container.textContent).not.toContain('耗时 0 ms');
+});
+
+test('audit list and detail dialog translate TASK_PRODUCTION_INFO_UPDATED, ODM_ORDER_AUTO_BOUND and task relation fields without leaking raw snake_case keys', async () => {
+  const props = makeProps();
+  vi.spyOn(props.api, 'request').mockResolvedValue({
+    items: [
+      {
+        id: 'audit-prod-1',
+        actor_type: 'USER',
+        actor_id: 'u-1',
+        actor_name: '管理员（admin）',
+        action: 'TASK_PRODUCTION_INFO_UPDATED',
+        resource_type: 'TASK',
+        resource_id: '742a7c77-30c6-4b0c-973d-a25e6cce123e',
+        resource_label: '任务 202612020003',
+        result: 'SUCCESS',
+        request_id: 'cccc1111-2222-3333-4444-555566667777',
+        occurred_at: '2026-12-02T10:13:16Z',
+        details: {
+          before: {
+            spool_id: null,
+            work_order_id: null,
+            external_code: null,
+            specification_id: 'SP110-800',
+          },
+          after: {
+            spool_id: '99998888-7777-6666-5555-444433332222',
+            work_order_id: '11112222-3333-4444-5555-666677778888',
+            external_code: 'WO-20261202-01',
+            specification_id: 'SP110-800',
+          },
+        },
+      },
+      {
+        id: 'audit-odm-1',
+        actor_type: 'SYSTEM',
+        actor_id: 'SYSTEM',
+        actor_name: '系统自动执行',
+        action: 'ODM_ORDER_AUTO_BOUND',
+        resource_type: 'TASK',
+        resource_id: '742a7c77-30c6-4b0c-973d-a25e6cce123e',
+        resource_label: '任务 202612020003',
+        result: 'SUCCESS',
+        request_id: 'dddd1111-2222-3333-4444-555566667777',
+        occurred_at: '2026-12-02T10:13:15Z',
+        details: {},
+      },
+    ],
+    total: 2,
+    page: 1,
+    limit: 20,
+  });
+
+  await render(<AdminEvents {...props} params={new URLSearchParams()} />);
+  expect(container.textContent).toContain('补录任务生产与规格信息');
+  expect(container.textContent).toContain('设备工单自动绑定任务');
+  expect(container.textContent).not.toContain('TASK_PRODUCTION_INFO_UPDATED');
+  expect(container.textContent).not.toContain('ODM_ORDER_AUTO_BOUND');
+
+  await act(async () => {
+    [...container.querySelectorAll('button')].find(b => b.textContent === '查看详情')!.click();
+  });
+  const modal = document.querySelector('.admin-read-modal')!;
+  const diffTable = modal.querySelector('table')!.textContent!;
+  expect(diffTable).toContain('关联线盘编号');
+  expect(diffTable).toContain('关联工单编号');
+  expect(diffTable).toContain('工单号');
+  expect(diffTable).toContain('产品规格编号');
+  expect(diffTable).toContain('#99998888…');
+  expect(diffTable).not.toContain('spool_id');
+  expect(diffTable).not.toContain('work_order_id');
+  expect(diffTable).not.toContain('external_code');
+});

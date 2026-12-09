@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {WebManager,WebError,requireWeb,validId} from './web-manager';
 import {feedOptions,parallelPasses,scannerStates} from './parallel-feed';
 import {ModelError} from './cable-model';
-import {vendorQuery,vendorMetric} from './vendor-http';
+import {vendorQuery,vendorMetric,vendorPictureRoute,readVendorPicture} from './vendor-http';
 
 const password=process.env.SIM_WEB_PASSWORD||'',token=process.env.DEVICE_TOKEN||'';
 if(password.length<(process.env.SIM_LOCAL_SIMPLE_PASSWORD==='true'?6:16)||!token)throw Error('SIM_WEB_PASSWORD (16+ characters) and DEVICE_TOKEN are required');
@@ -44,6 +44,13 @@ const server=createServer(async(req,res)=>{
     const host=req.headers.host||'',url=new URL(req.url||'/','http://'+host);
     requireWeb(allowedHosts.has(url.hostname),403,'HOST_DENIED','不允许的访问主机');
     if(req.method==='GET'&&url.pathname==='/health'){json(res,200,{ready:true,service:'huiyan-simulator',auto_capture:false});return;}
+    const picRecordId=vendorPictureRoute(url.pathname);
+    if(picRecordId&&req.method==='GET'){
+      requireWeb(req.headers.authorization==='Bearer '+process.env.SIM_VENDOR_TOKEN,401,'VENDOR_AUTH_REQUIRED','设备图片拉取鉴权失败');
+      const png=readVendorPicture(manager.queue.db,picRecordId);
+      requireWeb(Boolean(png),404,'PICTURE_NOT_FOUND','设备抓拍图片不存在');
+      res.writeHead(200,{'Content-Type':'image/png','Content-Length':String(png!.length)});res.end(png);return;
+    }
     const metric=vendorMetric(url.pathname);
     if(metric){
       requireWeb(req.method==='POST',405,'METHOD_NOT_ALLOWED','模拟接口约定使用POST；真机方式待确认');

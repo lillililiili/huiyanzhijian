@@ -65,15 +65,18 @@ function mapRecord(row,context,c){
   }else time=new Date(dateMillis(row.dataDate+' '+row.dataTime,c.timezoneOffsetMinutes)).toISOString();
   let value=null,reason=null,status='VALID';
   const scalar=c.metric===OVERLAP?row.buildPercent:row.buildWidth;
-  if(scalar===null){status='MISSING';reason='VENDOR_VALUE_MISSING';}
+  if(scalar===null){
+    if(c.metric===GAP||typeof row.buildWidth!=='number'||!Number.isFinite(row.buildWidth)){status='INVALID';reason='VENDOR_REQUIRED_FIELDS_INVALID';}
+    else{status='MISSING';reason='VENDOR_VALUE_MISSING';}
+  }
   else if(typeof scalar!=='number'||!Number.isFinite(scalar)){status='INVALID';reason='VENDOR_VALUE_INVALID';}
   else if(c.metric===OVERLAP&&c.percentScale==='UNKNOWN'||c.metric===GAP&&c.gapUnit==='UNKNOWN'){status='INVALID';reason='VENDOR_UNIT_UNCONFIRMED';}
   else {try{value=decimal(scalar,c.metric===OVERLAP?(c.percentScale==='FRACTION'?2:0):c.gapUnit==='cm'?1:c.gapUnit==='m'?3:0);}catch{status='INVALID';reason='VENDOR_NUMBER_PRECISION_UNSUPPORTED';}}
-  let position=null;try{if(typeof row.seat==='number'&&row.seat>=0)position=decimal(row.seat);}catch{}
+  let position=null;try{if(typeof row.seat==='number'&&Number.isFinite(row.seat)&&row.seat>=0)position=decimal(row.seat);}catch{}
   const issues=[];
   for(const k of ['workTableTeam','customerNames','dataDate','dataTime','createTime','buildPicPath'])if(typeof row[k]!=='string')issues.push(k);
   for(const k of ['seat','buildWidth','coreSpeed',...(c.metric===OVERLAP?['angle','coreDiameter','controlStatus']:[])])if(typeof row[k]!=='number'||!Number.isFinite(row[k]))issues.push(k);
-  if(issues.length){status='INVALID';value=null;reason='VENDOR_REQUIRED_FIELDS_INVALID';}
+  // Auxiliary field gaps remain recorded in raw.data.field_issues without invalidating a valid measured scalar.
   // Supplier dates are retained verbatim even when clocks disagree. No synthetic image evidence.
   const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues}};
   return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:'NOT_EVALUATED',method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};

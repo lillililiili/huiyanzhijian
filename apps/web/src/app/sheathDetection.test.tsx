@@ -58,7 +58,7 @@ test('shared record toolbar keeps pairing semantics, reasons and page controls a
  await click('有效配对');expect(panel.textContent).toContain('共 27 条');expect(panel.querySelector('select[aria-label="护套配对筛选"]')).toBeNull();
  expect(panel.textContent).not.toContain('仅超限项');expect(panel.textContent).toContain('符合规则');expect(panel.textContent).toContain('超限');
  await select('每页显示条数','50');expect(panel.textContent).toContain('第 1 / 1 页 · 共 27 条');
- await click('刷新查询');expect(group.querySelector('[aria-pressed="true"]')!.textContent).toBe('有效配对');expect(panel.textContent).toContain('共 27 条');
+ await click('刷新');expect(group.querySelector('[aria-pressed="true"]')!.textContent).toBe('有效配对');expect(panel.textContent).toContain('共 27 条');expect(panel.textContent).not.toContain('刷新查询');
  await click('全部记录');expect(panel.textContent).toContain('共 30 条');expect(chart.setOption.mock.calls.at(-1)![0].series[0].data).toHaveLength(30);
 });
 test('fourth navigation and route select independent SHEATH_THICKNESS tasks but stay on sheath view',async()=>{

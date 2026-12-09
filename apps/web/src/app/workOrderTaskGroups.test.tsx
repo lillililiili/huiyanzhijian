@@ -54,5 +54,5 @@ test('empty and incomplete results are explicit, no passing quality invented',as
 });
 test.each(['权限不足','网络请求未完成'])('read error %s is visible and can be retried',async message=>{
  const p=props([]);vi.mocked(p.api.request).mockRejectedValue(new Error(message));await render(<ProductionTasks {...p}/>);expect(container.querySelector('[role=alert]')?.textContent).toBe(message);expect(container.querySelector('.wg-table')).toBeNull();
- vi.mocked(p.api.request).mockResolvedValue(result([make('retry')]));await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='刷新任务')!.click());expect(container.textContent).toContain('1 组 · 1 个任务');
+ vi.mocked(p.api.request).mockResolvedValue(result([make('retry')]));await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='重试')!.click());expect(container.textContent).toContain('1 组 · 1 个任务');
 });

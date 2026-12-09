@@ -1,6 +1,7 @@
 import {hydrateMeasurementRows} from '../m04-measurements/storage-api';
 import type { PoolClient } from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
+import Decimal from 'decimal.js';
 import { pool, transaction } from '../../infrastructure/db';
 import { ApiError, requireValue } from '../../infrastructure/errors';
 import type { Actor, IdentityApi } from '../m00-identity/api';
@@ -571,9 +572,9 @@ export class AlarmService {
         workOrderId: string;
         metricCode: string;
         unit: string;
-        startPos: number | null;
-        endPos: number | null;
-        peakValue: number;
+        startPos: Decimal | null;
+        endPos: Decimal | null;
+        peakValue: Decimal;
         firstSampleTime: Date;
         lastSampleTime: Date;
         sampleCount: number;
@@ -583,8 +584,8 @@ export class AlarmService {
       const clusters: Cluster[] = [];
 
       for (const pt of failPoints) {
-        const valNum = Number(pt.value);
-        const posNum = pt.position_m !== null && pt.position_m !== undefined ? Number(pt.position_m) : null;
+        const valDec = new Decimal(String(pt.value));
+        const posDec = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
         const ptTime = new Date(pt.sample_time);
 
         // 尝试并入已存在的最后一个符合条件的 cluster
@@ -593,7 +594,7 @@ export class AlarmService {
           const c = clusters[i];
           if (c.deviceId === pt.device_id && c.taskId === pt.task_id && c.metricCode === pt.metric_code) {
             // 判定米数或时间窗口防抖
-            const posDiff = (posNum !== null && c.endPos !== null) ? Math.abs(posNum - c.endPos) : 0;
+            const posDiff = (posDec !== null && c.endPos !== null) ? posDec.minus(c.endPos).abs().toNumber() : 0;
             const timeDiffSec = Math.abs(ptTime.getTime() - c.lastSampleTime.getTime()) / 1000;
 
             if (posDiff <= windowMeters || timeDiffSec <= windowSeconds) {
@@ -608,19 +609,19 @@ export class AlarmService {
           targetCluster.sampleCount += 1;
           targetCluster.records.push(pt.id);
           targetCluster.lastSampleTime = ptTime;
-          if (posNum !== null) {
-            if (targetCluster.startPos === null || posNum < targetCluster.startPos) {
-              targetCluster.startPos = posNum;
+          if (posDec !== null) {
+            if (targetCluster.startPos === null || posDec.lt(targetCluster.startPos)) {
+              targetCluster.startPos = posDec;
             }
-            if (targetCluster.endPos === null || posNum > targetCluster.endPos) {
-              targetCluster.endPos = posNum;
+            if (targetCluster.endPos === null || posDec.gt(targetCluster.endPos)) {
+              targetCluster.endPos = posDec;
             }
           }
           // 峰值更新（搭盖率与护套厚度均为下限超标，峰值取最薄/最小实测值）
           if (pt.metric_code === 'SHIELD_OVERLAP_RATE' || pt.metric_code === 'SHEATH_THICKNESS') {
-            targetCluster.peakValue = Math.min(targetCluster.peakValue, valNum);
+            targetCluster.peakValue = Decimal.min(targetCluster.peakValue, valDec);
           } else {
-            targetCluster.peakValue = Math.max(targetCluster.peakValue, valNum);
+            targetCluster.peakValue = Decimal.max(targetCluster.peakValue, valDec);
           }
         } else {
           // 超出窗口，开启新超限段
@@ -631,9 +632,9 @@ export class AlarmService {
             workOrderId: pt.work_order_id,
             metricCode: pt.metric_code,
             unit: pt.unit,
-            startPos: posNum,
-            endPos: posNum,
-            peakValue: valNum,
+            startPos: posDec,
+            endPos: posDec,
+            peakValue: valDec,
             firstSampleTime: ptTime,
             lastSampleTime: ptTime,
             sampleCount: 1,
@@ -679,9 +680,9 @@ export class AlarmService {
               baseKey,
               cl.metricCode,
               cl.sampleCount,
-              cl.startPos,
-              cl.endPos,
-              cl.peakValue,
+              cl.startPos ? cl.startPos.toFixed() : null,
+              cl.endPos ? cl.endPos.toFixed() : null,
+              cl.peakValue.toFixed(),
               cl.unit,
               cl.firstSampleTime,
               JSON.stringify({ records: cl.records, initial_count: cl.sampleCount }),
@@ -702,25 +703,24 @@ export class AlarmService {
           const prevRecords: string[] = Array.isArray(prevSnap.records) ? prevSnap.records.map(String) : [];
           const mergedRecords = Array.from(new Set([...prevRecords, ...cl.records]));
           const newCount = mergedRecords.length > 0 ? mergedRecords.length : cl.sampleCount;
-          const newStartPos = cl.startPos !== null
-            ? (cur.start_position_m !== null && cur.start_position_m !== undefined
-                ? Math.min(Number(cur.start_position_m), cl.startPos)
-                : cl.startPos)
-            : cur.start_position_m;
-          const newEndPos = cl.endPos !== null
-            ? (cur.end_position_m !== null && cur.end_position_m !== undefined
-                ? Math.max(Number(cur.end_position_m), cl.endPos)
-                : cl.endPos)
-            : cur.end_position_m;
+          const curStartDec = cur.start_position_m !== null && cur.start_position_m !== undefined ? new Decimal(String(cur.start_position_m)) : null;
+          const curEndDec = cur.end_position_m !== null && cur.end_position_m !== undefined ? new Decimal(String(cur.end_position_m)) : null;
+          const curPeakDec = new Decimal(String(cur.peak_value));
+          const newStartDec = cl.startPos !== null
+            ? (curStartDec !== null ? Decimal.min(curStartDec, cl.startPos) : cl.startPos)
+            : curStartDec;
+          const newEndDec = cl.endPos !== null
+            ? (curEndDec !== null ? Decimal.max(curEndDec, cl.endPos) : cl.endPos)
+            : curEndDec;
           const isLowerBoundMetric = cl.metricCode === 'SHIELD_OVERLAP_RATE' || cl.metricCode === 'SHEATH_THICKNESS';
-          const newPeakVal = isLowerBoundMetric
-            ? Math.min(Number(cur.peak_value), cl.peakValue)
-            : Math.max(Number(cur.peak_value), cl.peakValue);
+          const newPeakDec = isLowerBoundMetric
+            ? Decimal.min(curPeakDec, cl.peakValue)
+            : Decimal.max(curPeakDec, cl.peakValue);
 
           const countChanged = Number(cur.sample_count) !== newCount;
-          const startChanged = (cur.start_position_m === null ? null : Number(cur.start_position_m)) !== (newStartPos === null ? null : Number(newStartPos));
-          const endChanged = (cur.end_position_m === null ? null : Number(cur.end_position_m)) !== (newEndPos === null ? null : Number(newEndPos));
-          const peakChanged = Math.abs(Number(cur.peak_value) - Number(newPeakVal)) > 1e-9;
+          const startChanged = (curStartDec === null ? null : curStartDec.toFixed()) !== (newStartDec === null ? null : newStartDec.toFixed());
+          const endChanged = (curEndDec === null ? null : curEndDec.toFixed()) !== (newEndDec === null ? null : newEndDec.toFixed());
+          const peakChanged = !curPeakDec.eq(newPeakDec);
           const recordsChanged = prevRecords.length !== mergedRecords.length;
 
           if (countChanged || startChanged || endChanged || peakChanged || recordsChanged) {
@@ -738,7 +738,14 @@ export class AlarmService {
                    trigger_snapshot = $5,
                    updated_at = now()
                WHERE id = $6`,
-              [newCount, newStartPos, newEndPos, newPeakVal, JSON.stringify(nextSnapshot), cur.id]
+              [
+                newCount,
+                newStartDec ? newStartDec.toFixed() : null,
+                newEndDec ? newEndDec.toFixed() : null,
+                newPeakDec.toFixed(),
+                JSON.stringify(nextSnapshot),
+                cur.id,
+              ]
             );
             updatedCount++;
           }

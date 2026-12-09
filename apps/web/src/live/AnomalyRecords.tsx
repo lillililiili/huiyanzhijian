@@ -13,7 +13,8 @@ import { Note } from "../ui/Note";
 import { PageTitle } from "../ui/PageTitle";
 import { Panel } from "../ui/Panel";
 import { DefectExamples } from "./DefectExamples";
-import { formatMeasuredValue } from "./detectionDisplay";
+import { extractMeasurementCoreSpeed, formatMeasuredValue } from "./detectionDisplay";
+import { formatDisplayUnit, formatMeter, minDecimalsForUnit, precisionHoverTitle } from "../shared/numericFormat";
 import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
 import { DateTimeField, ScopedOptions } from "./UxFields";
 import {
@@ -23,7 +24,6 @@ import {
   names,
   reasonDisplayLabel,
   ruleText,
-  trimNumber,
   type ApiClient,
   type Measurement,
   type Page,
@@ -66,9 +66,9 @@ function formatAlarmPosition(start?: string | null, end?: string | null): string
   const s = Number(start);
   const e = Number(end);
   if (Number.isFinite(s) && Number.isFinite(e) && s === e) {
-    return `${trimNumber(start, 2)} m 处`;
+    return `${formatMeter(start, 2)} m 处`;
   }
-  return `${trimNumber(start, 2)}m ~ ${trimNumber(end, 2)}m`;
+  return `${formatMeter(start, 2)} m ~ ${formatMeter(end, 2)} m`;
 }
 
 export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; data: Workspace; params: URLSearchParams; user?: Person }) {
@@ -506,7 +506,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                 )}
                 {showAlarmDevice && (
                   <Field label="监控设备">
-                    <select value={alarmFilterDevice} onChange={e => setAlarmFilterDevice(e.target.value)}>
+                    <select name="device_id" value={alarmFilterDevice} onChange={e => setAlarmFilterDevice(e.target.value)}>
                       <option value="">全部设备</option>
                       {alarmDeviceOptions.map(d => (
                         <option key={d.id} value={d.id}>{deviceDisplayLabel(data, d.id)} · {names[d.metric_code] || d.metric_code}</option>
@@ -586,7 +586,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         共包含 {alarm.sample_count} 个超限测点
                       </div>
                       <div className="alarm-peak-val" style={{ marginTop: "2px", whiteSpace: "nowrap" }}>
-                        峰值: {trimNumber(alarm.peak_value, 4)} {alarm.unit}
+                        峰值: {formatMeasuredValue(alarm.peak_value, minDecimalsForUnit(alarm.unit))} {formatDisplayUnit(alarm.unit)}
                       </div>
                     </div>,
                     <div key="context">
@@ -700,7 +700,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         <span className="muted small">缺陷区段 / 超限峰值</span>
                         <div>
                           <strong>{formatAlarmPosition(activeAlarm.start_position_m, activeAlarm.end_position_m)}</strong>
-                          {" · "}{activeAlarm.sample_count} 点 · <strong className="text-red">{trimNumber(activeAlarm.peak_value, 4)} {activeAlarm.unit}</strong>
+                          {" · "}{activeAlarm.sample_count} 点 · <strong className="text-red">{formatMeasuredValue(activeAlarm.peak_value, minDecimalsForUnit(activeAlarm.unit))} {formatDisplayUnit(activeAlarm.unit)}</strong>
                         </div>
                       </div>
                       <div className="meta-item">
@@ -850,7 +850,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                 <div className="detail-grid" style={{ marginBottom: "12px" }}>
                   <div className="meta-item"><span className="muted small">检测项</span><div>{names[handleModalAlarm.metric_code] || handleModalAlarm.metric_code}</div></div>
                   <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(handleModalAlarm.start_position_m, handleModalAlarm.end_position_m)}</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{trimNumber(handleModalAlarm.peak_value, 4)} {handleModalAlarm.unit}</strong></div></div>
+                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{formatMeasuredValue(handleModalAlarm.peak_value, minDecimalsForUnit(handleModalAlarm.unit))} {formatDisplayUnit(handleModalAlarm.unit)}</strong></div></div>
                   <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="amber">处置中</Badge></div></div>
                 </div>
 
@@ -887,7 +887,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                 <div className="detail-grid" style={{ marginBottom: "12px" }}>
                   <div className="meta-item"><span className="muted small">检测项</span><div>{names[reviewModalAlarm.metric_code] || reviewModalAlarm.metric_code}</div></div>
                   <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(reviewModalAlarm.start_position_m, reviewModalAlarm.end_position_m)}</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{trimNumber(reviewModalAlarm.peak_value, 4)} {reviewModalAlarm.unit}</strong></div></div>
+                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{formatMeasuredValue(reviewModalAlarm.peak_value, minDecimalsForUnit(reviewModalAlarm.unit))} {formatDisplayUnit(reviewModalAlarm.unit)}</strong></div></div>
                   <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="blue">待主管复核</Badge></div></div>
                 </div>
 
@@ -1049,11 +1049,11 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                       <div className="small muted">{deviceDisplayLabel(data, record.raw_payload.device_id)}</div>
                     </div>,
                     <div key="value">
-                      <strong className="text-red" style={{ whiteSpace: "nowrap" }} title={record.value != null ? `${record.value} ${record.unit}` : undefined}>{record.value != null ? `${formatMeasuredValue(record.value)} ${record.unit}` : "—"}</strong>
-                      <div className="small muted">{task ? ruleText(task.rule_snapshot) : reasonDisplayLabel(record.evaluation_reason)}</div>
+                      <strong className="text-red" style={{ whiteSpace: "nowrap" }} title={record.value != null ? precisionHoverTitle(record.value, formatMeasuredValue(record.value, minDecimalsForUnit(record.unit)), record.unit) : undefined}>{record.value != null ? `${formatMeasuredValue(record.value, minDecimalsForUnit(record.unit))} ${formatDisplayUnit(record.unit)}` : "—"}</strong>
+                      <div className="small muted">{task ? ruleText(task.rule_snapshot, record.unit) : reasonDisplayLabel(record.evaluation_reason)}</div>
                     </div>,
                     <div key="pos">
-                      {record.raw_payload.position_m == null ? "未知" : `${trimNumber(record.raw_payload.position_m, 3)} m`}
+                      {record.raw_payload.position_m == null ? "未知" : `${formatMeter(record.raw_payload.position_m, 2)} m`}
                     </div>,
                     <div key="status">
                       <Badge tone="red">超限</Badge>
@@ -1080,12 +1080,14 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
               const origSpool = selected.business_context?.original_spool_code || selectedTask?.context_snapshot?.spool_code || "";
               const assocVer = selected.business_context?.association_version;
               const spoolChanged = Boolean((origSpool && curSpool && origSpool !== curSpool) || (assocVer && String(assocVer) !== "1"));
+              const selectedSpeed = extractMeasurementCoreSpeed(selected.raw_payload);
+              const showSelectedSpeed = selectedSpeed !== null || ["WIRE_GAP", "SHIELD_OVERLAP_RATE"].includes(selected.metric_code);
               return (
                 <>
                   <div className="measurement-drawer-head">
                     <div className="measurement-drawer-title">
-                      <strong className="text-red" title={selected.value != null ? `${selected.value} ${selected.unit}` : undefined}>
-                        {selected.value != null ? `${formatMeasuredValue(selected.value)} ${selected.unit}` : "—"}
+                      <strong className="text-red" title={selected.value != null ? precisionHoverTitle(selected.value, formatMeasuredValue(selected.value, minDecimalsForUnit(selected.unit)), selected.unit) : undefined}>
+                        {selected.value != null ? `${formatMeasuredValue(selected.value, minDecimalsForUnit(selected.unit))} ${formatDisplayUnit(selected.unit)}` : "—"}
                       </strong>
                       <span className="muted">· {labelTime(selected.raw_payload.sample_time)}</span>
                     </div>
@@ -1097,6 +1099,16 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     )}
                   </div>
                   <div className="measurement-drawer-meta">
+                    <div className="meta-item">
+                      <span className="muted small">米数位置</span>
+                      <div>{selected.raw_payload.position_m != null ? `${formatMeter(selected.raw_payload.position_m, 2)} m` : "未上报"}</div>
+                    </div>
+                    {showSelectedSpeed && (
+                      <div className="meta-item">
+                        <span className="muted small">当时线速度</span>
+                        <div>{selectedSpeed !== null ? `${selectedSpeed} m/min` : "未上报"}</div>
+                      </div>
+                    )}
                     <div className="meta-item">
                       <span className="muted small">判定原因</span>
                       <div>{reasonDisplayLabel(selected.evaluation_reason)}</div>
@@ -1124,8 +1136,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     <DefectExamples api={api} record={selected} task={selectedTask as Task | undefined} compact key={selected.id} failed={1} context={`记录 ${shortIdText(selected.id)} · ${labelTime(selected.raw_payload.sample_time)}`} />
                   )}
                   <details className="ux-technical" key={`raw-${selected.id}`}>
-                    <summary>展开技术排障原始记录（内部编号与原始报文）</summary>
-                    <p className="small muted" style={{ margin: "6px 0 8px" }}>记录ID：<ShortIdCopy value={selected.id} /></p>
+                    <summary>展开技术排障原始记录（原始报文）</summary>
                     <pre className="b2-json">{JSON.stringify(selected.raw_payload, null, 2)}</pre>
                   </details>
                 </>

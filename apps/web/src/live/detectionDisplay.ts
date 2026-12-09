@@ -1,29 +1,63 @@
 import type { Rule } from './api';
+import { formatDisplayUnit, formatMeasured, formatMeter, minDecimalsForUnit } from '../shared/numericFormat';
+
+export function extractMeasurementCoreSpeed(rawPayload: unknown): string | null {
+  const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
+  if (!rawData || typeof rawData !== 'object') return null;
+  let candidate: unknown = rawData.coreSpeed;
+  if (candidate === undefined && typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('coreSpeed')) {
+    try {
+      const parsed = JSON.parse(rawData.vendor_record_json) as Record<string, unknown>;
+      candidate = parsed?.coreSpeed;
+    } catch {
+      return null;
+    }
+  }
+  if (candidate === null || candidate === undefined || candidate === '') return null;
+  if (typeof candidate === 'number') {
+    if (!Number.isFinite(candidate) || candidate < 0) return null;
+    const formatted = formatMeter(candidate, 2);
+    return formatted === '—' ? null : formatted;
+  }
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trim();
+    if (!/^\d+(\.\d+)?$/.test(trimmed)) return null;
+    const formatted = formatMeter(trimmed, 2);
+    return formatted === '—' ? null : formatted;
+  }
+  return null;
+}
 
 // String-only formatting: retain every non-zero decimal digit in the source value.
 export function compactDecimal(value: string | null | undefined): string {
   if (value == null || value === '') return '—';
-  if (!/^[+-]?\d+\.\d+$/.test(value)) return value;
-  return value.replace(/0+$/, '').replace(/\.$/, '');
+  const trimmed = value.trim();
+  if (!/^[+-]?\d+\.\d+$/.test(trimmed)) return value;
+  const stripped = trimmed.replace(/0+$/, '').replace(/\.$/, '');
+  return stripped === '-0' || stripped === '+0' ? '0' : stripped;
 }
 
 // Industrial measured-value formatting: strip DB padding zeros while retaining at least `minDecimals` (default 2, e.g. 0.01 mm) and every deeper non-zero digit without rounding.
 export function formatMeasuredValue(value: string | null | undefined, minDecimals = 2): string {
   if (value == null || value === '') return '—';
-  const trimmed = value.trim();
-  const m = trimmed.match(/^([+-]?\d+)(?:\.(\d+))?$/);
-  if (!m) return value;
-  const intPart = m[1];
-  const strippedFrac = (m[2] || '').replace(/0+$/, '');
-  const frac = strippedFrac.length >= minDecimals ? strippedFrac : strippedFrac.padEnd(minDecimals, '0');
-  return frac ? `${intPart}.${frac}` : intPart;
+  return formatMeasured(value, minDecimals);
+}
+
+export function formatMeasuredWithUnit(value: string | null | undefined, unit?: string | null): string {
+  if (value == null || value === '') return '—';
+  const formatted = formatMeasured(value, minDecimalsForUnit(unit));
+  if (formatted === '—') return '—';
+  const u = formatDisplayUnit(unit);
+  return u ? `${formatted} ${u}` : formatted;
 }
 
 export function detectionLimit(rule: Rule | undefined, unit: string): string {
   const c = rule?.comparison;
   if (!c) return '仅采集';
-  if (c.operator === 'GE' && c.lower != null) return `≥ ${compactDecimal(c.lower)} ${unit}`;
-  if (c.operator === 'LE' && c.upper != null) return `≤ ${compactDecimal(c.upper)} ${unit}`;
-  if (c.lower != null && c.upper != null) return `${compactDecimal(c.lower)} – ${compactDecimal(c.upper)} ${unit}`;
+  const u = formatDisplayUnit(unit);
+  const suffix = u ? ` ${u}` : '';
+  if (c.operator === 'GE' && c.lower != null) return `≥ ${compactDecimal(c.lower)}${suffix}`;
+  if (c.operator === 'LE' && c.upper != null) return `≤ ${compactDecimal(c.upper)}${suffix}`;
+  if (c.lower != null && c.upper != null) return `${compactDecimal(c.lower)} – ${compactDecimal(c.upper)}${suffix}`;
   return '规则待核对';
 }

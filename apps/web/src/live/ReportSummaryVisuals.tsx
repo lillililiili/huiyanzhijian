@@ -1,5 +1,13 @@
 import type { MetricSummaryItem } from './reportTypes';
 import { names } from './api';
+import {
+  clampPassRateNumber,
+  formatDisplayUnit,
+  formatMeasured,
+  formatPassRate,
+  formatStatMean,
+  minDecimalsForUnit,
+} from '../shared/numericFormat';
 
 interface ReportSummaryVisualsProps {
   metrics: MetricSummaryItem[];
@@ -22,6 +30,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
   const judged = passed + failed;
   const passRate = judged > 0 ? (passed / judged) * 100 : null;
   const passRatio = passRate === null ? 0 : Math.min(100, Math.max(0, passRate));
+  const passRateText = judged > 0 ? formatPassRate(passed, failed, 1) : '—';
   const datasetLabel = sample ? '样例数据' : '冻结汇总';
 
   if (metrics.length === 0) {
@@ -56,7 +65,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
               aria-label={judged > 0 ? `符合 ${passed} 点，超限 ${failed} 点` : '没有可判定的检测点'}
             >
               <div className="report-donut-center">
-                <strong>{passRate === null ? '—' : `${passRate.toFixed(1)}%`}</strong>
+                <strong>{passRateText}</strong>
                 <span>已判定点符合比例</span>
               </div>
             </div>
@@ -75,13 +84,20 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
           </figcaption>
           <div className="report-rate-list">
             {metrics.map(metric => {
-              const rate = metric.compliance_rate===null?NaN:Number(metric.compliance_rate);
-              const safeRate = Number.isFinite(rate) ? Math.min(100, Math.max(0, rate)) : 0;
+              const frozenRate = metric.compliance_rate === null || metric.compliance_rate === undefined ? null : Number(metric.compliance_rate);
+              const metricJudged = Math.max(0, metric.passed_samples || 0) + Math.max(0, metric.failed_samples || 0);
+              const resolvedRate = frozenRate !== null && Number.isFinite(frozenRate)
+                ? frozenRate
+                : (metricJudged > 0 ? clampPassRateNumber(metric.passed_samples, metric.failed_samples, 2) : null);
+              const safeRate = resolvedRate !== null && Number.isFinite(resolvedRate) ? Math.min(100, Math.max(0, resolvedRate)) : 0;
+              const rateDisplay = resolvedRate !== null && Number.isFinite(resolvedRate)
+                ? `${resolvedRate.toFixed(2)}%`
+                : '—';
               return (
                 <div className="report-rate-row" key={metric.metric_code}>
                   <div className="report-rate-label">
                     <span>{metricName(metric)}</span>
-                    <strong>{Number.isFinite(rate) ? `${metric.compliance_rate}%` : '—'}</strong>
+                    <strong>{rateDisplay}</strong>
                   </div>
                   <div className="report-rate-track" aria-hidden="true">
                     <span style={{ width: `${safeRate}%` }} />
@@ -106,22 +122,27 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
               const span = hasRange ? max - min : 0;
               const averageInRange = average !== null && hasRange && average >= min && average <= max;
               const averagePosition = averageInRange && span > 0 ? ((average - min) / span) * 100 : 50;
+              const minDec = minDecimalsForUnit(metric.unit);
+              const dispUnit = formatDisplayUnit(metric.unit);
+              const dispMin = formatMeasured(metric.min_value, minDec);
+              const dispMax = formatMeasured(metric.max_value, minDec);
+              const dispAvg = metric.avg_value != null ? formatStatMean(metric.avg_value, 3, minDec) : '—';
               return (
                 <div className="report-range-row" key={metric.metric_code}>
                   <div className="report-range-title">
                     <strong>{metricName(metric)}</strong>
-                    <span>{metric.unit}</span>
+                    <span>{dispUnit}</span>
                   </div>
                   {hasRange ? (
                     <>
-                      <div className="report-range-track" role="img" aria-label={`${metricName(metric)}最小值 ${metric.min_value}，平均值 ${metric.avg_value ?? '未提供'}，最大值 ${metric.max_value} ${metric.unit}`}>
+                      <div className="report-range-track" role="img" aria-label={`${metricName(metric)}最小值 ${dispMin}，平均值 ${metric.avg_value != null ? dispAvg : '未提供'}，最大值 ${dispMax} ${dispUnit}`}>
                         <span className="report-range-line" />
                         {averageInRange && <i className="report-range-average" style={{ left: `${averagePosition}%` }} />}
                       </div>
                       <div className="report-range-values">
-                        <span>最小 {metric.min_value}</span>
-                        <span>平均 {metric.avg_value ?? '—'}</span>
-                        <span>最大 {metric.max_value}</span>
+                        <span>最小 {dispMin}</span>
+                        <span>平均 {dispAvg}</span>
+                        <span>最大 {dispMax}</span>
                       </div>
                     </>
                   ) : (

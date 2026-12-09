@@ -292,7 +292,14 @@ export class QualityReportService {
         defectiveMeters = Number(defectiveMeters.toFixed(3));
         totalDefectiveMetersAcrossMetrics += defectiveMeters;
 
-        const complianceRate = stat.passed+stat.failed > 0 ? Number(((stat.passed / (stat.passed+stat.failed)) * 100).toFixed(2)) : null;
+        let complianceRate: number | null = null;
+        if (stat.passed + stat.failed > 0) {
+          const rawRate = (stat.passed / (stat.passed + stat.failed)) * 100;
+          let roundedRate = Number(rawRate.toFixed(2));
+          if (stat.failed > 0 && roundedRate >= 100) roundedRate = 99.99;
+          else if (stat.passed > 0 && roundedRate <= 0) roundedRate = 0.01;
+          complianceRate = roundedRate;
+        }
         totalFailedAcrossMetrics += stat.failed;
         totalPassedAcrossMetrics += stat.passed;
 

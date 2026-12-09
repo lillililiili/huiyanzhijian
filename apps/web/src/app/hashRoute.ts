@@ -96,6 +96,7 @@ export function breadcrumbTitle(route: string, params: URLSearchParams) {
 
 export function businessBreadcrumbTitle(route: string, params: URLSearchParams) {
   if (route === "metrics") return metricsPageTitle();
+  if (route === "reports" || route === "analytics") return "统计与质量报告";
   if (route === "detection") {
     const next = new URLSearchParams(params);
     if (!next.get("metric")) next.set("metric", defaultDetectionShortCode());
@@ -114,6 +115,11 @@ export function detectionHeading(metric: string | null) {
 export function documentTitle(route: string) {
   const title = route === "metrics" ? metricsPageTitle() : routeTitles[route];
   return `${title || "慧眼智检"} · 慧眼智检`;
+}
+
+export function businessDocumentTitle(route: string) {
+  if (route === "reports" || route === "analytics") return "统计与质量报告 · 慧眼智检";
+  return documentTitle(route);
 }
 
 export function subscribeHash(listener: () => void) {

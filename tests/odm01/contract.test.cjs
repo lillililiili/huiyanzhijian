@@ -16,6 +16,14 @@ test('different source IDs with same values produce different stable keys',()=>{
 test('capture timestamp explicit; createTime not used',()=>{const m=mapRecord(fixture(),context(),testConfig(OVERLAP));assert.equal(Date.parse(m.sample_time),1793584800123);});
 test('date field may explicitly use UTC+08, impossible date rejected',()=>{const c={...testConfig(OVERLAP),sampleTimeField:'dataDate+dataTime'};assert.equal(mapRecord(fixture(),context(),c).sample_time,'2026-11-02T02:00:00.000Z');assert.throws(()=>mapRecord(fixture({dataDate:'2026-02-30'}),context(),c),/DATE/);});
 test('null required gap scalar is retained but invalid',()=>{const m=mapRecord(fixture({dataType:'GAP',buildWidth:null}),context(GAP),testConfig(GAP));assert.equal(m.values[0].value,null);assert.equal(m.data_status,'INVALID');});
+test('null auxiliary fields never invalidate a valid gap scalar measurement',()=>{
+ const m=mapRecord(fixture({dataType:'GAP',buildWidth:2.35,workTableTeam:null,customerNames:null,buildPicPath:null,seat:null,coreSpeed:null,createTime:null,dataDate:null,dataTime:null}),context(GAP),testConfig(GAP));
+ assert.equal(m.data_status,'VALID');
+ assert.equal(m.values[0].value,'2.35');
+ assert.equal(m.position_m,null);
+ assert.equal(m.position_quality,'UNKNOWN');
+ assert.ok(m.raw.data.field_issues.includes('seat')&&m.raw.data.field_issues.includes('coreSpeed'));
+});
 test('unrepresentable precision is invalid instead of rounded into pass',()=>{const m=mapRecord(fixture({buildPercent:1.23456789012}),context(),testConfig(OVERLAP));assert.equal(m.data_status,'INVALID');assert.equal(m.values[0].value,null);});
 test('decimal handles exponents and zero without invented precision',()=>{assert.equal(decimal(1e-7),'0.0000001');assert.equal(decimal(0.29,2),'29');assert.equal(decimal(-0),'0');});
 test('query rejects missing discriminator, extra fields and bad paging',()=>{const q={lineId:'x',startTime:'2026-11-02 00:00:00',endTime:'2026-11-02 01:00:00',page:1,limit:10};assert.throws(()=>validateQuery(q,GAP));assert.throws(()=>validateQuery({...q,page:0},OVERLAP));assert.throws(()=>validateQuery({...q,taskId:'x'},OVERLAP));});

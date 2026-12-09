@@ -8,7 +8,7 @@ const aggregate=`count(*)::int total,
  count(*) FILTER(WHERE usable AND quality_result NOT IN ('PASS','FAIL'))::int unevaluated,
  count(*) FILTER(WHERE receipt_status='QUARANTINED')::int quarantined,
  min(value) FILTER(WHERE usable)::float8 minimum,max(value) FILTER(WHERE usable)::float8 maximum,
- avg(value) FILTER(WHERE usable)::float8 average,sum(value) FILTER(WHERE usable)::float8 sum,
+ round(avg(value) FILTER(WHERE usable),10)::float8 average,round(sum(value) FILTER(WHERE usable),10)::float8 sum,
  min(sample_time) first_at,max(sample_time) last_at,
  min(sample_time) FILTER(WHERE usable AND quality_result='FAIL') first_failed_at,
  max(sample_time) FILTER(WHERE usable AND quality_result='FAIL') last_failed_at`;

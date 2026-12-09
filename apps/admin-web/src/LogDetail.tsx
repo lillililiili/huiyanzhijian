@@ -17,10 +17,11 @@ import './logs.css';
 
 export function LogDialog({ record, onClose }: { record: any; onClose: () => void }) {
   const eventTitle = record.message || logEventNames[record.event] || '请求记录';
+  const showDuration = record.duration_ms != null && (Boolean(record.status) || Number(record.duration_ms) > 0);
   return (
     <AdminReadDialog
       title="运行日志详情"
-      subtitle={`${eventTitle} · ${labelSecond(record.occurred_at)} · ${formatHttpOutcome(record.status, record.code)}${record.duration_ms != null ? ` (${record.duration_ms} ms)` : ''}`}
+      subtitle={`${eventTitle} · ${labelSecond(record.occurred_at)} · ${formatHttpOutcome(record.status, record.code)}${showDuration ? ` (${record.duration_ms} ms)` : ''}`}
       onClose={onClose}
     >
       <LogDetail record={record} />
@@ -44,6 +45,7 @@ const contextKeyNames: Record<string, string> = {
   process_name: '后台进程',
   record_count: '本批条数',
   failed_count: '失败次数',
+  exit_code: '退出码',
   page: '查询页码',
   limit: '每页条数',
 };

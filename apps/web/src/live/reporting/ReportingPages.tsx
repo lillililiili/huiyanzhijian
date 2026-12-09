@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {PageTitle} from '../../ui/PageTitle';
 import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
@@ -7,43 +7,482 @@ import type {ApiClient,Person,Workspace} from '../api';
 import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
+
 type Props={api:ApiClient;user:Person;data:Workspace;params?:URLSearchParams;refresh?:()=>Promise<void>};
 const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
-function initial(params?:URLSearchParams):ScopeInput{const kind=params?.get('kind') as Kind;return {kind:kind in kinds?kind:'DAILY',anchor:params?.get('anchor')||today(),order_id:params?.get('order_id')||'',environment:'',presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}};}
-function Controls({value,onChange,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;orders:any[];busy:boolean}){
- const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});return <div className="rp-controls">
-  <div className="rp-tabs" role="group" aria-label="报告类型">{Object.entries(kinds).map(([key,label])=><button key={key} disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key as Kind})}>{label}</button>)}</div>
-  <div className="rp-fields">{value.kind!=='WORK_ORDER'&&<label>统计日期<input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/><small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small></label>}
-  <label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}<select aria-label="工单范围" value={value.order_id} disabled={busy} onChange={e=>set({order_id:e.target.value})}><option value="">{value.kind==='WORK_ORDER'?'请选择工单':'全部工单'}</option>{orders.map(o=><option key={o.id} value={o.id}>{o.external_code}</option>)}</select></label>
-  </div></div>;
+
+function initial(params?:URLSearchParams):ScopeInput{
+  const kind=params?.get('kind') as Kind;
+  return {
+    kind:kind in kinds?kind:'DAILY',
+    anchor:params?.get('anchor')||today(),
+    order_id:params?.get('order_id')||'',
+    environment:'',
+    presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}
+  };
 }
-function Summary({s}:{s:Snapshot}){const t=s.totals;return <><div className="rp-kpis">{[['检测记录',num(t.total,0),`${s.tasks.length} 个任务 · ${s.spools.length} 根线缆`],['已判定符合率',rate(t),`符合 ${num(t.passed,0)} / 已判定 ${num(t.passed+t.failed,0)}`],['超限记录',num(t.failed,0),'按任务冻结规则判定'],['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或判定依据待核查']].map(([a,b,c],i)=><div key={a} className={`rp-kpi k${i}`}><span>{a}</span><strong>{b}</strong><small>{c}</small></div>)}</div><div className="rp-conclusion"><strong>检测结论摘要</strong><p>{conclusion(s)}</p><small>{s.scope.label} · 截止 {time(s.captured_at)} · 按采样时间统计</small></div></>;}
-function Tables({s}:{s:Snapshot}){const [page,setPage]=useState(1);useEffect(()=>setPage(1),[s]);const rows=matrix(s),cols=Object.values(activeReportMetrics());return <div className="rp-panel"><div className="rp-panel-head"><h3>{cols.length===4?'线缆四项检测矩阵':'线缆检测结果矩阵'}</h3><small>{rows.length} 根线缆 · 每页 10 根</small></div><div className="rp-scroll"><table><thead><tr><th>工单 / 盘号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead><tbody>{rows.slice((page-1)*10,page*10).map(r=><tr key={r.spool.id}><td><small>{s.orders.find(o=>o.id===r.spool.work_order_id)?.external_code}</small><br/><a href={`#trace?spool=${encodeURIComponent(r.spool.id)}`}>{r.spool.spool_code}</a></td>{r.columns.map(c=><td key={c.metric}><span className={c.failed?'rp-bad':c.other||!c.total?'rp-muted':'rp-good'}>{c.label}</span><br/><small>{num(c.total,0)} 条</small></td>)}</tr>)}</tbody></table></div>{!rows.length&&<p>所选范围没有线缆记录。</p>}<div className="rp-actions"><Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button><span>{page} / {Math.max(1,Math.ceil(rows.length/10))}</span><Button disabled={page*10>=rows.length} onClick={()=>setPage(page+1)}>下一页</Button></div></div>;}
+
+function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;orders:any[];busy:boolean}){
+  const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
+  const missingOrder=value.kind==='WORK_ORDER'&&!value.order_id;
+  return (
+    <div className="rp-controls">
+      <div className="rp-tabs" role="group" aria-label="报告类型">
+        {Object.entries(kinds).map(([key,label])=>(
+          <button key={key} type="button" disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key as Kind})}>{label}</button>
+        ))}
+      </div>
+      <div className="rp-fields rp-filter-row">
+        {value.kind!=='WORK_ORDER'&&(
+          <label>统计日期
+            <input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/>
+            <small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small>
+          </label>
+        )}
+        <label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}
+          <select aria-label="工单范围" value={value.order_id} disabled={busy} onChange={e=>set({order_id:e.target.value})}>
+            <option value="">{value.kind==='WORK_ORDER'?'请选择工单':'全部工单'}</option>
+            {orders.map(o=><option key={o.id} value={o.id}>{o.external_code}</option>)}
+          </select>
+          <small>{value.kind==='WORK_ORDER'?'汇总该工单关联全部线缆与任务':'可选限定单一生产工单'}</small>
+        </label>
+        <div className="rp-query-slot">
+          <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Summary({s}:{s:Snapshot}){
+  const t=s.totals;
+  return (
+    <>
+      <div className="rp-kpis">
+        {[
+          ['检测记录',num(t.total,0),`${s.tasks.length} 个任务 · ${s.spools.length} 根线缆`],
+          ['已判定符合率',rate(t),`符合 ${num(t.passed,0)} / 已判定 ${num(t.passed+t.failed,0)}`],
+          ['超限记录',num(t.failed,0),'按任务冻结规则判定'],
+          ['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或判定依据待核查']
+        ].map(([a,b,c],i)=>(
+          <div key={a} className={`rp-kpi k${i}`}><span>{a}</span><strong>{b}</strong><small>{c}</small></div>
+        ))}
+      </div>
+      <div className="rp-conclusion">
+        <strong>检测结论摘要</strong>
+        <p>{conclusion(s)}</p>
+        <small>{s.scope.label} · 截止 {time(s.captured_at)} · 按采样时间统计</small>
+      </div>
+    </>
+  );
+}
+
+function Tables({s}:{s:Snapshot}){
+  const [page,setPage]=useState(1);
+  useEffect(()=>setPage(1),[s]);
+  const rows=matrix(s),cols=Object.values(activeReportMetrics());
+  return (
+    <div className="rp-panel">
+      <div className="rp-panel-head">
+        <h3>{cols.length===4?'线缆四项检测矩阵':'线缆检测结果矩阵'}</h3>
+        <small>{rows.length} 根线缆 · 每页 10 根</small>
+      </div>
+      <div className="rp-scroll">
+        <table>
+          <thead><tr><th>工单 / 盘号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead>
+          <tbody>
+            {rows.slice((page-1)*10,page*10).map(r=>(
+              <tr key={r.spool.id}>
+                <td>
+                  <small>{s.orders.find(o=>o.id===r.spool.work_order_id)?.external_code}</small><br/>
+                  <a href={`#trace?spool=${encodeURIComponent(r.spool.id)}`}>{r.spool.spool_code}</a>
+                </td>
+                {r.columns.map(c=>(
+                  <td key={c.metric}>
+                    <span className={c.failed?'rp-bad':c.other||!c.total?'rp-muted':'rp-good'}>{c.label}</span><br/>
+                    <small>{num(c.total,0)} 条</small>
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!rows.length&&<p>所选范围没有线缆记录。</p>}
+      <div className="rp-actions">
+        <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
+        <span>{page} / {Math.max(1,Math.ceil(rows.length/10))}</span>
+        <Button disabled={page*10>=rows.length} onClick={()=>setPage(page+1)}>下一页</Button>
+      </div>
+    </div>
+  );
+}
+
 function Charts({s}:{s:Snapshot}){
- const t=s.totals,activeCodes=Object.keys(activeReportMetrics());
- const buckets=[...new Set((s.timeline||[]).filter(m=>activeCodes.includes(m.metric_code)&&m.bucket).map(m=>m.bucket!))].sort();
- const useTimeline=activeCodes.length===1&&buckets.length>0;
- const rightTitle=useTimeline?'分时段检测结果趋势':(activeCodes.length===4?'四项检测结果对比':'检测项目结果对比');
- const xLabels=useTimeline?buckets.map(b=>{const clean=time(b).replace(/（.*?）$/,'');return s.scope.kind==='DAILY'?clean.replace(/^\d{4}-\d{2}-\d{2}\s+/,'').slice(0,5):clean.slice(5,10);}):activeCodes.map(c=>c==='WIRE_GAP'&&activeCodes.length===4?'间隙':(metrics[c]||metricShortLabels[c]));
- return <div className="rp-charts"><div className="rp-panel"><h3>检测结果分布</h3><AnalyticsChart label="检测结果分布" option={{animation:false,tooltip:{trigger:'item'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8','#dfae47'],series:[{type:'pie',radius:['50%','75%'],center:['50%','44%'],label:{show:false},data:[{name:'符合',value:t.passed},{name:'超限',value:t.failed},{name:'无效/隔离',value:t.invalid},{name:'依据待核查',value:t.unevaluated}]}]}}/></div><div className="rp-panel"><h3>{rightTitle}</h3><AnalyticsChart label={rightTitle} option={{animation:false,tooltip:{trigger:'axis'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8'],grid:{left:55,right:15,top:20,bottom:65},xAxis:{type:'category',data:xLabels},yAxis:{type:'value',minInterval:1},series:[['符合','passed'],['超限','failed'],['需核查','other']].map(([name,key])=>({name,type:'bar' as const,barMaxWidth:40,stack:'all',data:useTimeline?buckets.map(b=>(s.timeline||[]).filter(m=>activeCodes.includes(m.metric_code)&&m.bucket===b).reduce((n,m)=>n+(key==='other'?m.invalid+m.unevaluated:Number(m[key as 'passed'|'failed'])),0)):activeCodes.map(c=>s.metrics.filter(m=>m.metric_code===c).reduce((n,m)=>n+(key==='other'?m.invalid+m.unevaluated:Number(m[key as 'passed'|'failed'])),0))}))}}/></div></div>;
+  const t=s.totals,activeCodes=Object.keys(activeReportMetrics());
+  const buckets=[...new Set((s.timeline||[]).filter(m=>activeCodes.includes(m.metric_code)&&m.bucket).map(m=>m.bucket!))].sort();
+  const useTimeline=activeCodes.length===1&&buckets.length>0;
+  const rightTitle=useTimeline?'分时段检测结果趋势':(activeCodes.length===4?'四项检测结果对比':'检测项目结果对比');
+  const xLabels=useTimeline
+    ?buckets.map(b=>{const clean=time(b).replace(/（.*?）$/,'');return s.scope.kind==='DAILY'?clean.replace(/^\d{4}-\d{2}-\d{2}\s+/,'').slice(0,5):clean.slice(5,10);})
+    :activeCodes.map(c=>c==='WIRE_GAP'&&activeCodes.length===4?'间隙':(metrics[c]||metricShortLabels[c]));
+  return (
+    <div className="rp-charts">
+      <div className="rp-panel">
+        <h3>检测结果分布</h3>
+        <AnalyticsChart label="检测结果分布" option={{animation:false,tooltip:{trigger:'item'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8','#dfae47'],series:[{type:'pie',radius:['50%','75%'],center:['50%','44%'],label:{show:false},data:[{name:'符合',value:t.passed},{name:'超限',value:t.failed},{name:'无效/隔离',value:t.invalid},{name:'依据待核查',value:t.unevaluated}]}]}}/>
+      </div>
+      <div className="rp-panel">
+        <h3>{rightTitle}</h3>
+        <AnalyticsChart label={rightTitle} option={{animation:false,tooltip:{trigger:'axis'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8'],grid:{left:55,right:15,top:20,bottom:65},xAxis:{type:'category',data:xLabels},yAxis:{type:'value',minInterval:1},series:[['符合','passed'],['超限','failed'],['需核查','other']].map(([name,key])=>({name,type:'bar' as const,barMaxWidth:40,stack:'all',data:useTimeline?buckets.map(b=>(s.timeline||[]).filter(m=>activeCodes.includes(m.metric_code)&&m.bucket===b).reduce((n,m)=>n+(key==='other'?m.invalid+m.unevaluated:Number(m[key as 'passed'|'failed'])),0)):activeCodes.map(c=>s.metrics.filter(m=>m.metric_code===c).reduce((n,m)=>n+(key==='other'?m.invalid+m.unevaluated:Number(m[key as 'passed'|'failed'])),0))}))}}/>
+      </div>
+    </div>
+  );
 }
-function Preview({snapshot}:{snapshot:Snapshot}){const [page,setPage]=useState(0),[error,setError]=useState('');const host=useRef<HTMLDivElement>(null),pages=planPages(snapshot);useEffect(()=>setPage(0),[snapshot]);useEffect(()=>{let active=true;void loadReportAssets().then(()=>{if(active&&host.current){const index=Math.min(page,pages.length-1);host.current.replaceChildren(renderPage(snapshot,pages[index],index,pages.length));}}).catch(e=>setError(e.message));return()=>{active=false;};},[snapshot,page]);return <div className="rp-preview"><div className="rp-actions"><strong>报告预览 · A4 共 {pages.length} 页</strong><Button disabled={page===0} onClick={()=>setPage(page-1)}>上一页</Button><select aria-label="预览页码" value={Math.min(page,pages.length-1)} onChange={e=>setPage(+e.target.value)}>{pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}</select><Button disabled={page>=pages.length-1} onClick={()=>setPage(page+1)}>下一页</Button></div>{error&&<p role="alert">{error}</p>}<div ref={host} className="rp-paper" role="img" aria-label={`报告第 ${page+1} 页`}/><small>表格与检测项目自动续页；长图每5页拼接一段，多段以 ZIP 下载。页数按内容自适应；超过100页的PDF自动分卷打包。</small></div>;}
-function useOrders(api:ApiClient){const [orders,setOrders]=useState<any[]>([]),[error,setError]=useState('');useEffect(()=>{let live=true;void api.all<any>('/work-orders').then(r=>{if(live)setOrders(r);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[api]);return {orders,error};}
-export function ReportingAnalytics({api,user}:Props){
- const active=activeReportMetrics(),activeCodes=Object.keys(active),canWrite=!user||user.permissions.includes('reports:write');
- const [input,setInput]=useState(initial()),[snapshot,setSnapshot]=useState<Snapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[dirty,setDirty]=useState(false);const {orders,error:orderError}=useOrders(api);
- async function query(){setBusy(true);setError('');try{setSnapshot(await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000));setDirty(false);}catch(e){setError((e as Error).message);setSnapshot(null);}finally{setBusy(false);}}
- useEffect(()=>{void query();},[]);
- return <div className="rp"><PageTitle title="质量统计分析" subtitle={activeCodes.length===4?"从周期趋势到工单追溯，以四项检测记录形成质量证据。":`从周期趋势到工单追溯，以${Object.values(active).join('、')}检测记录形成质量证据。`} actions={<><Button disabled={busy} onClick={()=>void query()}>{busy?'统计中…':'查询统计'}</Button>{canWrite&&<Button primary disabled={!snapshot||dirty||busy||!snapshot.totals.total} onClick={()=>{location.hash='reports?'+new URLSearchParams({kind:input.kind,anchor:input.anchor,order_id:input.order_id}).toString();}}>编制质量报告</Button>}</>}/><Controls value={input} onChange={s=>{setInput(s);setDirty(true);}} orders={orders} busy={busy}/>{(error||orderError)&&<div className="rp-error" role="alert">{error||orderError}</div>}{dirty&&<p className="rp-notice">筛选条件已修改，点击“查询统计”更新结果。</p>}{snapshot&&<><Summary s={snapshot}/><Charts s={snapshot}/><Tables s={snapshot}/><div className="rp-panel"><h3>指标数值统计</h3><div className="rp-scroll"><table><thead><tr><th>检测项目 / 量测方式</th><th>单位</th><th>有效数</th><th>最小值</th><th>均值</th><th>最大值</th><th>符合率</th></tr></thead><tbody>{snapshot.metrics.filter(m=>activeCodes.includes(m.metric_code)).map((m,i)=><tr key={i}><td>{metrics[m.metric_code]}<br/><small>{methodDisplayLabel(m.method_id)}</small></td><td>{unit(m.unit)}</td><td>{num(m.valid,0)}</td><td>{num(m.minimum)}</td><td>{num(m.average)}</td><td>{num(m.maximum)}</td><td>{rate(m)}</td></tr>)}</tbody></table></div></div></>}</div>;
+
+function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number}){
+  const [page,setPage]=useState(0),[error,setError]=useState('');
+  const host=useRef<HTMLDivElement>(null),pages=planPages(snapshot);
+  useEffect(()=>setPage(0),[scopeVersion??snapshot]);
+  const safePage=Math.min(page,Math.max(0,pages.length-1));
+  useEffect(()=>{
+    let active=true;
+    void loadReportAssets().then(()=>{
+      if(active&&host.current&&pages.length){
+        host.current.replaceChildren(renderPage(snapshot,pages[safePage],safePage,pages.length));
+      }
+    }).catch(e=>setError(e.message));
+    return()=>{active=false;};
+  },[snapshot,safePage]);
+  return (
+    <div className="rp-preview">
+      <div className="rp-actions">
+        <strong>报告预览 · A4 共 {pages.length} 页</strong>
+        <Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>上一页</Button>
+        <select aria-label="预览页码" value={safePage} onChange={e=>setPage(+e.target.value)}>
+          {pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}
+        </select>
+        <Button disabled={safePage>=pages.length-1} onClick={()=>setPage(safePage+1)}>下一页</Button>
+      </div>
+      {error&&<p role="alert">{error}</p>}
+      <div ref={host} className="rp-paper" role="img" aria-label={`报告第 ${safePage+1} 页`}/>
+      <small>表格与检测项目自动续页；长图每5页拼接一段，多段以 ZIP 下载。页数按内容自适应；超过100页的PDF自动分卷打包。</small>
+    </div>
+  );
 }
+
+function useOrders(api:ApiClient){
+  const [orders,setOrders]=useState<any[]>([]),[error,setError]=useState('');
+  useEffect(()=>{
+    let live=true;
+    void api.all<any>('/work-orders').then(r=>{if(live)setOrders(r);}).catch(e=>{if(live)setError(e.message);});
+    return()=>{live=false;};
+  },[api]);
+  return {orders,error};
+}
+
 export function ReportingReports({api,user,params}:Props){
- const [input,setInput]=useState(()=>initial(params)),[snapshot,setSnapshot]=useState<Snapshot|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[dirty,setDirty]=useState(false),[list,setList]=useState<any>({items:[],total:0}),[page,setPage]=useState(1),[filter,setFilter]=useState(''),[legacy,setLegacy]=useState<any[]>([]),[showLegacy,setShowLegacy]=useState(false);const key=useRef('');const {orders,error:orderError}=useOrders(api);const write=user.permissions.includes('reports:write');
- useEffect(()=>{let live=true;setError('');void api.request(`/reporting/reports?page=${page}&kind=${filter}`).then(r=>{if(live)setList(r);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[api,page,filter]);
- const change=(s:ScopeInput)=>{setInput(s);setDirty(true);key.current='';};
- async function preview(){setBusy(true);setError('');try{setSnapshot(await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000));setDirty(false);}catch(e){setError((e as Error).message);setSnapshot(null);}finally{setBusy(false);}}
- async function generate(){setBusy(true);setError('');try{key.current||=crypto.randomUUID();const r=await api.request<{id:string}>('/reporting/reports:generate',input,{'Idempotency-Key':key.current},undefined,60000);location.hash=`report?periodic=${r.id}`;}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- async function history(){setShowLegacy(!showLegacy);if(!legacy.length)try{const r=await api.request<any>('/reports?limit=100');setLegacy(Array.isArray(r)?r:r.items||[]);}catch(e){setError((e as Error).message);}}
- return <div className="rp"><PageTitle title="质量报告管理" subtitle="按用途编制，按快照归档；面向采购方提供清晰、可追溯的质量报告。"/><div className="rp-panel"><div className="rp-panel-head"><h3>{write?'编制新报告':'预览质量报告（当前只读账号仅可预览）'}</h3><span className="rp-tag">六类报告 · PDF / 长图</span></div><Controls value={input} onChange={change} orders={orders} busy={busy}/><div className="rp-fields rp-identity">{([['supplier','出具单位'],['recipient','接收单位'],['title','报告标题（可选）']] as const).map(([key,label])=><label key={key}>{label}<input aria-label={label} maxLength={40} value={input.presentation[key]} disabled={busy} placeholder={key==='title'?'线缆生产质量检测报告':'填写实际单位名称'} onChange={e=>change({...input,presentation:{...input.presentation,[key]:e.target.value}})}/></label>)}</div><div className="rp-actions"><label><input type="checkbox" checked={input.presentation.trends} disabled={busy} onChange={e=>change({...input,presentation:{...input.presentation,trends:e.target.checked}})}/> 包含趋势图</label><label><input type="checkbox" checked={input.presentation.details} disabled={busy} onChange={e=>change({...input,presentation:{...input.presentation,details:e.target.checked}})}/> 包含任务明细</label><Button disabled={busy} onClick={()=>void preview()}>{busy?'处理中…':'预览报告'}</Button>{write&&<Button primary disabled={busy||!snapshot||dirty||!snapshot.totals.total} onClick={()=>void generate()}>生成并归档</Button>}</div><p className="rp-footnote">结论、问题记录与追溯信息始终保留。签署区供出具单位审核签章；归档后内容固定，新增记录需要重新生成报告。</p></div>{(error||orderError)&&<div className="rp-error" role="alert">{error||orderError}</div>}{dirty&&snapshot&&<p className="rp-notice">内容已修改，请重新预览后生成。</p>}{snapshot&&<><Summary s={snapshot}/><Preview snapshot={snapshot}/></>}<div className="rp-panel"><div className="rp-panel-head"><h3>已归档报告 <small>共 {list.total} 份</small></h3><select aria-label="归档报告类型" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}><option value="">全部类型</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></div><div className="rp-scroll"><table><thead><tr><th>报告编号 / 接收单位</th><th>类型 / 范围</th><th>记录 / 超限</th><th>生成时间</th><th>操作</th></tr></thead><tbody>{list.items.map((r:any)=><tr key={r.id}><td>{r.report_code}<br/><small>{r.presentation.recipient||'—'}</small></td><td>{kinds[r.kind as Kind]}<br/><small>{r.scope.label}</small></td><td>{num(r.totals.total,0)} / <span className="rp-bad">{num(r.totals.failed,0)}</span></td><td>{time(r.created_at)}</td><td><a href={`#report?periodic=${r.id}`}>查看与导出</a></td></tr>)}</tbody></table></div>{!list.total&&<p className="rp-footnote">暂无归档报告。先选择范围并预览，再生成报告。</p>}<div className="rp-actions"><Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button><span>{page} / {Math.max(1,Math.ceil(list.total/20))}</span><Button disabled={page*20>=list.total} onClick={()=>setPage(page+1)}>下一页</Button>{(showLegacy||legacy.length>0)&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}</div>{showLegacy&&<div>{legacy.length?legacy.map(r=><p key={r.id}><a href={`#report?id=${r.id}`}>{r.report_code||r.id}</a> · {time(r.created_at)}</p>):<p>暂无旧版归档。</p>}</div>}</div></div>;
+  const active=activeReportMetrics(),activeCodes=Object.keys(active);
+  const write=!user||user.permissions.includes('reports:write');
+  const urlTab=params?.get('tab')==='archived'?'archived':'workbench';
+  const [activeTab,setActiveTab]=useState<'workbench'|'archived'>(urlTab);
+  useEffect(()=>{setActiveTab(urlTab);},[urlTab]);
+
+  const [viewMode,setViewMode]=useState<'web'|'paper'>(()=>params?.get('mode')==='paper'?'paper':'web');
+  const [input,setInput]=useState(()=>initial(params));
+  const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+  const [scopeVersion,setScopeVersion]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [scopeDirty,setScopeDirty]=useState(false);
+  const [list,setList]=useState<{items:any[];total:number}>({items:[],total:0});
+  const [page,setPage]=useState(1);
+  const [filter,setFilter]=useState('');
+  const [listTick,setListTick]=useState(0);
+  const [legacy,setLegacy]=useState<any[]>([]);
+  const [showLegacy,setShowLegacy]=useState(false);
+
+  const key=useRef('');
+  const autoQueried=useRef(false);
+  const {orders,error:orderError}=useOrders(api);
+
+  useEffect(()=>{
+    let live=true;
+    void api.request<any>(`/reporting/reports?page=${page}&kind=${filter}`).then(r=>{
+      if(live&&r&&Array.isArray(r.items))setList(r);
+    }).catch(e=>{
+      if(live&&activeTab==='archived')setError((e as Error).message);
+    });
+    return()=>{live=false;};
+  },[api,page,filter,listTick,activeTab]);
+
+  async function query(){
+    if(input.kind==='WORK_ORDER'&&!input.order_id)return;
+    setBusy(true);setError('');
+    try{
+      const next=await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000);
+      setSnapshot(next);
+      setScopeVersion(v=>v+1);
+      setScopeDirty(false);
+    }catch(e){
+      setError((e as Error).message);
+      setSnapshot(null);
+    }finally{
+      setBusy(false);
+    }
+  }
+
+  useEffect(()=>{
+    if(activeTab!=='workbench'||autoQueried.current)return;
+    if(input.kind==='WORK_ORDER'&&!input.order_id)return;
+    autoQueried.current=true;
+    void query();
+  },[activeTab]);
+
+  const onScopeChange=(next:ScopeInput)=>{
+    setInput(next);
+    setScopeDirty(true);
+    key.current='';
+  };
+
+  const onPresentationChange=(patch:Partial<ScopeInput['presentation']>)=>{
+    setInput(prev=>({...prev,presentation:{...prev.presentation,...patch}}));
+    key.current='';
+  };
+
+  const liveSnapshot=useMemo(
+    ()=>snapshot?({...snapshot,presentation:input.presentation}):null,
+    [snapshot,input.presentation]
+  );
+
+  async function generate(){
+    setBusy(true);setError('');
+    try{
+      key.current||=crypto.randomUUID();
+      const r=await api.request<{id:string}>('/reporting/reports:generate',input,{'Idempotency-Key':key.current},undefined,60000);
+      location.hash=`report?periodic=${r.id}`;
+    }catch(e){
+      setError((e as Error).message);
+    }finally{
+      setBusy(false);
+    }
+  }
+
+  async function history(){
+    setShowLegacy(!showLegacy);
+    if(!legacy.length){
+      try{
+        const r=await api.request<any>('/reports?limit=100');
+        setLegacy(Array.isArray(r)?r:r.items||[]);
+      }catch(e){
+        setError((e as Error).message);
+      }
+    }
+  }
+
+  const subtitle=activeCodes.length===4
+    ?'从周期趋势到工单追溯，一站完成四项检测在线统计与正式报告归档。'
+    :`围绕${Object.values(active).join('、')}检测数据，一站完成周期统计追溯与正式质量报告归档。`;
+
+  return (
+    <div className="rp">
+      <PageTitle title="统计与质量报告" subtitle={subtitle}/>
+      <div className="rp-workbench-tabs" role="tablist" aria-label="统计与报告工作区">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab==='workbench'}
+          className={activeTab==='workbench'?'active':''}
+          onClick={()=>setActiveTab('workbench')}
+        >
+          统计分析与报告编制
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab==='archived'}
+          className={activeTab==='archived'?'active':''}
+          onClick={()=>setActiveTab('archived')}
+        >
+          已归档报告（{list.total}）
+        </button>
+      </div>
+
+      {(error||orderError)&&<div className="rp-error" role="alert">{error||orderError}</div>}
+
+      {activeTab==='workbench'?(
+        <>
+          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} orders={orders} busy={busy}/>
+          {input.kind==='WORK_ORDER'&&!input.order_id&&!snapshot&&(
+            <p className="rp-notice">请先在上方选择一个生产工单，再点击“查询统计”。</p>
+          )}
+          {scopeDirty&&(
+            <p className="rp-notice">统计范围已修改，请点击“查询统计”刷新数据后再查看最新结果或归档报告。</p>
+          )}
+          {snapshot&&liveSnapshot&&(
+            <>
+              <Summary s={snapshot}/>
+              <div className="rp-mode-bar">
+                <div className="rp-mode-switch" role="group" aria-label="结果展示方式">
+                  <button type="button" className={viewMode==='web'?'active':''} onClick={()=>setViewMode('web')}>在线统计视图</button>
+                  <button type="button" className={viewMode==='paper'?'active':''} onClick={()=>setViewMode('paper')}>A4 报告编制与预览</button>
+                </div>
+                {viewMode==='paper'&&<span className="rp-tag">六类报告 · 实时复用当前统计快照</span>}
+              </div>
+
+              {viewMode==='web'?(
+                <>
+                  <Charts s={snapshot}/>
+                  <Tables s={snapshot}/>
+                  <div className="rp-panel">
+                    <h3>指标数值统计</h3>
+                    <div className="rp-scroll">
+                      <table>
+                        <thead><tr><th>检测项目 / 量测方式</th><th>单位</th><th>有效数</th><th>最小值</th><th>均值</th><th>最大值</th><th>符合率</th></tr></thead>
+                        <tbody>
+                          {snapshot.metrics.filter(m=>activeCodes.includes(m.metric_code)).map((m,i)=>(
+                            <tr key={i}>
+                              <td>{metrics[m.metric_code]}<br/><small>{methodDisplayLabel(m.method_id)}</small></td>
+                              <td>{unit(m.unit)}</td>
+                              <td>{num(m.valid,0)}</td>
+                              <td>{num(m.minimum)}</td>
+                              <td>{num(m.average)}</td>
+                              <td>{num(m.maximum)}</td>
+                              <td>{rate(m)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              ):(
+                <>
+                  <div className="rp-panel">
+                    <div className="rp-panel-head">
+                      <h3>{write?'报告抬头与版式设置':'报告版式预览设置（当前只读账号仅可预览）'}</h3>
+                      <span className="rp-tag">PDF / 拼接长图</span>
+                    </div>
+                    <div className="rp-fields">
+                      {([['supplier','出具单位'],['recipient','接收单位'],['title','报告标题（可选）']] as const).map(([fieldKey,label])=>(
+                        <label key={fieldKey}>{label}
+                          <input
+                            aria-label={label}
+                            maxLength={40}
+                            value={input.presentation[fieldKey]}
+                            disabled={busy}
+                            placeholder={fieldKey==='title'?'线缆生产质量检测报告':'填写实际单位名称'}
+                            onChange={e=>onPresentationChange({[fieldKey]:e.target.value})}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="rp-actions">
+                      <label>
+                        <input type="checkbox" checked={input.presentation.trends} disabled={busy} onChange={e=>onPresentationChange({trends:e.target.checked})}/> 包含趋势图
+                      </label>
+                      <label className="rp-check-secondary">
+                        <input type="checkbox" checked={input.presentation.details} disabled={busy} onChange={e=>onPresentationChange({details:e.target.checked})}/> 包含任务明细
+                      </label>
+                      {write&&(
+                        <Button primary disabled={busy||scopeDirty||!snapshot.totals.total} onClick={()=>void generate()}>
+                          {busy?'归档中…':'生成并归档'}
+                        </Button>
+                      )}
+                    </div>
+                    <p className="rp-footnote">调整上方抬头或版式开关会即时刷新下方 A4 预览；结论、问题记录与追溯信息始终保留。签署区供出具单位审核签章；归档后快照固定，后续新增记录需重新生成报告。</p>
+                  </div>
+                  <Preview snapshot={liveSnapshot} scopeVersion={scopeVersion}/>
+                </>
+              )}
+            </>
+          )}
+        </>
+      ):(
+        <div className="rp-panel">
+          <div className="rp-panel-head">
+            <h3>已归档报告 <small>共 {list.total} 份</small></h3>
+            <div className="rp-archive-tools">
+              <select aria-label="归档报告类型" value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}>
+                <option value="">全部类型</option>
+                {Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+              </select>
+              <Button onClick={()=>setListTick(n=>n+1)}>刷新列表</Button>
+            </div>
+          </div>
+          <div className="rp-scroll">
+            <table>
+              <thead><tr><th>报告编号 / 接收单位</th><th>类型 / 范围</th><th>记录 / 超限</th><th>生成时间</th><th>操作</th></tr></thead>
+              <tbody>
+                {list.items.map((r:any)=>(
+                  <tr key={r.id}>
+                    <td>{r.report_code}<br/><small>{r.presentation?.recipient||'—'}</small></td>
+                    <td>{kinds[r.kind as Kind]}<br/><small>{r.scope?.label}</small></td>
+                    <td>{num(r.totals?.total,0)} / <span className="rp-bad">{num(r.totals?.failed,0)}</span></td>
+                    <td>{time(r.created_at)}</td>
+                    <td><a href={`#report?periodic=${r.id}`}>查看与导出</a></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!list.total&&(
+            <div className="rp-empty-archive">
+              <p className="rp-footnote">当前筛选下暂无归档报告。可先在“统计分析与报告编制”页签选择周期或工单核对数据，再生成归档。</p>
+              <Button onClick={()=>setActiveTab('workbench')}>前往统计与编制</Button>
+            </div>
+          )}
+          <div className="rp-actions">
+            <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
+            <span>{page} / {Math.max(1,Math.ceil(list.total/20))}</span>
+            <Button disabled={page*20>=list.total} onClick={()=>setPage(page+1)}>下一页</Button>
+            {(showLegacy||legacy.length>0)&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}
+          </div>
+          {showLegacy&&(
+            <div>
+              {legacy.length?legacy.map(r=><p key={r.id}><a href={`#report?id=${r.id}`}>{r.report_code||r.id}</a> · {time(r.created_at)}</p>):<p>暂无旧版归档。</p>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
-export function ReportingView(props:Props){const id=props.params?.get('periodic');return id?<FrozenView api={props.api} id={id}/>:<LegacyReport api={props.api} data={props.data} user={props.user} params={props.params!} refresh={props.refresh!}/>;}
-function FrozenView({api,id}:{api:ApiClient;id:string}){const [s,setS]=useState<Snapshot|null>(null),[error,setError]=useState(''),[progress,setProgress]=useState('');useEffect(()=>{let live=true;setS(null);void api.request<Snapshot>(`/reporting/reports/${encodeURIComponent(id)}`).then(r=>{if(live)setS(r);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[api,id]);async function download(format:'pdf'|'png'){if(!s)return;setProgress('准备导出…');setError('');try{await exportReport(s,format,setProgress);}catch(e){setError((e as Error).message);}finally{setProgress('');}}return <div className="rp"><PageTitle title="质量检测报告" subtitle={s?.report_code||'读取报告快照…'} actions={<><a href="#reports">返回报告管理</a><Button disabled={!s||!!progress} onClick={()=>void download('png')}>导出拼接长图</Button><Button primary disabled={!s||!!progress} onClick={()=>void download('pdf')}>导出 PDF</Button></>}/>{error&&<div className="rp-error" role="alert">{error}</div>}{progress&&<p role="status">{progress}</p>}{s&&<><div className="rp-conclusion"><strong>已归档 · {kinds[s.scope.kind]}</strong><p>{s.scope.label} · 生成于 {time(s.captured_at)} · 共 {planPages(s).length} 页</p><small>导出使用本份固定快照。长图自动按5页分段拼接，多段打包下载。</small></div><Preview snapshot={s}/></>}</div>;}
+
+export const ReportingAnalytics=ReportingReports;
+
+export function ReportingView(props:Props){
+  const id=props.params?.get('periodic');
+  return id?<FrozenView api={props.api} id={id}/>:<LegacyReport api={props.api} data={props.data} user={props.user} params={props.params!} refresh={props.refresh!}/>;
+}
+
+function FrozenView({api,id}:{api:ApiClient;id:string}){
+  const [s,setS]=useState<Snapshot|null>(null),[error,setError]=useState(''),[progress,setProgress]=useState('');
+  useEffect(()=>{
+    let live=true;setS(null);
+    void api.request<Snapshot>(`/reporting/reports/${encodeURIComponent(id)}`).then(r=>{if(live)setS(r);}).catch(e=>{if(live)setError(e.message);});
+    return()=>{live=false;};
+  },[api,id]);
+  async function download(format:'pdf'|'png'){
+    if(!s)return;
+    setProgress('准备导出…');setError('');
+    try{await exportReport(s,format,setProgress);}catch(e){setError((e as Error).message);}finally{setProgress('');}
+  }
+  return (
+    <div className="rp">
+      <PageTitle title="质量检测报告" subtitle={s?.report_code||'读取报告快照…'} actions={<><a href="#reports?tab=archived">返回已归档报告</a><Button disabled={!s||!!progress} onClick={()=>void download('png')}>导出拼接长图</Button><Button primary disabled={!s||!!progress} onClick={()=>void download('pdf')}>导出 PDF</Button></>}/>
+      {error&&<div className="rp-error" role="alert">{error}</div>}
+      {progress&&<p role="status">{progress}</p>}
+      {s&&(
+        <>
+          <div className="rp-conclusion">
+            <strong>已归档 · {kinds[s.scope.kind]}</strong>
+            <p>{s.scope.label} · 生成于 {time(s.captured_at)} · 共 {planPages(s).length} 页</p>
+            <small>导出使用本份固定快照。长图自动按5页分段拼接，多段打包下载。</small>
+          </div>
+          <Preview snapshot={s}/>
+        </>
+      )}
+    </div>
+  );
+}

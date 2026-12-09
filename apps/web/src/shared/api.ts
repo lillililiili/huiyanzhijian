@@ -1,4 +1,5 @@
 import { enabledMetrics, isAllMetricsEnabled } from "./metricScope";
+import { formatDisplayUnit, formatNominal, roundDecimalString } from "./numericFormat";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code: string, readonly requestId = "") { super(message); }
@@ -46,6 +47,36 @@ export class ApiClient {
     if(path === '/auth/logout'){this.csrf='';this.identity='';}
     return value.data as T;
   }
+  async requestBlob(path: string, signal?: AbortSignal, timeoutMs = 20000): Promise<Blob> {
+    let response: Response;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, timeoutMs);
+    try {
+      const scopeHeaders: Record<string, string> = isAllMetricsEnabled() ? {} : { "X-Enabled-Metrics": enabledMetrics().join(",") };
+      response = await this.send.call(globalThis, `/api/v1${path}`, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: scopeHeaders,
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new ApiError("图像读取请求未完成，请重试", 0, "NETWORK_ERROR");
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
+    }
+    if (!response.ok) {
+      const value = await response.json().catch(() => null);
+      if (response.status === 401) this.onExpired();
+      throw new ApiError(value?.message || "抓拍图像暂不可读", response.status, value?.code || "EVIDENCE_NOT_FOUND", value?.request_id);
+    }
+    return response.blob();
+  }
   async all<T>(path: string): Promise<T[]> {
     const items: T[] = []; let after = "";
     do {
@@ -68,7 +99,7 @@ export interface Task { acquisition_source_task_id?:string|null; simultaneous_ta
 export interface Catalog { product_specification: Specification[]; device: Device[]; recipes: Recipe[]; inspection_process: { id: string; name: string }[]; production_line: { id: string; name: string }[]; specification_applicability: { specification_id: string; process_id: string; metric_code: string }[] }
 export interface RawRecord { task_id: string | null; device_id: string; record_id: string; sample_time: string; position_m: string | null; position_quality: string; data_status: string; data_environment: string; capture_sequence: string; recipe_version_id: string | null; values: { metric_code: string; value: string | null; unit: string; data_status: string; reason_code: string | null }[] }
 export interface BusinessContext { task_id:string; task_code:string; spool_id:string; spool_code:string; work_order_id:string; external_code:string; original_spool_id:string; original_work_order_id:string; original_spool_code:string; association_version:string }
-export interface Measurement { sheath_result?: {status:string;value:string|null;unit:string;method:string;validation_version:string;reason:string;pair:Record<string,unknown>|null}; task_id?:string|null; business_context?:BusinessContext|null; id: string; ingest_order: string; raw_payload: RawRecord; value: string | null; unit: string; metric_code: string; quality_result: string; evaluation_reason: string | null; receipt_status: string; eligibility: string; position_eligibility: string; received_at: string }
+export interface Measurement { sheath_result?: {status:string;value:string|null;unit:string;method:string;validation_version:string;reason:string;pair:Record<string,unknown>|null}; task_id?:string|null; business_context?:BusinessContext|null; has_image?:boolean; vendor_pic_path?:string|null; id: string; ingest_order: string; raw_payload: RawRecord; value: string | null; unit: string; metric_code: string; quality_result: string; evaluation_reason: string | null; receipt_status: string; eligibility: string; position_eligibility: string; received_at: string }
 export interface DeviceStatus { device_id: string; online: boolean; last_heartbeat_at: string; heartbeat_payload: { last_sample_time?: string | null; acquisition_state?: string } }
 export interface Workspace { catalog: Catalog; tasks: Task[]; spools: Spool[]; orders: WorkOrder[]; devices: DeviceStatus[] }
 export const emptyWorkspace: Workspace = { catalog: { product_specification: [], device: [], recipes: [], inspection_process: [], production_line: [], specification_applicability: [] }, tasks: [], spools: [], orders: [], devices: [] };
@@ -78,19 +109,17 @@ export const shortCode = (code: string) => Object.keys(codes).find(key => codes[
 export { labelTime, labelSecond } from "../live/displayTime";
 export const taskState: Record<string, string> = { CREATED: "待开始", RUNNING: "任务运行中", ENDED: "已结束", CANCELLED: "已取消" };
 export const quality: Record<string, string> = { PASS: "符合当前规则", FAIL: "超限", NOT_EVALUATED: "缺少有效判定依据" };
-const ruleNumber=(v:string|null)=>v===null?'—':v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
+const ruleNumber=(v:string|null)=>v===null?'—':formatNominal(v);
 export function trimNumber(value?: string | number | null, maxDecimals?: number): string {
   if (value === null || value === undefined || value === "") return "—";
-  const str = String(value).trim();
-  if (!/^-?\d+(\.\d+)?$/.test(str)) return str;
+  if (typeof value === "number" && !Number.isFinite(value)) return "—";
+  const str = typeof value === "number" && Object.is(value, -0) ? "0" : String(value).trim();
+  if (str === "") return "—";
+  if (!/^[+-]?\d+(\.\d+)?$/.test(str)) return str;
   if (typeof maxDecimals === "number" && str.includes(".")) {
-    const num = Number(str);
-    if (Number.isFinite(num)) {
-      const fixed = num.toFixed(maxDecimals);
-      return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
-    }
+    return formatNominal(roundDecimalString(str, maxDecimals));
   }
-  return str.includes(".") ? str.replace(/0+$/, "").replace(/\.$/, "") : str;
+  return formatNominal(str);
 }
 export function shieldStructureLabel(code?: string | null): string {
   if (!code) return "—";
@@ -163,7 +192,13 @@ export function deviceDisplayLabel(data: Workspace, id?: string | null): string 
   const d = data.catalog.device.find(item => item.id === id);
   return d?.name ? `${d.name}（${d.id}）` : id;
 }
-export function ruleText(rule: Rule) { const c = rule.comparison; return c ? (c.operator === "GE" ? `≥ ${ruleNumber(c.lower)}` : c.operator === "LE" ? `≤ ${ruleNumber(c.upper)}` : `${ruleNumber(c.lower)} ～ ${ruleNumber(c.upper)}`) : "仅采集"; }
+export function ruleText(rule: Rule, unit?: string | null) {
+  const c = rule.comparison;
+  if (!c) return "仅采集";
+  const base = c.operator === "GE" ? `≥ ${ruleNumber(c.lower)}` : c.operator === "LE" ? `≤ ${ruleNumber(c.upper)}` : `${ruleNumber(c.lower)} ～ ${ruleNumber(c.upper)}`;
+  const u = formatDisplayUnit(unit);
+  return u ? `${base} ${u}` : base;
+}
 // Keep keys for unknown outcomes; an explicit changed command gets a new key.
 export class Commands {
   private keys = new Map<string, string>();

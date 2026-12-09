@@ -10,7 +10,8 @@ import { DataTable } from '../ui/DataTable';
 import { HashLink } from '../ui/HashLink';
 import { Modal } from '../ui/Modal';
 import { toast } from '../ui/Toast';
-import { names, taskState, labelTime, trimNumber, type Workspace, type Person, type ApiClient } from './api';
+import { names, taskState, labelTime, type Workspace, type Person, type ApiClient } from './api';
+import { formatDisplayUnit, formatMeasured, formatMeter, formatStatMean, minDecimalsForUnit } from '../shared/numericFormat';
 import { formatAlarmActor } from './alarmTypes';
 import { shortIdText } from './ShortIdCopy';
 import { isMetricEnabled } from '../shared/metricScope';
@@ -169,7 +170,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
       report.snapshot_hash,
       spool?.spool_code || report.spool_id,
       order?.external_code || report.work_order_id || '—',
-      `${report.coverage_snapshot?.total_covered_meters || '—'}m`,
+      report.coverage_snapshot?.total_covered_meters != null ? `${formatMeter(report.coverage_snapshot.total_covered_meters, 3)} m` : '—',
       report.coverage_snapshot?.total_records || 0,
       report.coverage_snapshot?.valid_records || 0,
       qualityVerdictMeta[report.final_result]?.label || report.final_result,
@@ -733,10 +734,10 @@ export function ReportLiveView({ api, data, params }: PageProps) {
             <tr>
               <th>覆盖全长</th>
               <td>
-                {report.coverage_snapshot?.total_covered_meters ? `${report.coverage_snapshot.total_covered_meters} m` : '—'}
+                {report.coverage_snapshot?.total_covered_meters != null ? `${formatMeter(report.coverage_snapshot.total_covered_meters, 3)} m` : '—'}
                 {report.coverage_snapshot?.start_position_m != null && report.coverage_snapshot?.end_position_m != null && (
                   <span className="muted small" style={{ marginLeft: 6 }}>
-                    ({report.coverage_snapshot.start_position_m}m ~ {report.coverage_snapshot.end_position_m}m)
+                    ({formatMeter(report.coverage_snapshot.start_position_m, 3)} m ~ {formatMeter(report.coverage_snapshot.end_position_m, 3)} m)
                   </span>
                 )}
               </td>
@@ -784,24 +785,32 @@ export function ReportLiveView({ api, data, params }: PageProps) {
             </thead>
             <tbody>
               {statsList.length > 0 ? (
-                statsList.map(s => (
+                statsList.map(s => {
+                  const minDec = minDecimalsForUnit(s.unit);
+                  const dispUnit = formatDisplayUnit(s.unit);
+                  const frozenRate = s.compliance_rate === null || s.compliance_rate === undefined ? null : Number(s.compliance_rate);
+                  const rateDisplay = frozenRate !== null && Number.isFinite(frozenRate)
+                    ? `${frozenRate.toFixed(2)}%`
+                    : (s.compliance_rate === null ? '—' : String(s.compliance_rate));
+                  return (
                   <tr key={s.metric_code}>
                     <td><strong>{names[s.metric_code] || s.metric_code}</strong></td>
-                    <td>{s.unit}</td>
+                    <td>{dispUnit}</td>
                     <td>{s.valid_samples} / {s.total_samples}</td>
                     <td style={{ color: s.failed_samples > 0 ? '#b91c1c' : '#0d824d', fontWeight: 600 }}>
                       {s.passed_samples} / {s.failed_samples}
                     </td>
-                    <td>{s.avg_value != null ? `${trimNumber(s.avg_value, 4)} ${s.unit}` : '—'}</td>
-                    <td>{s.min_value != null || s.max_value != null ? `${trimNumber(s.min_value, 4)} ～ ${trimNumber(s.max_value, 4)} ${s.unit}` : '—'}</td>
-                    <td>{s.compliance_rate===null?'—':typeof s.compliance_rate === 'number' ? `${s.compliance_rate}%` : s.compliance_rate}</td>
+                    <td>{s.avg_value != null ? `${formatStatMean(s.avg_value, 3, minDec)} ${dispUnit}` : '—'}</td>
+                    <td>{s.min_value != null || s.max_value != null ? `${formatMeasured(s.min_value, minDec)} ～ ${formatMeasured(s.max_value, minDec)} ${dispUnit}` : '—'}</td>
+                    <td>{rateDisplay}</td>
                     <td>
                       <Badge tone={s.verdict==='NOT_EVALUATED'?'amber':s.verdict === 'PASS' ? 'green' : 'red'}>
                         {s.verdict==='NOT_EVALUATED'?'缺少判定依据':s.verdict === 'PASS' ? '符合' : '超限'}
                       </Badge>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               ) : (
                 <tr>
                   <td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8' }}>暂无指标汇总数据，报告没有可绘制的统计图表。</td>

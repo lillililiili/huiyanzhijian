@@ -2,7 +2,9 @@ import {TaskActivityPanel} from './ActivityStatus';
 import {RecordFilterSwitch} from './RecordFilterSwitch';
 import {startVisiblePolling} from '../shared/refreshPolicy';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {type ApiClient,type Task,type Measurement,measurementJudgment,labelTime,specificationLabel} from './api';
+import {type ApiClient,type Task,type Measurement,measurementJudgment,labelTime,reasonDisplayLabel,specificationLabel} from './api';
+import {methodDisplayLabel} from './reporting/model';
+import {precisionHoverTitle} from '../shared/numericFormat';
 import {readTaskTrend} from './taskTrend';
 import {sheathAvailable,sheathStatus,sheathChartRows} from './sheathDisplay';
 import {compactDecimal,detectionLimit,formatMeasuredValue} from './detectionDisplay';
@@ -44,17 +46,18 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
  const pages=Math.max(1,Math.ceil(selected.length/size)),current=Math.min(page,pages-1),visible=selected.slice(current*size,(current+1)*size);
  const value=(r?:Measurement)=>r?formatMeasuredValue(r.sheath_result?.value):'—';
  const time=(s:string)=>labelTime(s);
- const pairText=(r:Measurement,k:string)=>String(r.sheath_result?.pair?.[k]??'—');
+ const pairText=(r:Measurement,k:string)=>{const raw=r.sheath_result?.pair?.[k];if(raw==null)return '—';if(k==='aMean'||k==='bMean')return formatMeasuredValue(String(raw));if(k==='delayMs')return compactDecimal(String(raw));if(k==='aAt'||k==='bAt')return labelTime(String(raw));return String(raw);};
  function exportCsv(){
-  const records=selected.map(r=>[r.id,task.task_code,task.current_spool_code||task.context_snapshot.spool_code,task.device_id,r.raw_payload.sample_time,r.received_at,sheathAvailable(r)?r.sheath_result!.value:null,'mm',sheathStatus(r),measurementJudgment(r),r.sheath_result?.reason||'未携带配对',pairText(r,'aMean'),pairText(r,'bMean'),pairText(r,'aAt'),pairText(r,'bAt'),pairText(r,'delayMs'),pairText(r,'syncRevision'),r.sheath_result?.method,r.sheath_result?.validation_version,asOf]);
-  downloadFile(`护套厚度-${task.task_code}.csv`,'\uFEFF'+[['记录ID','任务编号','盘号','设备','采样时间UTC','接收时间UTC','核对厚度','单位','配对状态','判定','原因','A均径mm','B均径mm','A采样时间','B采样时间','补偿ms','配置版本','方法','核对版本','快照截止UTC'],...records].map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
+  const deviceText=task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id;
+  const records=selected.map(r=>[r.id,task.task_code,task.current_spool_code||task.context_snapshot.spool_code,deviceText,labelTime(r.raw_payload.sample_time),labelTime(r.received_at),sheathAvailable(r)?formatMeasuredValue(r.sheath_result!.value):'','mm',sheathStatus(r),measurementJudgment(r),reasonDisplayLabel(r.sheath_result?.reason||'未携带配对'),pairText(r,'aMean')==='—'?'':pairText(r,'aMean'),pairText(r,'bMean')==='—'?'':pairText(r,'bMean'),pairText(r,'aAt')==='—'?'':pairText(r,'aAt'),pairText(r,'bAt')==='—'?'':pairText(r,'bAt'),pairText(r,'delayMs')==='—'?'':pairText(r,'delayMs'),pairText(r,'syncRevision')==='—'?'':pairText(r,'syncRevision'),r.sheath_result?.method?methodDisplayLabel(r.sheath_result.method):'',r.sheath_result?.validation_version||'',asOf?labelTime(asOf):'']);
+  downloadFile(`护套厚度-${task.task_code}.csv`,'\uFEFF'+[['记录ID','任务编号','盘号','设备','采样时间（北京时间）','接收时间（北京时间）','核对厚度','单位','配对状态','判定','原因','A均径mm','B均径mm','A采样时间（北京时间）','B采样时间（北京时间）','补偿ms','配置版本','方法','核对版本','快照截止（北京时间）'],...records].map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
  }
  return <>
   <div className="detection-overview">
    <section className="review-context" aria-label="任务与生产信息"><div className="review-context-heading"><div><span>检测任务</span><strong>{task.task_code}</strong></div><div className="review-context-badges"><TaskActivityPanel api={api} task={task} compact/></div></div><dl className="review-context-facts"><div><dt>当前盘号</dt><dd>{task.current_spool_code||task.context_snapshot.spool_code}</dd></div><div><dt>执行设备</dt><dd>{task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id}</dd></div><div><dt>工单编号</dt><dd>{task.current_order_code||task.context_snapshot.external_code}</dd></div><div><dt>线缆规格</dt><dd>{specificationLabel(task.context_snapshot.specification)}</dd></div></dl></section>
    <p className="review-footnote">同设备同时检测：护套厚度 ＋ 不圆度 · 独立任务、同步采样。{task.acquisition_source_task_id&&<HashLink route={`detection?metric=by&task=${task.acquisition_source_task_id}`}>查看同次不圆度检测 →</HashLink>}</p>
    <section className="review-kpis" aria-label="护套厚度关键结果">
-    <div className="review-kpi review-kpi-primary"><span>最近有效厚度</span><div className="review-kpi-value"><strong title={latest?.sheath_result?.value||undefined}>{value(latest)}</strong><span>mm</span></div><small>{latest?labelTime(latest.raw_payload.sample_time):loaded?'暂无有效配对':'正在读取'}</small></div>
+    <div className="review-kpi review-kpi-primary"><span>最近有效厚度</span><div className="review-kpi-value"><strong title={latest?.sheath_result?.value?precisionHoverTitle(latest.sheath_result.value,value(latest),'mm'):undefined}>{value(latest)}</strong><span>mm</span></div><small>{latest?labelTime(latest.raw_payload.sample_time):loaded?'暂无有效配对':'正在读取'}</small></div>
     <div className="review-kpi"><span>接收记录总数</span><div className="review-kpi-value"><strong>{loaded?rows.length:'—'}</strong><span>条</span></div><small>有效配对 {loaded?valid.length:'—'} 条 · 本任务完整记录</small></div>
     <div className="review-kpi"><span>最小厚度</span><div className="review-kpi-value"><strong>{value(min)}</strong><span>mm</span></div><small>{min?<button className="sheath-locate-btn" onClick={()=>setChosen(min)}>查看对应记录 →</button>:'暂无有效配对'}</small></div>
     <div className="review-kpi"><span>最大厚度</span><div className="review-kpi-value"><strong>{value(max)}</strong><span>mm</span></div><small>{max?<button className="sheath-locate-btn" onClick={()=>setChosen(max)}>查看对应记录 →</button>:'暂无有效配对'}</small></div>
@@ -84,7 +87,6 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
     {value:'FAIL',label:'超限',tone:'fail'},
    ]}/>
    <span className="muted">{busy?'正在查询…':`第${current+1}页 · ${visible.length}条`}</span>
-   <Button disabled={busy} onClick={()=>setRevision(v=>v+1)}>刷新查询</Button>
    <Button disabled={!loaded||busy||!!error||!selected.length} onClick={exportCsv}>导出筛选记录 CSV</Button>
   </>}>
    {filter&&!['available','PASS','FAIL'].includes(filter)&&<div className="row measurement-pagination"><label className="muted small">不可用原因 <select aria-label="护套配对筛选" disabled={busy} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}><option value="unavailable">全部不可用原因</option><option value="INVALID">配对校验失败</option><option value="UNAVAILABLE">未完成配对</option><option value="NOT_PROVIDED">未携带配对</option></select></label></div>}

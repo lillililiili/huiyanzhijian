@@ -50,7 +50,7 @@ export function ServerList({api,data,params,revision=0,kind,context,onAssign,sco
    </AdvancedFilters><Button primary type="submit">查询</Button><HashLink route={context?context.route+'?'+new URLSearchParams(context.params):base}>重置</HashLink>
   </form>
   {error&&<Note><span role="alert">查询失败：{error}</span></Note>}
-  <Panel core table title={isPlan?'批量计划列表':'线缆清单'} tools={<Button onClick={()=>setTick(v=>v+1)}>{isPlan?"刷新计划列表":"刷新线缆列表"}</Button>}>
+  <Panel core table title={isPlan?'批量计划列表':'线缆清单'} tools={!context?<Button onClick={()=>setTick(v=>v+1)}>{isPlan?"刷新计划列表":"刷新线缆列表"}</Button>:undefined}>
    {!value&&!error&&<Note>正在读取列表…</Note>}
    {value&&<><p>筛选内 {value.total} {isPlan?'个计划':'盘线缆'} · {isPlan?`有效执行项 ${value.active_items||0} · 失败项 ${value.failed_items||0}`:`关联任务 ${value.tasks||0} · 运行任务 ${value.running_tasks||0}`}</p>
     {value.items.length>0?<DataTable headers={isPlan?['计划','执行状态','申请盘 / 当前盘','有效项 / 移除','执行进度','失败项','创建时间','操作']:['线缆盘号','工单 / 规格','执行状态','任务进度','已分配检测项','创建时间','操作']} rows={value.items.map(r=>isPlan?
@@ -67,7 +67,7 @@ export function CableList(props:ProductionProps){
  async function open(kind:string,row?:any){setBusy(true);setError('');try{await (props.prepareForms||props.refresh)();setSelected(row||null);setModal(kind);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function reload(){await props.refresh();setRevision(v=>v+1);}
  const write=props.user.permissions.includes('task:write');
- return <><PageTitle title="线缆档案与追溯" subtitle="登记线缆身份，再按生产安排分配检测任务" actions={write&&<><Button primary disabled={busy} onClick={()=>void open('spool')}>登记线缆</Button><Button disabled={busy} onClick={()=>void open('task')}>创建检测任务</Button></>}/>{busy&&<Note>正在加载登记与任务表单…</Note>}{error&&<Note><span role="alert">{error}</span></Note>}<ServerList {...props} revision={revision} kind="spools" onAssign={write?r=>void open('task',r):undefined}/>
+ return <><PageTitle title="线缆档案与追溯" subtitle="登记线缆身份，再按生产安排分配检测任务" actions={write&&<Button primary disabled={busy} onClick={()=>void open('spool')}>登记线缆</Button>}/>{busy&&<Note>正在加载登记与任务表单…</Note>}{error&&<Note><span role="alert">{error}</span></Note>}<ServerList {...props} revision={revision} kind="spools" onAssign={write?r=>void open('task',r):undefined}/>
  {modal==='spool'&&<SpoolForm {...props} refresh={reload} close={()=>setModal('')}/>}{modal==='task'&&<TaskForm {...props} initialOrder={selected?.work_order_id} initialSpool={selected?.id} refresh={reload} close={()=>setModal('')}/>}
  </>;
 }

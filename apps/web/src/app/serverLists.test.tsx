@@ -37,7 +37,7 @@ test('out-of-range page keeps server total and offers first page without showing
 });
 test('sample summary preserves decimals and separates no samples from missing summary',async()=>{
  const summary={total:8,valid:6,invalid:2,failed:2,unevaluated:2,quarantined:0,latest_sample_at:'2026-10-26T00:00:00.123456Z',minimum:'9.9999999999',maximum:'12.5000000001',mean:'10.123456789123',unit:'%'} as SampleSummary;
- await render(<TaskSamples summary={summary}/>);expect(container.textContent).toContain('样本 8');expect(container.textContent).toContain('无效/缺测 2');expect(container.textContent).toContain('10.1235');expect(container.querySelector('[title*="10.123456789123"]')).not.toBeNull();expect(container.textContent).toContain('2026-10-26 08:00:00');expect(container.querySelector('[title*="2026-10-26 08:00:00.123456"]')).not.toBeNull();
+ await render(<TaskSamples summary={summary}/>);expect(container.textContent).toContain('样本 8');expect(container.textContent).toContain('无效/缺测 2');expect(container.textContent).toContain('9.9999999999 ～ 12.5000000001 %');expect(container.textContent).toContain('10.123');expect(container.querySelector('[title*="10.123456789123"]')).not.toBeNull();expect(container.textContent).toContain('2026-10-26 08:00:00');expect(container.querySelector('[title*="2026-10-26 08:00:00.123456"]')).not.toBeNull();
  await act(async()=>root.render(<TaskSamples/>));expect(container.textContent).toContain('暂不可用');expect(container.textContent).not.toContain('样本 0');
 });
 test('opening a list does not fetch all tasks, spools or work orders; form preparation does so on demand',async()=>{
@@ -45,5 +45,5 @@ test('opening a list does not fetch all tasks, spools or work orders; form prepa
  window.location.hash='#tasks';const all=vi.spyOn(ApiClient.prototype,'all').mockResolvedValue([]);
  vi.spyOn(ApiClient.prototype,'request').mockImplementation(async path=>path==='/auth/me'?{user:{id:'u',username:'admin',name:'test',factory_id:'f',permissions:['data:read','task:write']},csrf_token:'token'}:path==='/catalog'?emptyWorkspace.catalog:path==='/device-status'?[]:{items:[],total:0,page:1,spools:0,running:0,ended:0,waiting:0});
  await render(<LiveApp/>);expect(all).not.toHaveBeenCalled();
- await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='登记线缆')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('登记多盘线缆');
+ await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='新建检测任务')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('新建检测任务');
 });

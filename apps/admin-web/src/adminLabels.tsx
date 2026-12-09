@@ -162,6 +162,9 @@ export const auditActionNames: Record<string, string> = {
   TASK_END: '结束检测任务',
   TASK_CANCEL: '取消检测任务',
   TASK_REASSOCIATED: '更正任务关联盘号',
+  TASK_PRODUCTION_INFO_UPDATED: '补录任务生产与规格信息',
+  ODM_ORDER_AUTO_BOUND: '设备工单自动绑定任务',
+  SHEATH_HISTORY_LINKED: '关联历史护套厚度任务',
   ASSIGNMENT_ACK: '设备确认任务绑定',
   PLAN_CREATED: '创建批量检测计划',
   PLAN_ITEM_GENERATE: '按计划生成检测任务',
@@ -181,12 +184,14 @@ export const auditActionNames: Record<string, string> = {
   MANUAL_IMPORT_SUBMITTED: '提交人工导入数据',
   DEVICE_SESSION_OPEN: '建立设备通信连接',
   EDGE_SYNC_CONFIG_UPDATE: '更新边缘初始化配置',
+  PLATFORM_BUSINESS_RESET: '执行平台业务数据重置',
   ADMIN_COMMAND_REJECTED: '管理操作未通过校验',
 };
 
 export const auditResourceNames: Record<string, string> = {
   SESSION: '登录会话',
   ADMIN: '后台管理指令',
+  PLATFORM: '平台业务数据',
   USER: '用户账号',
   PLATFORM_CONFIG: '平台公共设置',
   USER_PREFERENCE: '个人显示偏好',
@@ -206,10 +211,24 @@ export const auditResourceNames: Record<string, string> = {
   PERIODIC_REPORT: '周期与工单质量报告',
   REPORT: '单项质量报告',
   MANUAL_IMPORT: '人工导入批次',
+  MEASUREMENT_IMPORT: '人工导入批次',
+  MES_OUTBOX: 'MES推送队列',
   DEVICE_SESSION: '设备通信连接',
   EDGE_SYNC_CONFIG: '边缘初始化配置',
   EDGE_SYNC: '边缘初始化配置',
 };
+
+export function formatAuditAction(code?: string | null): string {
+  if (!code) return '系统操作';
+  if (auditActionNames[code]) return auditActionNames[code];
+  return /^[A-Z0-9_]+$/.test(code) ? '系统记录变更' : code;
+}
+
+export function formatAuditResource(code?: string | null): string {
+  if (!code) return '—';
+  if (auditResourceNames[code]) return auditResourceNames[code];
+  return /^[A-Z0-9_]+$/.test(code) ? '业务对象' : code;
+}
 
 export function ingestionReasonLabel(code?: string | null): string {
   if (!code || code === 'NONE') return '正常';

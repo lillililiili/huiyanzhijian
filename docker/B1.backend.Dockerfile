@@ -10,6 +10,8 @@ COPY apps/platform/db ./db
 COPY apps/platform/config ./config
 RUN npm run build
 COPY contracts/devices/v1 /app/contracts/devices/v1
+RUN mkdir -p /var/lib/huiyan/evidence && chown -R node:node /var/lib/huiyan/evidence
 ENV CONTRACT_ROOT=/app/contracts
+ENV EVIDENCE_STORAGE_DIR=/var/lib/huiyan/evidence
 USER node
 CMD ["node", "dist/composition/supervisor.js"]

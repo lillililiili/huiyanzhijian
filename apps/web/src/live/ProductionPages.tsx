@@ -22,24 +22,26 @@ import {HashLink} from '../ui/HashLink';
 import {navigate} from '../app/hashRoute';
 import {TaskForm,SpoolForm,WorkOrderForm} from './TaskForms';
 import {names,taskState,labelTime,labelSecond,trimNumber,taskEndReasonLabel,deviceDisplayLabel,shortCode,specificationLabel,type ApiClient,type Commands,type Workspace,type Person,type Task} from './api';
+import {formatMeasuredValue} from './detectionDisplay';
+import {formatDisplayUnit,formatMeter,formatStatMean,minDecimalsForUnit} from '../shared/numericFormat';
 import {formatAlarmActor} from './alarmTypes';
 import './alarms.css';
 import {enabledMetricNames,enabledMetrics,isAllMetricsEnabled,isDeviceMetricEnabled,isDualGaugeEnabled,isMetricEnabled} from '../shared/metricScope';
 
 export type ProductionProps={api:ApiClient;commands:Commands;data:Workspace;user:Person;refresh:()=>Promise<void>;params:URLSearchParams;prepareForms?:()=>Promise<void>};
-const renderSampleDetail=(m:NonNullable<Task['measurements']>)=><div className="b3r3-samples"><div className="muted small">无效/缺测 {m.invalid} · 隔离 {m.quarantined}</div><div className="muted small" title={labelTime(m.latest_sample_at)}>最近：{labelSecond(m.latest_sample_at)}</div><div className="muted small">有效范围：{trimNumber(m.minimum)} ～ {trimNumber(m.maximum)} {m.unit||''} · 均值 {m.mean??'—'}</div></div>;
+const renderSampleDetail=(m:NonNullable<Task['measurements']>)=>{const minDec=minDecimalsForUnit(m.unit),u=formatDisplayUnit(m.unit);return <div className="b3r3-samples"><div className="muted small">无效/缺测 {m.invalid} · 隔离 {m.quarantined}</div><div className="muted small" title={labelTime(m.latest_sample_at)}>最近：{labelSecond(m.latest_sample_at)}</div><div className="muted small">有效范围：{formatMeasuredValue(m.minimum,minDec)} ～ {formatMeasuredValue(m.maximum,minDec)}{u?` ${u}`:''} · 均值 {formatStatMean(m.mean,3,minDec)}</div></div>;};
 const renderSampleCell=(m?:Task['measurements'])=>!m?<TaskSamples summary={m}/>:m.total===0?<span className="muted small">尚无采样</span>:<div><div>样本 <strong>{m.total}</strong> · 有效 {m.valid} · {m.failed?<strong className="text-red">超限 {m.failed}</strong>:'超限 0'}</div><details><summary className="muted small">查看范围与均值</summary>{renderSampleDetail(m)}</details></div>;
 export function ProductionTabs({active="tasks"}:{active?:string}){return <nav aria-label="任务视图" className="row b3-tabs"><a href="#tasks" aria-current={active==="tasks"?"page":undefined}>检测任务</a><a href="#tasks?view=plans" aria-current={active==="plans"?"page":undefined}>批量计划</a></nav>;}
-export function ProductionTasks(props:ProductionProps&{metric?:string;detectionView?:"ht";scopeSpec?:string;embedded?:boolean;context?:{route:string;params:Record<string,string>}}){
+export function ProductionTasks(props:ProductionProps&{metric?:string;detectionView?:"ht";scopeSpec?:string;embedded?:boolean;externalRevision?:number;context?:{route:string;params:Record<string,string>}}){
  const {data,api,commands,refresh,user,params,metric}=props;const [modal,setModal]=useState('');
  const [labelTask,setLabelTask]=useState<Task|null>(null);
  const [preparing,setPreparing]=useState(false),[prepareError,setPrepareError]=useState('');
  async function open(name:string){setPreparing(true);setPrepareError('');try{await (props.prepareForms||refresh)();setModal(name);}catch(e){setPrepareError((e as Error).message);}finally{setPreparing(false);}}
- const [revision,setRevision]=useState(0);const filter=new URLSearchParams(params);filter.delete('view');filter.delete('metric');filter.delete('id');filter.delete('tab');filter.delete('back');if(metric)filter.set('metric_code',metric);filter.set('limit','20');
+ const [revision,setRevision]=useState(0);const combinedRevision=revision+(props.externalRevision||0);const filter=new URLSearchParams(params);filter.delete('view');filter.delete('metric');filter.delete('id');filter.delete('tab');filter.delete('back');if(metric)filter.set('metric_code',metric);filter.set('limit','20');
  const grouped=props.context?.route==='workorders';
  const groupFilter=new URLSearchParams(filter);groupFilter.delete('page');groupFilter.delete('limit');groupFilter.sort();
- const singleRead=useRead<TaskListResult>(api,grouped?null:'/production/tasks?'+filter,revision,60000);
- const groupRead=useWorkOrderTasks(api,grouped?groupFilter.toString():null,revision);
+ const singleRead=useRead<TaskListResult>(api,grouped?null:'/production/tasks?'+filter,combinedRevision,60000);
+ const groupRead=useWorkOrderTasks(api,grouped?groupFilter.toString():null,combinedRevision);
  const {value,error}=grouped?groupRead:singleRead;
  const activityFor=useRunningActivities(api,value?.items||[]);
 
@@ -58,8 +60,8 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  const showMetricFilter=!metric&&(isAllMetricsEnabled()||Object.keys(activeMetricNames).length>1||Boolean(params.get('metric_code')));
  const showDeviceFilter=isAllMetricsEnabled()||deviceOptions.length>1||Boolean(params.get('device_id'));
  const showLineFilter=isAllMetricsEnabled()||lineOptions.length>1||Boolean(params.get('line_id'));
- return <>{!props.embedded&&<PageTitle title={metric?`${props.detectionView==='ht'?'护套厚度':names[metric]} · 选择任务`:'检测任务列表'} subtitle={props.detectionView==='ht'?"护套厚度独立任务；与不圆度同设备、同次采集，分别保存结果。":singleMetric?`任务独立编号；自动与手动共用${Object.values(activeMetricNames)[0]}任务流程。`:"任务独立编号，同盘可执行多项检测；自动与手动共用任务流程。"} actions={<><Button onClick={()=>void reload()}>刷新列表</Button>{write&&!metric&&<><Button disabled={preparing} onClick={()=>void open('order')}>新建工单</Button><Button disabled={preparing} onClick={()=>void open('spool')}>登记线缆</Button><Button primary disabled={preparing} onClick={()=>void open('task')}>新建检测任务</Button></>}</>}/>} {!metric&&!props.embedded&&<ProductionTabs/>}
- {preparing&&<Note>正在加载表单所需工单、线缆与设备…</Note>}{props.context&&<div className="row"><Note>当前范围：本工单；仅汇总符合筛选的任务。</Note><Button onClick={()=>void reload()}>刷新任务</Button></div>}<form key={params.toString()} className="filters" onSubmit={e=>{e.preventDefault();const q=new URLSearchParams();if(params.get('work_order_id'))q.set('work_order_id',params.get('work_order_id')!);new FormData(e.currentTarget).forEach((v,k)=>{if(String(v))q.set(k,String(v));});go(q);}}>
+ return <>{!props.embedded&&<PageTitle title={metric?`${props.detectionView==='ht'?'护套厚度':names[metric]} · 选择任务`:'检测任务列表'} subtitle={props.detectionView==='ht'?"护套厚度独立任务；与不圆度同设备、同次采集，分别保存结果。":singleMetric?`任务独立编号；自动与手动共用${Object.values(activeMetricNames)[0]}任务流程。`:"任务独立编号，同盘可执行多项检测；自动与手动共用任务流程。"} actions={<><Button onClick={()=>void reload()}>刷新列表</Button>{write&&!metric&&<Button primary disabled={preparing} onClick={()=>void open('task')}>新建检测任务</Button>}</>}/>} {!metric&&!props.embedded&&<ProductionTabs/>}
+ {preparing&&<Note>正在加载表单所需工单、线缆与设备…</Note>}<form key={params.toString()} className="filters" onSubmit={e=>{e.preventDefault();const q=new URLSearchParams();if(params.get('work_order_id'))q.set('work_order_id',params.get('work_order_id')!);new FormData(e.currentTarget).forEach((v,k)=>{if(String(v))q.set(k,String(v));});go(q);}}>
  <Field label="任务 / 盘号 / 工单 / 计划"><input name="q" defaultValue={params.get('q')||''} maxLength={128}/></Field>
  <Field label="执行状态"><select name="state" defaultValue={params.get('state')||''}><option value="">全部</option>{Object.entries(taskState).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>
  {showMetricFilter&&<Field label="检测项目"><select name="metric_code" defaultValue={params.get('metric_code')||''}><option value="">全部</option>{Object.entries(activeMetricNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>}
@@ -68,7 +70,7 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  {showLineFilter&&<Field label="产线"><select name="line_id" defaultValue={params.get('line_id')||''}><option value="">全部</option>{lineOptions.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></Field>}
  <Field label="创建方式"><select name="creation_source" defaultValue={params.get('creation_source')||''}><option value="">全部</option><option value="MANUAL">手动 / 计划</option><option value="AUTO">自动发现</option></select></Field>
  <DateTimeField name="from" label="创建起点（含）" value={params.get("from")}/><DateTimeField name="to" label="创建终点（不含）" value={params.get("to")}/></AdvancedFilters><button className="btn primary" type="submit">查询</button><HashLink route={props.context?props.context.route+'?'+new URLSearchParams(props.context.params):metric?`detection?metric=${props.detectionView||shortCode(metric)}`:'tasks'}>重置</HashLink></form>
- {(error||prepareError)&&<Note><span role="alert">{error||prepareError}</span></Note>}
+ {(error||prepareError)&&<Note><span role="alert">{error||prepareError}</span>{props.context&&<Button onClick={()=>void reload()}>重试</Button>}</Note>}
  {value?<><div className="row">筛选内 {value.total} 任务 · {value.spools} 盘 · 待开始 {value.waiting} · 任务运行中 {value.running} · 已结束 {value.ended}{(value as any).cancelled ? ` · 已取消 ${(value as any).cancelled}` : ''}</div>
  {grouped?<WorkOrderTaskGroups key={groupFilter.toString()} tasks={value.items} data={data} back={route+'?'+params} headers={taskHeaders} renderTask={renderTask} page={Number(params.get('page')||1)} pageChange={page=>{filter.set('page',String(page));go(filter);}}/>:<Panel core table title={metric?"选择要查看的任务":"检测任务"}><DataTable className="ux-task-table" headers={taskHeaders} rows={value.items.map(renderTask)}/></Panel>}
  {!grouped&&<div className="row"><Button disabled={value.page===1} onClick={()=>{filter.set('page',String(value.page-1));go(filter);}}>上一页</Button><span>第 {value.page} 页 / {Math.max(1,Math.ceil(value.total/20))} 页</span><Button disabled={value.page*20>=value.total} onClick={()=>{filter.set('page',String(value.page+1));go(filter);}}>下一页</Button></div>}</>:!error&&<Note>读取任务中…</Note>}
@@ -129,8 +131,8 @@ export function TaskProcess({api,task}: {api:ApiClient;task:Task}){
 <div><span className="process-label">所属计划</span><span>{value.plan?<HashLink route={`tasks?view=plans&plan=${value.plan.id}`}>{value.plan.name}</HashLink>:'独立任务'}</span><span className="muted small">创建方式：{task.creation_source==='AUTO'?'自动发现':'手动 / 计划'}</span></div>
 <div><span className="process-label">样本数量</span><strong>{value.measurements.total}</strong><span>有效 {value.measurements.valid} · 无效 {value.measurements.invalid}</span></div>
 <div><span className="process-label">样本判定</span><span>超限 <b className={Number(value.measurements.failed)?'text-red':''}>{value.measurements.failed}</b></span><span>隔离 {value.measurements.quarantined}</span></div>
-<div><span className="process-label">上报长度</span><span>{task.reported_length_m != null ? `${trimNumber(task.reported_length_m)} m` : '未上报'}</span><span className="muted small">{task.length_status==='REPORTED_UNVERIFIED'?'未校准':task.length_status==='COUNTER_CHANGED'?'计数段改变 / 倒退':'待采集端上报'}</span></div>
-<div className="process-wide"><span className="process-label">采样范围与时间</span><span>有效值范围：{value.measurements.minimum != null && value.measurements.maximum != null ? `${trimNumber(value.measurements.minimum, 4)} ～ ${trimNumber(value.measurements.maximum, 4)} ${unitStr}` : '暂无有效采样'}</span><span title={labelTime(value.measurements.latest_sample_at)}>最近采样：{labelSecond(value.measurements.latest_sample_at)}</span></div>
+<div><span className="process-label">上报长度</span><span>{task.reported_length_m != null ? `${formatMeter(task.reported_length_m)} m` : '未上报'}</span><span className="muted small">{task.length_status==='REPORTED_UNVERIFIED'?'未校准':task.length_status==='COUNTER_CHANGED'?'计数段改变 / 倒退':'待采集端上报'}</span></div>
+<div className="process-wide"><span className="process-label">采样范围与时间</span><span>有效值范围：{value.measurements.minimum != null && value.measurements.maximum != null ? `${formatMeasuredValue(value.measurements.minimum, minDecimalsForUnit(unitStr))} ～ ${formatMeasuredValue(value.measurements.maximum, minDecimalsForUnit(unitStr))} ${formatDisplayUnit(unitStr)}` : '暂无有效采样'}</span><span title={labelTime(value.measurements.latest_sample_at)}>最近采样：{labelSecond(value.measurements.latest_sample_at)}</span></div>
 </div><p className="muted small" style={{margin:'8px 0 0'}}>样本统计包含隔离记录并单列其数量；上报长度不替代有效覆盖。</p></Panel><DefectExamples api={api} task={task} key={task.id} failed={value.measurements.failed} total={value.measurements.total} context={`任务 ${task.task_code}`} onPreview={()=>setPreview(true)}/><Panel core title="任务状态生命周期（时间线）">
 <div className="alarm-stepper" style={{gridTemplateColumns:'repeat(3, 1fr)'}} aria-label="任务三阶段进度">
  {taskStages.map((st, idx) => {

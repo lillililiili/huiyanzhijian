@@ -8,6 +8,15 @@ type Cell={text:string;color:string;bg?:string;bold?:boolean};
 const display=(v:unknown)=>v&&typeof v==='object'&&'text' in v?String((v as Cell).text):String(v??'—');
 function stateOf(s:MetricStats){return s.failed?{color:C.red,label:'存在超限'}:s.invalid+s.unevaluated?{color:C.amber,label:'需核查'}:s.passed?{color:C.green,label:'记录符合'}:{color:C.gray,label:'无有效记录'};}
 function extremeColor(value:number|null|undefined,tasks:any[]){const r=commonRule(tasks);return value!=null&&r&&((r.lower!=null&&value<Number(r.lower))||(r.upper!=null&&value>Number(r.upper)))?C.red:C.ink;}
+function formatExtreme(value:number|null|undefined,tasks:any[]){
+ if(value==null||!Number.isFinite(value))return '—';
+ const base=num(value,3);
+ if(extremeColor(value,tasks)===C.red){
+  const r=commonRule(tasks);
+  if((r?.lower!=null&&num(Number(r.lower),3)===base)||(r?.upper!=null&&num(Number(r.upper),3)===base))return num(value,6);
+ }
+ return base;
+}
 type Panel={spool:any;tasks:any[];stats:MetricStats;series:NonNullable<Snapshot['taskSeries']>;label:string};
 type PeriodSlot={key:string;tick:string;label:string;total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;minimum:number|null;maximum:number|null;average:number|null};
 export type Page={type:'summary'|'matrix'|'metric'|'issues'|'tasks'|'sign';title:string;rows?:any[][];panels?:Panel[];rowPanels?:Panel[];periodSlots?:PeriodSlot[];showPeriodTrend?:boolean;metric?:MetricStats;first?:boolean;sign?:boolean;focus?:Panel;issueNote?:boolean;issueChartTotal?:number};
@@ -22,7 +31,7 @@ function matrixWidthsFor(count:number):number[]{if(count===4)return [135,99,99,9
 function combined(list:MetricStats[],metric:MetricStats):MetricStats{const s={...metric,total:0,valid:0,passed:0,failed:0,invalid:0,unevaluated:0,quarantined:0,minimum:null as number|null,maximum:null as number|null,average:null as number|null,sum:0};for(const r of list){for(const k of ['total','valid','passed','failed','invalid','unevaluated','quarantined'] as const)s[k]+=r[k];s.sum+=r.sum??(r.average??0)*r.valid;if(r.minimum!=null)s.minimum=s.minimum==null?r.minimum:Math.min(s.minimum,r.minimum);if(r.maximum!=null)s.maximum=s.maximum==null?r.maximum:Math.max(s.maximum,r.maximum);}s.average=s.valid?s.sum/s.valid:null;return s;}
 function panelsFor(s:Snapshot,m:MetricStats){return s.spools.map(spool=>{const tasks=s.tasks.filter(t=>t.spool_id===spool.id&&t.metric_code===m.metric_code&&(!s.taskStats.some(r=>r.task_id===t.id)||s.taskStats.some(r=>r.task_id===t.id&&groupKey(r)===groupKey(m))));const ids=new Set(tasks.map(t=>t.id));return {spool,tasks,label:spool.spool_code,stats:combined(s.taskStats.filter(r=>ids.has(r.task_id)&&groupKey(r)===groupKey(m)),m),series:(s.taskSeries||[]).filter(t=>ids.has(t.task_id)&&groupKey(t as any)===groupKey(m))};});}
 const panelHeight=(p:Panel)=>147+Math.max(0,lines(p.label,239,10,true).length-1)*14;
-const panelRows=(p:Panel[])=>p.map(p=>[p.label,{text:num(p.stats.minimum,3),color:extremeColor(p.stats.minimum,p.tasks),bold:extremeColor(p.stats.minimum,p.tasks)===C.red},{text:num(p.stats.average,3),color:C.ink},{text:num(p.stats.maximum,3),color:extremeColor(p.stats.maximum,p.tasks),bold:extremeColor(p.stats.maximum,p.tasks)===C.red},{text:num(p.stats.failed,0),color:p.stats.failed?C.red:p.stats.total?C.green:C.gray,bg:p.stats.failed?tint(C.red):undefined,bold:true},num(p.stats.total,0)]);
+const panelRows=(p:Panel[])=>p.map(p=>[p.label,{text:formatExtreme(p.stats.minimum,p.tasks),color:extremeColor(p.stats.minimum,p.tasks),bold:extremeColor(p.stats.minimum,p.tasks)===C.red},{text:num(p.stats.average,3),color:C.ink},{text:formatExtreme(p.stats.maximum,p.tasks),color:extremeColor(p.stats.maximum,p.tasks),bold:extremeColor(p.stats.maximum,p.tasks)===C.red},{text:num(p.stats.failed,0),color:p.stats.failed?C.red:p.stats.total?C.green:C.gray,bg:p.stats.failed?tint(C.red):undefined,bold:true},num(p.stats.total,0)]);
 function panelsHeight(p:Panel[]){let h=0;for(let i=0;i<p.length;i+=2)h+=Math.max(...p.slice(i,i+2).map(panelHeight))+(i?12:0);return h;}
 function commonRule(tasks:any[]){const rules=tasks.map(t=>t.rule_snapshot?.comparison);if(!rules.length||rules.some(r=>!r))return null;const norm=(c:any)=>JSON.stringify({op:c.operator||'',lo:c.lower==null?null:Number(c.lower),hi:c.upper==null?null:Number(c.upper)});const key=norm(rules[0]);return rules.every(r=>norm(r)===key)?rules[0]:null;}
 function limits(tasks:any[],u:string){const r=commonRule(tasks);return r?ruleText({comparison:r,approval_state:tasks.some(t=>t.rule_snapshot?.approval_state==='TEST_ONLY')?'TEST_ONLY':undefined},u):tasks.some(t=>t.rule_snapshot?.comparison)?'按任务冻结限值':'缺少判定规则';}
@@ -76,9 +85,9 @@ function periodRowsFor(slots:PeriodSlot[],tasks:any[]):any[][]{
  if(!active.length)return [['本周期无有效采样时段','—','—','—','0','0','—']];
  return active.map(sl=>[
   sl.label,
-  {text:num(sl.minimum,3),color:extremeColor(sl.minimum,tasks),bold:extremeColor(sl.minimum,tasks)===C.red},
+  {text:formatExtreme(sl.minimum,tasks),color:extremeColor(sl.minimum,tasks),bold:extremeColor(sl.minimum,tasks)===C.red},
   {text:num(sl.average,3),color:C.ink},
-  {text:num(sl.maximum,3),color:extremeColor(sl.maximum,tasks),bold:extremeColor(sl.maximum,tasks)===C.red},
+  {text:formatExtreme(sl.maximum,tasks),color:extremeColor(sl.maximum,tasks),bold:extremeColor(sl.maximum,tasks)===C.red},
   {text:num(sl.failed,0),color:sl.failed?C.red:C.green,bg:sl.failed?tint(C.red):undefined,bold:true},
   num(sl.valid,0),
   {text:rate({total:sl.total,valid:sl.valid,passed:sl.passed,failed:sl.failed,invalid:sl.invalid,unevaluated:sl.unevaluated,quarantined:0}),color:sl.failed?C.red:C.green,bold:!!sl.failed}
@@ -123,7 +132,7 @@ export function planPages(s:Snapshot):Page[]{
   const last=pages.at(-1)!,prev=pages.at(-2);if(s.presentation.trends&&pages.length-metricStart>1&&last.type==='metric'&&!last.panels?.length&&prev?.type==='metric'&&(prev.panels?.length||0)>1){let n=Math.min(2,prev.panels!.length-1);while(n>0&&!fits(prev.panels!.slice(-n),[...prev.panels!.slice(-n),...last.rowPanels!]))n--;if(n){const moved=prev.panels!.splice(-n);prev.rowPanels=prev.rowPanels!.filter(p=>!moved.includes(p));prev.rows=panelRows(prev.rowPanels);last.panels=moved;last.rowPanels=[...moved,...last.rowPanels!];last.rows=panelRows(last.rowPanels);}}
  }
  const affected=metricGroups(s).flatMap(m=>panelsFor(s,m)).filter(p=>p.stats.failed+p.stats.invalid+p.stats.unevaluated>0);
- const issues=affected.map(p=>{const ids=new Set(p.tasks.map(t=>t.id)),stats=s.taskStats.filter(r=>ids.has(r.task_id)&&groupKey(r)===groupKey(p.stats)) as any[];const start=stats.map(t=>t.first_failed_at).filter(Boolean).sort()[0],end=stats.map(t=>t.last_failed_at).filter(Boolean).sort().at(-1);return [p.label,metrics[p.stats.metric_code],start?`${time(start)}\n${time(end)}`:p.stats.failed?'见任务记录':'依据待核查',{text:`${num(p.stats.failed,0)} / ${num(p.stats.invalid+p.stats.unevaluated,0)}`,color:stateOf(p.stats).color,bg:tint(stateOf(p.stats).color),bold:true},`${num(p.stats.minimum,3)} – ${num(p.stats.maximum,3)} ${p.stats.unit}`,limits(p.tasks,p.stats.unit)];});
+ const issues=affected.map(p=>{const ids=new Set(p.tasks.map(t=>t.id)),stats=s.taskStats.filter(r=>ids.has(r.task_id)&&groupKey(r)===groupKey(p.stats)) as any[];const start=stats.map(t=>t.first_failed_at).filter(Boolean).sort()[0],end=stats.map(t=>t.last_failed_at).filter(Boolean).sort().at(-1);return [p.label,metrics[p.stats.metric_code],start?`${time(start)}\n${time(end)}`:p.stats.failed?'见任务记录':'依据待核查',{text:`${num(p.stats.failed,0)} / ${num(p.stats.invalid+p.stats.unevaluated,0)}`,color:stateOf(p.stats).color,bg:tint(stateOf(p.stats).color),bold:true},`${formatExtreme(p.stats.minimum,p.tasks)} – ${formatExtreme(p.stats.maximum,p.tasks)} ${p.stats.unit==='1'?'比值':p.stats.unit}`,limits(p.tasks,p.stats.unit)];});
  const allFailedPanels=s.presentation.trends?affected.filter(p=>p.stats.failed>0):[];
  const chartQueue=(allFailedPanels.length<=8?allFailedPanels:[...allFailedPanels].sort((a,b)=>b.stats.failed-a.stats.failed||(b.stats.maximum??0)-(a.stats.maximum??0)).slice(0,8)).slice();
  const issueRowCardH=(pair:Panel[])=>Math.max(...pair.map(p=>142+Math.max(0,lines(p.label,239,10,true).length-1)*14));

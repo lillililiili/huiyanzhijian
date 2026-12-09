@@ -4,7 +4,7 @@
 .live-page-content > .b3-tabs { margin-bottom:0; }
 .live-page-content .panel-body > .field + .row { margin-top:14px; }
 .live-page-content .core-panel-table > .row { padding:12px 0; }
-.page-tasks .live-page-content .panel-body > .field { max-width:560px; }
+.live-page-content .panel-body > .field { max-width:480px; }
 .live-page-content .panel-body > .note:first-child { margin-top:0; }
 .live-page-content .panel-body > .note + p { margin-top:14px; }
 .live-page-content .panel-body > p + p { margin-top:10px; }

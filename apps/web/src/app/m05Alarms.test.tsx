@@ -135,9 +135,9 @@ test('WP4.2: renders M05 workbench tabs, KPIs and alarm item with defect meters'
 
   // 3. 验证报警表格中的关键字段（编号、缺陷区段米数、采样点数、峰值）
   expect(container.textContent).toContain('ALR-TEST-001');
-  expect(container.textContent).toContain('2m ~ 3.5m');
+  expect(container.textContent).toContain('2 m ~ 3.5 m');
   expect(container.textContent).toContain('共包含 4 个超限测点');
-  expect(container.textContent).toContain('5 %');
+  expect(container.textContent).toContain('5.00 %');
 });
 
 test('WP4.2: operator can acknowledge alarm via one-click Ack', async () => {

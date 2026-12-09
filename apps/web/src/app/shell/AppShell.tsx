@@ -11,7 +11,7 @@ import { Icon } from "../../ui/Icon";
 import { Note } from "../../ui/Note";
 import { trapFocus, visibleFocusables } from "../../ui/focusTrap";
 import { breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
-import { businessGroupByKey, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, businessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
+import { businessGroupByKey, businessLinkActive, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, businessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
 import { isDualGaugeEnabled, sidebarMetricTagline } from "../../shared/metricScope";
 
 class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { message: string }> {
@@ -228,7 +228,7 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
             if(application === "business" && entry.type === "group" && entry.key === "system") return (!onLogout || session.role === "admin") ? <a className="nav-item" key="admin" href={applicationUrl('admin','settings')}><Icon name="settings"/><span>管理后台</span></a> : null;
             if (entry.type === "link") {
               if(entry.route==="workorders"&&!onLogout)return null;
-              const active = linkActive(entry.route, parsed.route);
+              const active = application === "business" ? businessLinkActive(entry.route, parsed.route) : linkActive(entry.route, parsed.route);
               return (
                 <HashLink key={entry.route} route={entry.route} className={active ? "nav-item active" : "nav-item"}>
                   <Icon name={entry.icon} />
@@ -237,6 +237,16 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
               );
             }
             const group = application === "business" ? businessGroupByKey(entry.key) : groupByKey(entry.key);
+            if (application === "business" && group.key === "detection" && group.items.length === 1) {
+              const [singleRoute, singleLabel] = group.items[0];
+              const singleActive = parsed.route === "detection";
+              return (
+                <HashLink key={singleRoute} route={singleRoute} className={singleActive ? "nav-item active" : "nav-item"}>
+                  <Icon name={group.icon} />
+                  <span>{singleLabel}</span>
+                </HashLink>
+              );
+            }
             const open = opened.has(group.key);
             const active = groupActive(group, parsed.route) && !(application === "business" && parsed.route === "trace");
             return (

@@ -35,15 +35,22 @@ test('area chart retains global zoom, gaps and server FAIL markers without rejud
  expect(option.series[0].areaStyle.color.colorStops).toHaveLength(2);
  expect(option.series[0].markLine.data).toEqual([{name:'规则上限 3 mm',yAxis:3}]);
 });
-test('unknown positions and raw precision remain visible and tooltip content is escaped',()=>{
- const record=point('1.2500000000');record.raw_payload.position_m=null;record.unit='<img>';
- const option:any=detectionTrendOption([record],'mm');
+test('unknown positions, stripped padding zeros, deep nonzero precision and escaped tooltip content work cleanly',()=>{
+ const padded=point('1.2500000000');padded.raw_payload.position_m=null;padded.unit='<img>';
+ const deep=point('1.2500000001');
+ const missing=point(null,'MISSING');
+ const option:any=detectionTrendOption([padded,deep,missing],'mm');
  expect(option.xAxis[0].type).toBe('time');
- const tooltip=option.tooltip.formatter([{dataIndex:0}]);
- expect(tooltip).toContain('1.2500000000');
- expect(tooltip).not.toContain('位置');
- expect(tooltip).toContain('.123456');
- expect(tooltip).toContain('&lt;img&gt;');
+ const tooltip0=option.tooltip.formatter([{dataIndex:0}]);
+ expect(tooltip0).toContain('1.25 &lt;img&gt;');
+ expect(tooltip0).not.toContain('1.2500000000');
+ expect(tooltip0).not.toContain('位置');
+ expect(tooltip0).toContain('.123456');
+ const tooltip1=option.tooltip.formatter([{dataIndex:1}]);
+ expect(tooltip1).toContain('1.2500000001 mm');
+ const tooltip2=option.tooltip.formatter([{dataIndex:2}]);
+ expect(tooltip2).toContain('<b>无效 / 缺测</b>');
+ expect(tooltip2).not.toContain('无效 / 缺测 mm');
  expect(option.series[0].markLine.data).toEqual([]);
 });
 

@@ -2,7 +2,7 @@ import {ImportConfiguration} from './ImportConfiguration';
 import {OdmSource} from './OdmSource';
 import {SheathDetection} from './SheathDetection';
 import {RecipesPage} from './RecipesPage';
-import {ReportingAnalytics as AnalyticsLivePage, ReportingReports as ReportsLivePage, ReportingView as ReportLiveView} from './reporting/ReportingPages';
+import {ReportingReports as ReportsLivePage, ReportingView as ReportLiveView} from './reporting/ReportingPages';
 
 import {taskDisplayLabel} from './ExecutionSummary';
 import {Specifications,ManagedDevices} from './CatalogPages';
@@ -110,9 +110,8 @@ export function LivePages(props:Props){
   if(route==="metrics")return <MetricDefinitions data={data} api={api} commands={commands} user={user} refresh={refresh}/>;
   if(route==="specs")return <Specifications {...props}/>;
   if(route==="recipes")return <RecipesPage api={api} commands={commands} data={data} user={user} refresh={refresh} params={params}/>;
-  if(route==="templates")return <><PageTitle title="报告管理"/><Note>此入口已移除。<HashLink route="reports">进入质量报告管理</HashLink></Note></>;
-  if(route==="analytics")return <AnalyticsLivePage data={data} user={user} api={api}/>;
-  if(route==="reports")return <ReportsLivePage api={api} data={data} user={user} params={params} refresh={refresh}/>;
+  if(route==="templates")return <><PageTitle title="报告管理"/><Note>此入口已移除。<HashLink route="reports">进入统计与质量报告</HashLink></Note></>;
+  if(route==="analytics"||route==="reports")return <ReportsLivePage api={api} data={data} user={user} params={params} refresh={refresh}/>;
   if(route==="report")return <ReportLiveView api={api} data={data} user={user} params={params} refresh={refresh}/>;
   const pending:Record<string,string>={
     users:'请前往管理后台维护用户账号、角色与工厂管辖权限。',

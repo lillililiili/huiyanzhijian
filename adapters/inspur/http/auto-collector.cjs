@@ -6,6 +6,7 @@ const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll}=require('./client.cjs');
 const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist}=require('./contract.cjs');
+const {syncRecordEvidence}=require('./image-sync.cjs');
 
 const MAX_INGEST_BODY_BYTES=1048576;
 const canonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
@@ -54,7 +55,7 @@ class AutoCollector {
     reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL
    );`);
-  this.profileChecked=false;
+  this.profileChecked=false;this.imageSupported=config.syncImages===true;this.runningImageSync=null;this.heartbeatInFlight=false;this.db.exec('CREATE TABLE IF NOT EXISTS evidence_sync(id TEXT PRIMARY KEY,state TEXT NOT NULL,detail TEXT,next_retry_ms INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);');try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN next_retry_ms INTEGER NOT NULL DEFAULT 0');}catch{}
   this.lastHeartbeatAt=0;
   this.instrumentState='UNKNOWN';
   this.timer=null;
@@ -109,7 +110,7 @@ class AutoCollector {
    const profile=await this.platform('/ingestion/profile');
    insist(profile.data_environment===c.environment,'VENDOR_ENVIRONMENT_MISMATCH');
    const device=profile.devices.find(d=>d.device_id===c.deviceId);
-   insist(device?.raw_schema_versions.includes(schemas[c.metric]),'VENDOR_RAW_VERSION_NOT_REGISTERED');
+   insist(device?.raw_schema_versions.includes(schemas[c.metric]),'VENDOR_RAW_VERSION_NOT_REGISTERED');this.imageSupported=c.syncImages!==false&&Boolean(device?.image_supported||c.syncImages===true);
    this.profileChecked=true;
   }
   let clientSessionId=forceNew?null:this.getMeta('client_session_id');
@@ -268,13 +269,14 @@ class AutoCollector {
   };
  }
 
- async pollOnce(nowMs=Date.now()){
+ async pollOnce(nowMs=Date.now(),options={}){
   const c=this.config;
+  const backgroundImages=Boolean(options&&options.backgroundImages);
   await this.ensureSession(false);
 
   // First flush any previously queued PENDING records from an interrupted run.
   if(Number(this.db.prepare("SELECT count(*) AS n FROM outbox WHERE state='PENDING'").get().n||0)>0){
-   await this.drain();
+   await this.drain({backgroundImages});
   }
 
   const window=this.computeWindow(nowMs);
@@ -423,7 +425,7 @@ class AutoCollector {
   const prevWatermark=Number(this.getMeta('watermark_ms')||'0');
   if(safeEndMs>prevWatermark)this.setMeta('watermark_ms',String(safeEndMs));
 
-  const states=await this.drain();
+  const states=await this.drain({backgroundImages});
 
   // Optional idle finish if configured (idleFinishMs > 0).
   let idleFinishedTaskId=null;
@@ -460,7 +462,7 @@ class AutoCollector {
   };
  }
 
- async drain(){
+ async drain(options={}){
   for(;;){
    const candidates=this.db.prepare("SELECT * FROM outbox WHERE state='PENDING' ORDER BY rowid LIMIT 50").all();
    if(!candidates.length)break;
@@ -501,7 +503,43 @@ class AutoCollector {
    }
    if(retry)break;
   }
-  return this.db.prepare('SELECT state,count(*) AS count FROM outbox GROUP BY state').all();
+  if(options&&options.backgroundImages){this.scheduleBackgroundImageSync();}else{await this.syncPendingImages();}return this.db.prepare('SELECT state,count(*) AS count FROM outbox GROUP BY state').all();
+ }
+
+ scheduleBackgroundImageSync(){
+  if(this.stopped||this.runningImageSync||this.config.syncImages===false||!this.imageSupported)return;
+  this.runningImageSync=this.syncPendingImages({maxBatches:1}).catch(()=>{}).finally(()=>{this.runningImageSync=null;});
+ }
+
+ async syncPendingImages(options={}){
+  if(this.config.syncImages===false||!this.imageSupported)return;
+  const token=process.env[this.config.platformTokenEnv||'DEVICE_TOKEN']||this.config.platformToken;
+  if(!token)return;
+  let headers={};
+  try{headers=this.vendorHeaders();}catch{return;}
+  const nowMs=Date.now();
+  const maxBatches=options.maxBatches||Infinity;
+  let batchCount=0;
+  while(!this.stopped&&batchCount<maxBatches){
+   batchCount++;
+   const rows=this.db.prepare("SELECT o.id,o.line_id,o.source_json,o.payload,lb.binding_json FROM outbox o LEFT JOIN evidence_sync e ON e.id=o.id LEFT JOIN line_binding lb ON lb.line_id=o.line_id WHERE o.state='STORED' AND (e.state IS NULL OR (e.state='RETRYABLE' AND e.next_retry_ms<=?)) ORDER BY o.rowid LIMIT 50").all(nowMs);
+   if(!rows.length)break;
+   for(const row of rows){
+    if(this.stopped)break;
+    try{
+     const parsedPayload=JSON.parse(row.payload);
+     if(!parsedPayload?.record_id)continue;
+     let ruleSnapshot;
+     if(row.binding_json){try{const b=JSON.parse(row.binding_json);if(b&&typeof b==='object'&&'rule_snapshot' in b)ruleSnapshot=b.rule_snapshot;}catch{}}
+     const res=await syncRecordEvidence({baseUrl:this.config.baseUrl,platformUrl:this.config.platformUrl,platformToken:token,deviceId:this.config.deviceId,environment:parsedPayload.data_environment||this.config.environment,vendorHeaders:headers,imageHeaders:this.config.imageHeaders||{},record:parsedPayload,vendorRow:JSON.parse(row.source_json),ruleSnapshot,timeoutMs:Math.min(this.config.platformTimeoutMs||6000,6000),imageBaseUrl:this.config.imageBaseUrl,allowedImageHosts:this.config.allowedImageHosts});
+     this.db.prepare('INSERT INTO evidence_sync(id,state,detail,next_retry_ms,updated_at) VALUES(?,?,?,0,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=0,updated_at=EXCLUDED.updated_at').run(row.id,res.status,res.reason||res.evidence_id||null,new Date().toISOString());
+    }catch(e){
+     const state=e&&e.retryable===false?'FAILED':'RETRYABLE';
+     const nextRetry=state==='RETRYABLE'?Date.now()+30000:0;
+     this.db.prepare('INSERT INTO evidence_sync(id,state,detail,next_retry_ms,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=EXCLUDED.next_retry_ms,updated_at=EXCLUDED.updated_at').run(row.id,state,String(e?.message||'IMAGE_SYNC_ERROR').slice(0,200),nextRetry,new Date().toISOString());
+    }
+   }
+  }
  }
 
  start({intervalMs,heartbeatIntervalMs,onTick,onError}={}){
@@ -518,7 +556,7 @@ class AutoCollector {
    if(this.stopped)return;
    this.runningTick=(async()=>{
     try{
-     const res=await this.pollOnce();
+     const res=await this.pollOnce(Date.now(),{backgroundImages:true});
      if(onTick)await onTick(res);
     }catch(err){
      if(onError)await onError(err);
@@ -531,7 +569,10 @@ class AutoCollector {
   };
 
   this.heartbeatTimer=setInterval(()=>{
-   if(!this.stopped&&!this.runningTick)this.sendHeartbeat().catch(()=>{});
+   if(!this.stopped&&!this.heartbeatInFlight){
+    this.heartbeatInFlight=true;
+    this.sendHeartbeat().catch(()=>{}).finally(()=>{this.heartbeatInFlight=false;});
+   }
   },hbEvery);
   if(this.heartbeatTimer.unref)this.heartbeatTimer.unref();
 
@@ -543,6 +584,7 @@ class AutoCollector {
   if(this.timer){clearTimeout(this.timer);this.timer=null;}
   if(this.heartbeatTimer){clearInterval(this.heartbeatTimer);this.heartbeatTimer=null;}
   if(this.runningTick)await this.runningTick.catch(()=>{});
+  if(this.runningImageSync)await this.runningImageSync.catch(()=>{});
  }
 
  close(){

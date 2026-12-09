@@ -52,7 +52,8 @@
 - GAP只取buildWidth；单位UNKNOWN则INVALID/null。mm/cm/m显式转成平台mm，超出平台14位整数/10位小数能力标INVALID，不四舍五入到边界。
 - dataCreateTime和dataDate+dataTime是可选明确时间来源；createTime不代替采样时间。全部供应商时间、原始编号、图片路径、控制状态和公差均保留于vendor_record_json；不把控制状态解释为质量结论，不把公差改为平台规则。
 - 无来源质量字段，因此source_quality_result固定NOT_EVALUATED；由任务冻结规则判定。模拟器预设检出对比使用本地simulation_result，不能冒充设备上报PASS/FAIL。
-- 必填字段缺失/类型错误保留原文并标INVALID（缺ID或不可定位时间无法构造合法测点时明确拒绝，源队列保留）。缺失位置不补零；存在seat但没有外部位置段时以捕获会话作为技术段ID，平台位置资格仍为未验证，不代表连续覆盖或校准通过。模拟故障注入会故意输出null必填量，用于验证拒绝/无效处理，正常响应不这样生成。
+- 实测主字段（`GAP` 的 `buildWidth`、`OVERLAP` 的 `buildPercent`）缺失/类型错误保留原文并标 `INVALID`（`OVERLAP` 单缺 `buildPercent` 且其余几何值有效时标 `MISSING`；缺 ID 或不可定位采样时间时明确拒绝，源队列保留）。次要附属字段（`seat`、`coreSpeed`、`workTableTeam`、`customerNames`、`createTime`、`buildPicPath` 等）缺失或为 `null` 时记入 `raw.data.field_issues` 留痕，**不连坐作废有效的实测值**；缺失位置不补零，存 `position_m: null`（前台显示“未上报”）。存在 `seat` 但没有外部位置段时以捕获会话作为技术段 ID，平台位置资格仍为未验证，不代表连续覆盖或校准通过。
+- 异常抓拍图按需拉取（`image-sync.cjs`）：设备接口本身不返回合格/超限结论，采集器在记录 `STORED` 后对照当前任务冻结 `rule_snapshot` 精确比对，**仅对超限（`FAIL`）记录拉取并上传 HTTP 抓拍图**（合格与未判定记录跳过下载，防撑爆中心磁盘）；无法直链下载的目录路径或本地盘符自动跳过，前台回退至实测值比例对照图。
 - 模拟诊断数值场景使用20mm虚拟铜带；规格场景用当前规格几何值。coreSpeed/angle/coreDiameter/controlStatus的0仅是模拟占位，未宣称真实测量；不参与判定。没有图片输出时buildPicPath为空，不伪造现场实拍。
 - HTTP 200还必须code=200且success=true；count/分页完整性、重复ID、同ID异原文均校验。数据集分页途中改变会失败并保留队列，下次重试整个固定窗口。无法从文档保证供应商排序/迟到窗口，HW须补测；尚未作高吞吐容量验收。
 - ODM02：每页交给保存逻辑前，先核对剩余总数和应有页长；超出count或非末页不足limit明确停止，不把异常页交给处理程序。前面已保存的合法页保留，collect失败不开始本次上传。若厂家限制了有效页容量，须配置其确认的limit，不猜测偏移继续读取。
