@@ -45,5 +45,5 @@ test('opening a list does not fetch all tasks, spools or work orders; form prepa
  window.location.hash='#tasks';const all=vi.spyOn(ApiClient.prototype,'all').mockResolvedValue([]);
  vi.spyOn(ApiClient.prototype,'request').mockImplementation(async path=>path==='/auth/me'?{user:{id:'u',username:'admin',name:'test',factory_id:'f',permissions:['data:read','task:write']},csrf_token:'token'}:path==='/catalog'?emptyWorkspace.catalog:path==='/device-status'?[]:{items:[],total:0,page:1,spools:0,running:0,ended:0,waiting:0});
  await render(<LiveApp/>);expect(all).not.toHaveBeenCalled();
- await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='新建检测任务')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('新建检测任务');
+ await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='手工补录任务')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('手工补录任务');
 });
