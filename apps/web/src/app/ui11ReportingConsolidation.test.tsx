@@ -131,7 +131,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect((call[1] as any).kind).toBe("TASK_ORDER");
     expect((call[1] as any).line_id).toBe("RW-0001");
     expect(host.textContent).toContain("任务单 RW-0001");
-    expect(host.textContent).toContain("110kV 1×1000");
+    expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
     expect(host.textContent).toContain("1 个任务规格待确认");
   });
 
