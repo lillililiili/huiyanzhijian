@@ -155,7 +155,7 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
     });
 
     const allText = drawnTexts.join(" ");
-    expect(allText).toContain("按月均值与极值波动趋势");
+    expect(allText).toContain("按月均值与极值");
     expect(allText).toContain("分月统计明细");
     expect(allText).toContain("01月");
     expect(allText).toContain("12月");
@@ -186,7 +186,7 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
       expect(() => renderPage(snap, p, idx, pages.length)).not.toThrow();
     });
     const allText = drawnTexts.join(" ");
-    expect(allText).toContain("按日均值与极值波动趋势");
+    expect(allText).toContain("按日均值与极值");
     expect(allText).toContain("分日统计明细");
     expect(allText).toContain("2026-11-05");
     expect(allText).toContain("2026-11-28");
@@ -210,6 +210,6 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
     });
     const allText = drawnTexts.join(" ");
     expect(allText).toContain("分线缆统计");
-    expect(allText).not.toContain("按月均值与极值波动趋势");
+    expect(allText).not.toContain("按月均值与极值");
   });
 });

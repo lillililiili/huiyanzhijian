@@ -9,14 +9,14 @@ const specs=f('规格编号','多个用英文分号隔开；须先登记规格',
 const metric=f('检测项','搭盖率 / 铜丝间隙 / 不圆度 / 护套厚度','铜丝间隙');
 const taskFields=[f('工单编号','已有工单编号','WO-001'),f('线缆编号','此工单下已有线缆编号','P-001'),f('设备编号','已有设备编号；工序由设备确定','HY-JX-01'),f('配方版本ID','从引用资料下载中复制启用版本ID','请填写配方版本ID'),f('护套配方版本ID','双测径设备必填；一次生成不圆度和护套两个任务'),f('计划长度m','大于0的十进制数；订单计划量，不是采样位置','100')];
 export const importKinds:ImportKind[]=[
- {id:'spec',title:'线缆规格',group:'基础档案',permission:'catalog:write',destination:'specs',description:'新增或更新规格及适用工序。更新按完整一行替换；已有任务快照不变。',fields:[action,f('规格编号','唯一编号，最多64字','SP035-300'),f('规格名称','必填，最多128字','35kV 300平方线缆'),f('电压kV','35～220，最多3位小数','35'),f('截面积mm2','正数，最多4位小数','300'),f('芯数','1～1000整数','1'),f('屏蔽结构','铜带/铜丝/组合/无','铜丝'),f('启用','是或否','是'),f('线缆型号','可空'),f('客户编码','可空'),f('产品类型','可空'),f('说明','可空，最多2000字'),f('适用工序及检测项','工序ID:检测项，多组用分号；工序ID见引用资料','请填写工序ID:铜丝间隙'),reason]},
- {id:'recipe',title:'检测标准与配方',group:'质量配置',permission:'rules:write',destination:'recipes',description:'新增配方或为已有版本追加版本。更新会停用旧版本；已有任务的历史快照不随导入改变。',fields:[action,f('原版本ID','新增留空；更新须填当前配方版本ID'),f('配方编号','唯一编号；更新不能改编号','JX-001'),f('配方名称','必填','铜丝间隙标准'),metric,f('判定方式','上限/下限/区间','上限'),f('下限','下限或区间必填；上限判定留空'),f('上限','上限或区间必填；下限判定留空','3'),f('单位','搭盖率/不圆度用%；间隙/护套用mm','mm'),f('规格编号','分号分隔；空表示全部适用规格；护套必须一个'),f('护套标准厚度mm','仅护套填写，正数；下限必须等于此值×95%'),f('标准依据','标准编号、条款或已确认协议；必填','请填写依据条款'),reason]},
- {id:'recipe-state',title:'配方启停',group:'质量配置',permission:'rules:write',destination:'recipes',description:'逐版本启用或停用，不删除历史规则。',fields:[f('配方版本ID','从引用资料复制','请填写版本ID'),f('启用','是或否','是'),reason]},
- {id:'order',title:'工单与订单规格',group:'生产组织',permission:'task:write',destination:'workorders',description:'一个工单可关联多个规格。更新只调整规格集合，不改工单编号。',fields:[action,f('工单编号','唯一编号','WO-001'),specs]},
- {id:'spool',title:'线缆登记',group:'生产组织',permission:'task:write',destination:'trace',description:'向已有工单登记线缆，每条线缆明确一个规格。',fields:[f('工单编号','已有工单编号','WO-001'),f('线缆编号','同工单内不得重复','P-001'),f('规格编号','须属于此工单','SP035-300')]},
- {id:'spool-edit',title:'线缆编号与归组',group:'生产组织',permission:'task:write',destination:'trace',description:'按内部ID修改编号或主盘归组；有运行任务时不能调整归组。',fields:[f('线缆ID','从引用资料复制','请填写线缆ID'),f('线缆编号','新编号','P-002'),f('主盘ID','留空表示独立主盘；不能填自身'),reason]},
- {id:'task',title:'检测任务',group:'生产组织',permission:'task:write',destination:'tasks',description:'为已登记线缆分配设备与规则。双测径一行生成两个同步任务，不在导入时启动检测。',fields:taskFields},
- {id:'plan',title:'批量检测计划',group:'生产组织',permission:'task:write',destination:'tasks?view=plans',description:'相同计划名称的行合为一份草稿，最多50项；保存后到计划页生成任务。',fields:[f('计划名称','文件内同名归为一份计划','本周检测计划'),...taskFields]},
+ {id:'spec',title:'线缆规格',group:'基础档案',permission:'catalog:write',destination:'specs',description:'新增或更新规格；更新整行替换。',fields:[action,f('规格编号','唯一编号，最多64字','SP035-300'),f('规格名称','必填，最多128字','35kV 300平方线缆'),f('电压kV','35～220，最多3位小数','35'),f('截面积mm2','正数，最多4位小数','300'),f('芯数','1～1000整数','1'),f('屏蔽结构','铜带/铜丝/组合/无','铜丝'),f('启用','是或否','是'),f('线缆型号','可空'),f('客户编码','可空'),f('产品类型','可空'),f('说明','可空，最多2000字'),f('适用工序及检测项','工序ID:检测项，多组用分号；工序ID见引用资料','请填写工序ID:铜丝间隙'),reason]},
+ {id:'recipe',title:'检测标准与配方',group:'质量配置',permission:'rules:write',destination:'recipes',description:'新增配方或追加版本；追加会停用旧版本。',fields:[action,f('原版本ID','新增留空；更新须填当前配方版本ID'),f('配方编号','唯一编号；更新不能改编号','JX-001'),f('配方名称','必填','铜丝间隙标准'),metric,f('判定方式','上限/下限/区间','上限'),f('下限','下限或区间必填；上限判定留空'),f('上限','上限或区间必填；下限判定留空','3'),f('单位','搭盖率/不圆度用%；间隙/护套用mm','mm'),f('规格编号','分号分隔；空表示全部适用规格；护套必须一个'),f('护套标准厚度mm','仅护套填写，正数；下限必须等于此值×95%'),f('标准依据','标准编号、条款或已确认协议；必填','请填写依据条款'),reason]},
+ {id:'recipe-state',title:'配方启停',group:'质量配置',permission:'rules:write',destination:'recipes',description:'逐版本启用或停用。',fields:[f('配方版本ID','从引用资料复制','请填写版本ID'),f('启用','是或否','是'),reason]},
+ {id:'order',title:'工单与订单规格',group:'生产组织',permission:'task:write',destination:'workorders',description:'一个工单可含多个规格。',fields:[action,f('工单编号','唯一编号','WO-001'),specs]},
+ {id:'spool',title:'线缆登记',group:'生产组织',permission:'task:write',destination:'trace',description:'向已有工单登记线缆，每盘一个规格。',fields:[f('工单编号','已有工单编号','WO-001'),f('线缆编号','同工单内不得重复','P-001'),f('规格编号','须属于此工单','SP035-300')]},
+ {id:'spool-edit',title:'线缆编号与归组',group:'生产组织',permission:'task:write',destination:'trace',description:'修改编号或归组；有运行任务时不能改归组。',fields:[f('线缆ID','从引用资料复制','请填写线缆ID'),f('线缆编号','新编号','P-002'),f('主盘ID','留空表示独立主盘；不能填自身'),reason]},
+ {id:'task',title:'检测任务',group:'生产组织',permission:'task:write',destination:'tasks',description:'为线缆分配设备与规则；导入不启动检测。',fields:taskFields},
+ {id:'plan',title:'批量检测计划',group:'生产组织',permission:'task:write',destination:'tasks?view=plans',description:'同名计划合为一份草稿（≤50 项），到计划页生成任务。',fields:[f('计划名称','文件内同名归为一份计划','本周检测计划'),...taskFields]},
 ];
 export const headersFor=(k:ImportKind)=>['行类型',...k.fields.map(f=>f.label)];
 const metricMap:Record<string,string>={'搭盖率':'SHIELD_OVERLAP_RATE','铜丝间隙':'WIRE_GAP','不圆度':'OVALITY','护套厚度':'SHEATH_THICKNESS'};
@@ -110,5 +110,5 @@ export async function verifyImported(api:ApiClient,c:ImportCommand){
  else if(c.readback.field==='device_id')data=(Array.isArray(data)?data:data.items).find((x:any)=>x.device_id===id);
  else if(c.readback.field==='platform'||c.readback.field==='personal')data=data[c.readback.field];
  else if(Array.isArray(data))data=data.find(x=>x.id===id);
- if(!data)throw Error('写入已确认，但未找到回读对象；请到所属页面核对');return data;
+ if(!data)throw Error('已写入，但未找到记录，请到对应页面查看');return data;
 }

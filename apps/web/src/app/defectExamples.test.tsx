@@ -25,7 +25,7 @@ test('three metrics match their own abnormal direction',()=>{
 test('invalid, quarantine, pass, missing rule, wrong task/metric/unit and opposite direction have no image',()=>{
  const records=[{...record,quality_result:'PASS'},{...record,receipt_status:'QUARANTINED'},{...record,raw_payload:{...record.raw_payload,data_status:'INVALID'}},{...record,raw_payload:{...record.raw_payload,task_id:'another'}},{...record,metric_code:'WIRE_GAP'},{...record,unit:'mm'},{...record,value:'10'}];for(const r of records)expect(matchDefect(r,task).direction).toBeUndefined();
  expect(matchDefect(record).direction).toBeUndefined();expect(matchDefect(record,{...task,rule_snapshot:{...task.rule_snapshot,comparison:null}}).direction).toBeUndefined();
- const {t,r}=metricCase('WIRE_GAP');expect(matchDefect({...r,value:'2'},{...t,rule_snapshot:{...t.rule_snapshot,comparison:{operator:'GE',lower:'3',upper:null}}}).reason).toContain('不使用相反方向');
+ const {t,r}=metricCase('WIRE_GAP');expect(matchDefect({...r,value:'2'},{...t,rule_snapshot:{...t.rule_snapshot,comparison:{operator:'GE',lower:'3',upper:null}}}).reason).toContain('按超限方向绘图');
 });
 test('missing, empty and normal summaries invent no images or requests',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request');await render(<DefectExamples api={api} context="task"/>);expect(host.textContent).toContain('摘要暂不可用');
@@ -45,7 +45,7 @@ test('cursor crosses record25 to26; failed next page preserves old record',async
  await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);for(let i=0;i<24;i++)await click('下一条异常');await click('下一条异常');expect(document.body.textContent).toContain('offline');expect(document.body.textContent).toContain('记录ID：r24');await click('下一条异常');expect(document.body.textContent).toContain('9.26');expect(document.body.textContent).toContain('第 26 条');expect(request.mock.calls[2][0]).toContain('cursor=opaque%2Bcursor');
 });
 test('empty/error replies show no fabricated image and allow retry',async()=>{
- const api=new ApiClient();vi.spyOn(api,'request').mockRejectedValueOnce(Error('接口失败')).mockResolvedValueOnce(page([]));await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);expect(document.body.textContent).toContain('查询失败');expect(document.querySelector('img')).toBeNull();await click('重新查询');expect(document.body.textContent).toContain('没有有效');expect(document.querySelector('img')).toBeNull();
+ const api=new ApiClient();vi.spyOn(api,'request').mockRejectedValueOnce(Error('接口失败')).mockResolvedValueOnce(page([]));await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);expect(document.body.textContent).toContain('查询失败');expect(document.querySelector('img')).toBeNull();await click('重新查询');expect(document.body.textContent).toContain('无超限记录');expect(document.querySelector('img')).toBeNull();
 });
 test('history keeps the selected record and never loads a generic photograph',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request');const {t,r}=metricCase('WIRE_GAP');await render(<DefectExampleViewer api={api} task={t} record={r} context="历史记录" onClose={()=>{}}/>);expect(request).not.toHaveBeenCalled();expect(document.querySelector('img')).toBeNull();expect(document.querySelector('svg')!.getAttribute('aria-label')).toContain('铜丝间隙偏大');expect(document.body.textContent).toContain('0.0000000001 mm');
@@ -74,7 +74,7 @@ test('exact differences preserve tiny deviations and signs',()=>{
  expect(exactDistance('9.9999999999','10')).toBe('0.0000000001');expect(exactDistance('0','10')).toBe('10');expect(exactDistance('10.000','110.000')).toBe('100');expect(exactDistance('-2.50','1.5')).toBe('4');
 });
 test('legacy scalar records have no invented dimensions or silhouettes',()=>{
- const model=recordGraphic(record,task);expect(model.delta).toBe('0.0000000001');expect(model.geometry).toBeUndefined();expect(model.geometryReason).toContain('未提供局部尺寸');
+ const model=recordGraphic(record,task);expect(model.delta).toBe('0.0000000001');expect(model.geometry).toBeUndefined();expect(model.geometryReason).toContain('仅有数值，无尺寸或照片');
 });
 test('overlap visual uses exact observed widths and changes per record',async()=>{
  const a=observed({...record,value:'8'},{tape_width_mm:'20',overlap_width_mm:'1.6'},'sim-overlap-width-ratio.v1');const b=observed({...record,id:'r2',value:'5'},{tape_width_mm:'20',overlap_width_mm:'1'},'sim-overlap-width-ratio.v1');
@@ -85,7 +85,7 @@ test('wire gap and ovality geometry reflect observations rather than a large sto
  const oval=metricCase('OVALITY'),v=(200*4/76).toFixed(10);const t={...oval.t,rule_snapshot:{...oval.t.rule_snapshot,comparison:{operator:'LE',lower:null,upper:'8'}}};expect(recordGraphic(observed({...oval.r,value:v},{diameter_x_mm:'40',diameter_y_mm:'36'},'sim-legacy-percent-mean.v1'),t).geometry).toEqual({kind:'ovality',x:'40',y:'36'});
 });
 test('conflicting, incomplete or unknown method observation is not drawn',()=>{
- const r=observed({...record,value:'8'},{tape_width_mm:'20',overlap_width_mm:'1'},'sim-overlap-width-ratio.v1');expect(recordGraphic(r,task).geometry).toBeUndefined();expect(recordGraphic(r,task).geometryReason).toContain('冲突');
+ const r=observed({...record,value:'8'},{tape_width_mm:'20',overlap_width_mm:'1'},'sim-overlap-width-ratio.v1');expect(recordGraphic(r,task).geometry).toBeUndefined();expect(recordGraphic(r,task).geometryReason).toContain('不一致，未绘图');
  for(const algorithm of ['unknown','sim-overlap-width-ratio.v1'])expect(recordGraphic(observed(record,{tape_width_mm:'0'},algorithm),task).geometry).toBeUndefined();
 });
 test('reverse-direction limit draws its actual comparison without a contrary stock image',()=>{
@@ -133,7 +133,7 @@ test('reverse-direction limit draws its actual comparison without a contrary sto
  await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={simPhotoRecord} context="接口图像测试" onClose={()=>{}}/>));
  const simDialog=document.querySelector('[role=dialog]')!;
  expect(simDialog.textContent).toContain('接口归档图像');
- expect(simDialog.textContent).toContain('非现场相机实拍外观证明');
+ expect(simDialog.textContent).toContain('非实拍');
 
  // Simulate image fetch failure -> automatically falls back to numeric graphic without broken image
  const brokenPhotoRecord:Measurement={...r,id:'rec-photo-broken',value:'3.2000000000',has_image:true};
@@ -141,5 +141,5 @@ test('reverse-direction limit draws its actual comparison without a contrary sto
  const fallbackDialog=document.querySelector('[role=dialog]')!;
  expect(fallbackDialog.querySelector('img')).toBeNull();
  expect(fallbackDialog.querySelector('svg')).toBeTruthy();
- expect(fallbackDialog.textContent).toContain('抓拍图片暂不可读');
+ expect(fallbackDialog.textContent).toContain('抓拍图读取失败');
  });

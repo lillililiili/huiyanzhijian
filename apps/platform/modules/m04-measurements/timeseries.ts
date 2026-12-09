@@ -6,7 +6,7 @@ import {instantMicros} from '../../infrastructure/canonical';
 
 export type SampleReference={storage:'INFLUXDB';version:'ts01.1';point_id:string;content_hash:string};
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-const unavailable=()=>new ApiError(503,'TIMESERIES_UNAVAILABLE','不圆度历史采样存储不可用或数据校验失败，请稍后重试',[],'UNKNOWN');
+const unavailable=()=>new ApiError(503,'TIMESERIES_UNAVAILABLE','不圆度历史数据暂不可用，请稍后重试',[],'UNKNOWN');
 export function isSampleReference(v:any):v is SampleReference{return v?.storage==='INFLUXDB'&&v?.version==='ts01.1';}
 function configuration(){
  let token=process.env.OVALITY_INFLUX_TOKEN;

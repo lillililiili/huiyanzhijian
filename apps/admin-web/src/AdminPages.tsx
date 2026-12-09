@@ -231,7 +231,7 @@ function AuditEventDialog({
     snapshot_hash: '快照校验摘要',
     report_code: '报告编号',
     kind: '统计周期类型',
-    record_count: '纳入采样条数',
+    record_count: '采样条数',
     batch_name: '导入批次名称',
     total_rows: '总行数',
     inserted_count: '入库条数',
@@ -310,7 +310,7 @@ function AuditEventDialog({
       )}
 
       <details className="tech-raw-details" open={!hasStructuredDiff}>
-        <summary>展开技术排障原始记录（仅供运维核对）</summary>
+        <summary>原始记录（运维用）</summary>
         <pre className="admin-json">{format(r)}</pre>
       </details>
     </AdminReadDialog>
@@ -337,7 +337,7 @@ function BatchReceiptDialog({
   return (
     <AdminReadDialog
       title="数据接收详情"
-      subtitle="展示设备单次上报批次的接收时间、入库汇总与逐条校验结果"
+      subtitle="单次上报的接收与入库结果"
       onClose={onClose}
     >
       <div className="receipt-overview-card">
@@ -411,7 +411,7 @@ function BatchReceiptDialog({
           </div>
 
           {shownReceipts.length === 0 ? (
-            <Note>本批次全部记录均已正常入库，没有隔离、重复或拒收记录。</Note>
+            <Note>全部正常入库。</Note>
           ) : (
             <DataTable
               headers={['序号', '接收结果', '关联任务 / 盘号', '采集设备', '结果说明', '入库编号']}
@@ -477,7 +477,7 @@ function BatchReceiptDialog({
       )}
 
       <details className="tech-raw-details">
-        <summary>展开技术排障原始记录（仅供运维核对）</summary>
+        <summary>原始记录（运维用）</summary>
         <pre className="admin-json">{format(batch)}</pre>
       </details>
     </AdminReadDialog>
@@ -490,7 +490,7 @@ function Feedback({ error, loading }: { error: string; loading: boolean }) {
       <span role="alert">读取失败：{error}</span>
     </Note>
   ) : loading ? (
-    <Note>正在读取服务端数据…</Note>
+    <Note>加载中…</Note>
   ) : null;
 }
 
@@ -554,7 +554,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
   const query = queryFrom(params, ['q', 'status', 'limit', 'page'], prefs.pageSize),
     result = useRead<Result>(api, allowed ? '/admin/users?' + query : null, tick),
     options = useRead<any>(api, allowed ? '/admin/users/options' : null, tick);
-  if (!allowed) return <Note>当前账号没有账号管理权限。</Note>;
+  if (!allowed) return <Note>无账号管理权限。</Note>;
   const factoryName = (id: string) => {
     const f = options.value?.factories?.find((x: any) => x.id === id);
     return f ? f.name : id;
@@ -563,7 +563,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
     <>
       <PageTitle
         title="用户角色与权限"
-        subtitle={`当前工厂：${factoryName(user.factory_id)} · 账号变更留痕；权限调整自动撤销旧会话`}
+        subtitle={`工厂：${factoryName(user.factory_id)} · 改权限后旧会话失效`}
         actions={
           <Button primary disabled={!options.value} onClick={() => setEdit({})}>
             创建账号
@@ -642,7 +642,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
               ];
             })}
           />
-          {result.value.total === 0 && <Note>查询成功，没有匹配账号。</Note>}
+          {result.value.total === 0 && <Note>没有匹配账号。</Note>}
           <PageNav result={result.value} params={params} route="users" />
         </Panel>
       )}
@@ -715,7 +715,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
             <input name="reason" required maxLength={500} />
           </Field>
           <Note>
-            管理员：账号、设置、审计、日志及任务操作；操作员：任务操作与查询；只读：查询及个人偏好。每个工厂至少保留一名有效管理员。请勿在原因中填写密码或凭据。
+            管理员：全部功能；操作员：任务与查询；只读：仅查询。每个工厂至少保留一名管理员。原因中勿填密码。
           </Note>
         </Modal>
       )}
@@ -731,7 +731,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
               reset.version
             );
             setTick(tick + 1);
-            setNotice('密码已更新，目标账号旧会话已撤销。');
+            setNotice('密码已更新，旧会话已失效。');
           }}
         >
           <PasswordField />
@@ -750,7 +750,7 @@ function PasswordField() {
       <Field label="密码（12～128位，包含字母和数字）">
         <input name="password" type="password" required minLength={12} maxLength={128} autoComplete="new-password" />
       </Field>
-      <Note>仅保存加盐散列，不回显密码；请通过可信渠道向账号持有人交付。远程访问须使用HTTPS。</Note>
+      <Note>密码不回显，请私下告知本人。</Note>
     </>
   );
 }
@@ -768,7 +768,7 @@ export function AdminSettings({ api, commands, user }: Props) {
     <>
       <PageTitle
         title="系统设置与运行状态"
-        subtitle="平台标识按工厂保存；个人显示偏好按账号保存"
+        subtitle=""
         actions={<Button onClick={() => setTick(tick + 1)}>刷新状态与设置</Button>}
       />
       {notice && <Note>{notice}</Note>}
@@ -829,7 +829,7 @@ export function AdminSettings({ api, commands, user }: Props) {
               </div>
             </dl>
             <Note>
-              保存后立即更新平台标题和表格密度；新打开的管理列表使用默认条数，URL中的显式条数优先。原有业务列表分页规则、检测精度、阈值、配方和历史快照不受影响。
+              保存后立即生效，不影响检测数据和配方。
             </Note>
           </Panel>
         </>
@@ -866,15 +866,15 @@ export function AdminSettings({ api, commands, user }: Props) {
       )}
       <Panel core title="实时服务状态">
         <Feedback error={status.error} loading={!status.value && !status.error} />
-        {status.error && <Note>本次检查失败，API/数据库状态未知；不沿用上一次健康结论。</Note>}
+        {status.error && <Note>检查失败，状态未知。</Note>}
         {status.value && (
           <>
             <p className="muted small">检查时间：{labelSecond(status.value.checked_at)}</p>
             <DataTable
               headers={['服务组件', '当前状态', '说明']}
               rows={[
-                ['平台后端服务', <Badge tone="ok">运行正常</Badge>, '本次健康检查请求成功'],
-                ['业务数据库（PostgreSQL）', <Badge tone="ok">连接正常</Badge>, '本次只读查询检查成功'],
+                ['平台后端服务', <Badge tone="ok">运行正常</Badge>, '正常'],
+                ['业务数据库（PostgreSQL）', <Badge tone="ok">连接正常</Badge>, '正常'],
                 [
                   '区段分析进程',
                   <Badge
@@ -1113,15 +1113,15 @@ export function AdminEvents({ api, user, params }: Props) {
         title={logs ? '运行日志' : diag ? '采集诊断' : '操作审计'}
         subtitle={
           logs
-            ? '记录平台关键异常、慢请求与管理变更 · 保留最近 7 天（最多 100,000 条）'
+            ? '异常、慢请求和管理变更 · 保留 7 天'
             : diag
-              ? '核查设备每次上报数据的接收与入库结果 · 按任务单号或设备筛选仅匹配已入库记录'
-              : '记录人员与系统的关键业务变更 · 支持按条件筛选与导出当前页'
+              ? '设备每次上报的入库结果'
+              : '人员和系统的业务变更'
         }
       />
 
       {!allowed ? (
-        <Note>当前账号无权查询此记录。</Note>
+        <Note>无权查看。</Note>
       ) : (
         <>
           <form
@@ -1222,10 +1222,10 @@ export function AdminEvents({ api, user, params }: Props) {
               {logs && (
                 <Note>
                   {result.value.expired
-                    ? '查询时间已超过7天保留范围。'
+                    ? '超出 7 天保留期。'
                     : result.value.available?.earliest
-                      ? `当前工厂可查日志最早时间：${labelSecond(result.value.available.earliest)}。`
-                      : '当前工厂暂无运行日志记录；日志采集已启用。'}{' '}
+                      ? `最早可查：${labelSecond(result.value.available.earliest)}`
+                      : '暂无日志。'}{' '}
                   普通成功查询与设备心跳默认不落库；仅保留错误、慢请求及管理变更记录。
                 </Note>
               )}
@@ -1317,7 +1317,7 @@ export function AdminEvents({ api, user, params }: Props) {
                   )}
                 />
               )}
-              {result.value.total === 0 && <Note>查询成功，没有匹配记录。</Note>}
+              {result.value.total === 0 && <Note>没有匹配记录。</Note>}
               <PageNav result={result.value} params={params} route="audit" />
             </Panel>
           )}

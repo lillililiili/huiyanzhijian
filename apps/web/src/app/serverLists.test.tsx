@@ -32,7 +32,7 @@ test('late old filter response is ignored and failed query cannot show old rows'
 test('out-of-range page keeps server total and offers first page without showing fake data',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue({items:[],total:21,page:3,limit:20,as_of:'time'});
  await render(<ServerList kind="spools" api={api} data={emptyWorkspace} params={new URLSearchParams('page=3')}/>);
- expect(container.textContent).toContain('21 盘线缆');expect(container.textContent).toContain('当前页已无数据');expect([...container.querySelectorAll('button')].find(b=>b.textContent==='下一页')!.disabled).toBe(true);
+ expect(container.textContent).toContain('21 盘线缆');expect(container.textContent).toContain('本页无数据');expect([...container.querySelectorAll('button')].find(b=>b.textContent==='下一页')!.disabled).toBe(true);
  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='第一页')!.click());expect(window.location.hash).not.toContain('page=');
 });
 test('sample summary preserves decimals and separates no samples from missing summary',async()=>{

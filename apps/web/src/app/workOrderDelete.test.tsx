@@ -16,7 +16,7 @@ afterEach(async()=>{if(root)await act(async()=>root.unmount());container?.remove
 test('eligible list deletion requires a reason and calls real command then refresh',async()=>{
  const p=props(),run=vi.spyOn(p.commands,'run').mockResolvedValue({deleted:true});await render(p);await open();
  expect(document.querySelector('[role=dialog]')!.textContent).toContain(order.external_code);await submit('   ');expect(run).not.toHaveBeenCalled();expect(document.body.textContent).toContain('请填写删除原因');
- await submit();expect(run).toHaveBeenCalledWith('/work-orders/order-delete:delete',{reason:'重复录入'});expect(p.refresh).toHaveBeenCalled();expect(document.querySelector('[role=dialog]')).toBeNull();expect(container.textContent).toContain('后台操作审计已记录');
+ await submit();expect(run).toHaveBeenCalledWith('/work-orders/order-delete:delete',{reason:'重复录入'});expect(p.refresh).toHaveBeenCalled();expect(document.querySelector('[role=dialog]')).toBeNull();expect(container.textContent).toContain('工单已删除');
 });
 test('protected order cannot open delete; reason appears on hover or focus only',async()=>{
  const p=props();await render(p,{...order,can_delete:false,delete_block_reason:'已有当前或历史检测任务，不可删除'});
@@ -50,5 +50,5 @@ test('last row on page two returns to page one without dropping filters',async()
  const p=props('q=WO01&page=2');vi.spyOn(p.commands,'run').mockResolvedValue({deleted:true});await render(p);await open();await submit();expect(location.hash).toBe('#workorders?q=WO01&page=1');
 });
 test('save succeeded but workspace refresh failed is not reported as deletion failed',async()=>{
- const p=props();p.refresh.mockRejectedValue(new Error('offline'));vi.spyOn(p.commands,'run').mockResolvedValue({deleted:true});await render(p);await open();await submit();expect(container.textContent).toContain('工单已删除，但关联列表刷新失败');
+ const p=props();p.refresh.mockRejectedValue(new Error('offline'));vi.spyOn(p.commands,'run').mockResolvedValue({deleted:true});await render(p);await open();await submit();expect(container.textContent).toContain('工单已删除，列表刷新失败');
 });

@@ -84,10 +84,10 @@ export interface AlarmAggregateResult {
 }
 
 export const handlingStateMeta: Record<AlarmHandlingState, { label: string; tone: 'red' | 'amber' | 'blue' | 'green'; desc: string }> = {
-  PENDING: { label: '待确认', tone: 'red', desc: '新触发的超限缺陷段，等待操作员响应' },
-  PROCESSING: { label: '处置中', tone: 'amber', desc: '操作员已确认看到，正在排查原因与整改' },
-  HANDLED: { label: '待主管复核', tone: 'blue', desc: '已提交处置整改方案，等待质检主管复核' },
-  REVIEWED: { label: '已复核结案', tone: 'green', desc: '主管已审批闭环，整改归档' }
+  PENDING: { label: '待确认', tone: 'red', desc: '待确认' },
+  PROCESSING: { label: '处置中', tone: 'amber', desc: '排查处置中' },
+  HANDLED: { label: '待主管复核', tone: 'blue', desc: '待主管复核' },
+  REVIEWED: { label: '已复核结案', tone: 'green', desc: '已结案' }
 };
 
 export const severityMeta: Record<AlarmSeverity, { label: string; tone: 'red' | 'amber' | 'blue' | 'neutral' }> = {
@@ -180,7 +180,7 @@ export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
     role: '质量检测引擎',
     fromState: 'START',
     toState: 'PENDING',
-    pendingDesc: '连续超限采样自动合并，触发质量报警'
+    pendingDesc: '连续超限，生成报警'
   },
   {
     key: 'ACKNOWLEDGE',
@@ -189,7 +189,7 @@ export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
     role: '现场操作员',
     fromState: 'PENDING',
     toState: 'PROCESSING',
-    pendingDesc: '等待操作员确认收到报警，启动现场异常排查'
+    pendingDesc: '操作员确认'
   },
   {
     key: 'HANDLE',
@@ -198,7 +198,7 @@ export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
     role: '现场操作员 / 工艺员',
     fromState: 'PROCESSING',
     toState: 'HANDLED',
-    pendingDesc: '排查超限原因、落实纠正预防方案并登记处置意见'
+    pendingDesc: '查原因、登记处置'
   },
   {
     key: 'REVIEW',
@@ -207,7 +207,7 @@ export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
     role: '质检主管',
     fromState: 'HANDLED',
     toState: 'REVIEWED',
-    pendingDesc: '等待质检主管审核整改措施有效性，审批通过后闭环结案'
+    pendingDesc: '主管复核后结案'
   }
 ];
 

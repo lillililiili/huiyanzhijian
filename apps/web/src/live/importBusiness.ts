@@ -20,20 +20,20 @@ export function getBusinessImportKinds(raw?:string):ImportKind[]{
     x.label==='单位'?f(x.label,'按检测项自动确定，可留空；手填时须一致','mm','选填'):
     x.label==='规格编号'&&!hasSheath?f('规格编号','分号分隔；空表示全部适用规格'):x
    ).concat([f('原版本','更新时填写原配方版本，如V1.0；新增留空','','更新时必填')]);
-   description=hasSheath?'按手动配方页面同步规格适用检测项，再创建或追加标准版本。护套下限按标准厚度×95%计算，历史任务保持原快照。':'按手动配方页面同步规格适用检测项，再创建或追加标准版本；历史任务保持原快照。';
+   description=hasSheath?'创建或追加标准版本。护套下限 = 标准厚度 × 95%。':'创建或追加标准版本。';
   }
   if(k.id==='recipe-state')fields=[f('配方编号','配方与判定规则页面的编号','JX-001'),f('标准版本','明确指定启停的版本','V1.0'),...k.fields.filter(x=>x.label!=='配方版本ID')];
   if(k.id==='spool-edit'){
-   description='按工单编号和盘号修改线缆编号或归组；归并目标须为同规格独立主盘，有运行任务时不能调整归组。';
+   description='修改盘号或归组；有运行任务时不能改归组。';
    fields=[f('工单编号','要修改线缆所属工单','WO-001'),f('原线缆编号','修改前的盘号','P-001'),f('线缆编号','修改后的盘号','P-002'),f('主盘所属工单','归并目标主盘的工单；解除归并时与主盘编号一起留空','','归并时必填'),f('主盘编号','相同规格的独立主盘；解除归并时留空','','归并时必填'),...k.fields.filter(x=>x.label==='变更原因')];
   }
   if(k.id==='task'||k.id==='plan'){
    fields=k.id==='task'?execFields:[k.fields[0],...execFields];
-   if(k.id==='task'&&!hasDual)description='为已登记线缆分配设备与规则，不在导入时启动检测。';
+   if(k.id==='task'&&!hasDual)description='为线缆分配设备与规则；导入不启动检测。';
   }
   if(k.id==='order'){
    fields=[f('操作','新增：新工单；补充：向已有工单追加规格/线缆/任务，不移除原内容','新增'),f('工单编号','一个订单对应一个工单；相同编号多行自动归为同一工单','WO-001'),f('规格编号','已有规格编号；仅建工单可用分号；有线缆时一行一个规格','SP035-300'),f('线缆编号','填写则登记此盘；同工单同盘多行仅登记一次','P-001','选填'),...execFields.filter(x=>!['工单编号','线缆编号','规格编号'].includes(x.label)).map(x=>({...x,required:x.label.startsWith('护套')?'双测径设备必填':'分配任务时必填'}))];
-   description='按订单组织导入：一行对应一盘线缆的一台检测设备及所用标准。同工单可多规格、多盘、多设备；先建工单和线缆，再分配任务。规格和标准须先维护。';
+   description='一行 = 一盘线缆 + 一台设备 + 所用标准。规格和标准须先维护。';
   }
   return {...k,fields,description,business:true} as ImportKind;
  });
@@ -137,7 +137,7 @@ export function resolveBusinessCommand(c:BusinessCommand,commands:BusinessComman
 function same(a:any,b:any,numeric=false):boolean{if(a===b)return true;if(a===null||a===undefined||b===null||b===undefined)return false;if(Array.isArray(b))return Array.isArray(a)&&a.length===b.length&&b.every(x=>a.some(y=>same(y,x)));if(typeof b==='object')return Object.entries(b).every(([k,v])=>same(a[k],v,['lower','upper','nominal_thickness_mm'].includes(k)));if(typeof a==='number'||typeof b==='number'||numeric&&typeof a==='string'&&typeof b==='string'&&/^\d+(\.\d+)?$/.test(a)&&/^\d+(\.\d+)?$/.test(b))return Number(a)===Number(b);return false;}
 export async function verifyBusinessImport(api:ApiClient,c:BusinessCommand){
  const data=await verifyImported(api,c),b=c.resolved?.body||c.body;
- const expect=(actual:any,expected:any,label:string)=>{if(!same(actual,expected,['voltage_kv','conductor_area_mm2','core_count','护套标准值','任务 planned_length_m'].includes(label)))throw Error(`已写入，但${label}回读不一致，请到对应页面核对；不会重复提交已确认写入`);};
+ const expect=(actual:any,expected:any,label:string)=>{if(!same(actual,expected,['voltage_kv','conductor_area_mm2','core_count','护套标准值','任务 planned_length_m'].includes(label)))throw Error(`已写入，但${label}核对不一致，请到对应页面查看`);};
  if(c.kind==='spec')for(const k of ['code','name','voltage_kv','conductor_area_mm2','core_count','shield_structure','enabled','cable_model','customer_code','product_type','description','applicability'])expect(data[k],b[k],k);
  if(c.kind==='recipe'){for(const k of ['code','name','metric_code','unit','specification_ids','standard_reference'])expect(data[k],b[k],k);expect(data.rule_snapshot?.comparison,b.comparison,'判定上下限');if(b.nominal_thickness_mm)expect(data.rule_snapshot?.parameters?.nominal_thickness_mm,b.nominal_thickness_mm,'护套标准值');}
  if(c.kind==='recipe-state')expect(data.enabled,b.enabled,'配方启停');

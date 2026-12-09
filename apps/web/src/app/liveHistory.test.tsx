@@ -83,7 +83,7 @@ test("ended task summary uses complete records and focuses the latest server fai
   expect(container.querySelector('.review-sampling-line')?.textContent).toContain('有效 3');
   expect(container.querySelector('.review-result-pass strong')?.textContent).toBe('1 条');
   expect(container.querySelector('.review-result-fail strong')?.textContent).toBe('1 条');
-  expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect(container.textContent).not.toContain('未判定');
+  expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect((container.textContent||'').replace(container.querySelector('.review-data-help')?.textContent||'','')).not.toContain('未判定');
   expect(container.querySelector('.review-latest-failure')?.textContent).toContain('7.60 %');
   expect(container.querySelector('.review-latest-failure')?.textContent).toContain('接收：');
   await click("下一页");
@@ -103,9 +103,9 @@ test("pending records remain separate and an unjudged high value is not shown as
   const task={id:"task",task_code:"202610270001",state:"ENDED",metric_code:"OVALITY",device_id:"HY-BY-01",spool_id:"spool",context_snapshot:{spool_code:"线缆1号"},rule_snapshot:{comparison:null},data_environment:"SIMULATED"} as any;
   await render(<Measurements api={api} data={emptyWorkspace} task={task} params={new URLSearchParams()} live/>);
   await act(async()=>{await Promise.resolve();});
-  expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect(container.textContent).not.toContain('未判定');
+  expect(container.querySelector('.review-result-not_evaluated')).toBeNull();expect(container.textContent).toContain('未判定，见详情');
   expect(container.querySelector('.review-result-fail strong')?.textContent).toBe('0 条');
-  expect(container.querySelector('.review-latest-failure')?.textContent).toContain('暂无有效已存储的超限记录');
+  expect(container.querySelector('.review-latest-failure')?.textContent).toContain('无超限记录');
   expect(container.querySelector('.review-range')?.textContent).toContain('8.80 %');
   expect(container.querySelector('.review-latest-failure button')).toBeNull();
 });
@@ -144,7 +144,7 @@ test.each(['OVALITY','WIRE_GAP','SHIELD_OVERLAP_RATE'])('DET06 %s live full tren
  count=260;await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(size()).toBe(260);
  await click('暂停自动刷新');count=270;const reads=request.mock.calls.filter(([p])=>p.includes('limit=100')).length;
  await act(async()=>{await vi.advanceTimersByTimeAsync(6000);});expect(size()).toBe(260);expect(request.mock.calls.filter(([p])=>p.includes('limit=100'))).toHaveLength(reads);
- broken=true;await click('继续自动刷新');await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(size()).toBe(260);expect(container.textContent).toContain('保留上次成功读取的完整快照');
+ broken=true;await click('继续自动刷新');await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(size()).toBe(260);expect(container.textContent).toContain('显示上次结果');
  broken=false;await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(size()).toBe(270);
  await act(async()=>root.render(<Measurements api={api} data={emptyWorkspace} task={{...task,id:'other'}} params={new URLSearchParams()} live/>));expect(size()).toBe(1);
 });
@@ -262,7 +262,7 @@ test("measurement filter switch toggles between all records, anomalies (FAIL), a
   await act(async () => buttons[2].click());
   expect(requests.some(r => r.includes("task_id=task-001") && r.includes("quality=PASS"))).toBe(true);
   expect(buttons[2].getAttribute("aria-pressed")).toBe("true");
-  expect(container.textContent).toContain("已筛选：仅显示符合规则记录");
+  expect(container.textContent).toContain("仅显示符合记录");
 
   // Click 全部记录
   await act(async () => buttons[0].click());
@@ -288,7 +288,7 @@ test("zero failures and failed filter requests are distinct, and receipt totals 
   expect(request.mock.calls.some(([path])=>path.includes('limit=1&')&&!path.includes('quality='))).toBe(true);
   failRequest=true;
   await click('刷新');
-  expect(container.textContent).toContain('筛选查询失败');
+  expect(container.textContent).toContain('查询失败');
   expect(container.textContent).not.toContain('当前范围没有超限记录');
 });
 

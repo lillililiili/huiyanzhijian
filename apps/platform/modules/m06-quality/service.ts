@@ -133,7 +133,7 @@ export class QualityReportService {
         revision: 1,
         title: '高压电缆质量检验与追溯报告',
         signatory_label: '质检员 / 质检主管',
-        footer: '慧眼智检数字化质量追溯系统自动生成 · 工业级数据快照指纹防伪',
+        footer: '慧眼智检自动生成 · 数据快照防篡改',
         sections: { summary: true, metrics: true, defects: true, signatures: true },
         format_settings: { decimals: 3, units: { overlap_ratio: '%', wire_gap: 'mm', roundness: '%' } },
       };
@@ -643,7 +643,7 @@ export class QualityReportService {
         avg: m.avg_value,
         std_dev: m.std_dev,
         defective_meters: m.defective_meters,
-        compliance_rate: m.compliance_rate===null?'缺少判定依据':`${m.compliance_rate}%`,
+        compliance_rate: m.compliance_rate===null?'未判定':`${m.compliance_rate}%`,
         status: m.verdict,
       })),
       signatories: {

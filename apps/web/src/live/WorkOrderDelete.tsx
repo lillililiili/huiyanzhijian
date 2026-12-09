@@ -36,7 +36,7 @@ export function WorkOrderDelete({order,commands,disabled=false,onDeleted}:{
    setOpen(false);await onDeleted();
   }}>
    <p>工单：<strong>{order.external_code}</strong></p>
-   <Note>仅删除未关联线缆、检测任务或批量计划的平台空工单。提交时重新校验；删除后从列表移除，工单原信息及删除原因保留在后台操作审计。</Note>
+   <Note>只能删除没有线缆、任务和计划的空工单。</Note>
    <Field label="删除原因"><TextInput name="reason" aria-label="删除原因" required maxLength={1000} placeholder="例如：重复录入工单"/></Field>
   </Modal>}
  </>;

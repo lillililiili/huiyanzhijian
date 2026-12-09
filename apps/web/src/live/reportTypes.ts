@@ -136,7 +136,7 @@ export interface QualityCertificateExport {
 export const reportKindMeta: Record<ReportKind, { label: string; tone: 'green' | 'blue' | 'amber'; desc: string }> = {
   SPOOL_SUMMARY: { label: '整盘出厂报告', tone: 'green', desc: '整盘所有工序/指标汇总检测结果' },
   TASK_FINAL: { label: '单项出厂报告', tone: 'blue', desc: '单任务完成后的出厂检测结果' },
-  STAGE: { label: '过程阶段报告', tone: 'amber', desc: '生产过程中抽检，不作为放行依据' }
+  STAGE: { label: '过程阶段报告', tone: 'amber', desc: '过程抽检，不能用于放行' }
 };
 
 export const reportStateMeta: Record<ReportState, { label: string; tone: 'green' | 'amber' | 'neutral' | 'red' }> = {
@@ -147,7 +147,7 @@ export const reportStateMeta: Record<ReportState, { label: string; tone: 'green'
 };
 
 export const qualityVerdictMeta: Record<QualityVerdict, { label: string; tone: 'green' | 'red' | 'amber' }> = {
-  NOT_EVALUATED: { label: '缺少判定依据', tone: 'amber' },
+  NOT_EVALUATED: { label: '未判定', tone: 'amber' },
   PASS: { label: '合格放行', tone: 'green' },
   FAIL: { label: '超限不合格', tone: 'red' },
   CONDITIONAL: { label: '条件放行', tone: 'amber' }

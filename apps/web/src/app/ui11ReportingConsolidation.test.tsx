@@ -114,7 +114,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     });
     await act(async () => {});
     expect(reqSpy.mock.calls.filter(([p]) => p === "/reporting/preview").length).toBe(0);
-    expect(host.textContent).toContain("请先在上方填写任务单号");
+    expect(host.textContent).toContain("请填写任务单号");
     expect(host.querySelector('[aria-label="工单范围"]')).toBeNull();
     const input = host.querySelector<HTMLInputElement>('input[aria-label="任务单号"]')!;
     const queryBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "查询统计")!;
@@ -243,7 +243,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
       setter.call(dateInput, "2026-12-03");
       dateInput.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(host.textContent).toContain("统计范围已修改");
+    expect(host.textContent).toContain("范围已改");
     expect(genBtn.disabled).toBe(true);
 
     // Switch to Archived Reports tab
@@ -269,7 +269,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     });
     await act(async () => {});
     expect(reqSpy.mock.calls.filter(([p]) => p === "/reporting/preview").length).toBe(0);
-    expect(host.textContent).toContain("当前筛选下暂无归档报告");
+    expect(host.textContent).toContain("暂无归档报告");
 
     await act(async () => {
       root.render(<ReportingView api={api} user={writerUser} data={emptyWorkspace} params={new URLSearchParams("periodic=rep-frozen-1")} />);

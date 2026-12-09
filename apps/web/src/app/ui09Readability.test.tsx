@@ -210,7 +210,7 @@ describe("UI09 full-site page, modal, and drawer operator readability", () => {
     const handleBtn = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("登记处置"))!;
     await act(async () => handleBtn.click());
     const modal = document.querySelector(".modal")!;
-    expect(modal.querySelector("#modal-title")?.textContent).toBe("登记报警处置意见与整改方案 · #a38f91c2…");
+    expect(modal.querySelector("#modal-title")?.textContent).toBe("处置报警 · #a38f91c2…");
   });
 
   it("keeps raw JSON collapsed by default in History measurement drawer while showing copyable short ID and Chinese device name", async () => {

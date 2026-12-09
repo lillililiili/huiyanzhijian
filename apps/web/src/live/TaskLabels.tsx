@@ -20,16 +20,16 @@ export function TaskLabels({api,data,orderId,taskId,close}:{api:ApiClient;data:W
    const files=[];for(let i=0;i<current.length;i++){setNotice(`正在生成 ${i+1} / ${current.length}`);const t=current[i],blob=await labelPng(t,process(t));files.push({name:labelFilename(t),data:new Uint8Array(await blob.arrayBuffer())});await new Promise(resolve=>setTimeout(resolve,0));}
    if(batch){files.push({name:'任务清单.json',data:new TextEncoder().encode(JSON.stringify({as_of:fresh.as_of,order:fresh.order,items:current},null,2))});saveLabelFile(zipLabels(files),`工单任务条码_${fresh.order.external_code.replace(/[<>:"/\\|?*]/g,'_')}.zip`);}
    else saveLabelFile(new Blob([files[0].data],{type:'image/png'}),files[0].name);
-   setLabels(fresh);setNotice(`已生成 ${current.length} 张条码，请查看浏览器下载。`);
+   setLabels(fresh);setNotice(`已下载 ${current.length} 张条码。`);
   }catch(e){setError((e as Error).message);setNotice('');}finally{setBusy(false);}
  }
  return <Modal open title="下载检测任务条码" submitLabel={`批量下载 ${selected.length} 张（ZIP）`} submitDisabled={busy||!selected.length||!labels} onClose={()=>{if(!busy)close();}} onSubmit={async()=>{await download(labels!.items.filter(t=>selected.includes(t.task_id)),true);return false as const;}}>
   <div className="task-label-intro"><strong>{labels?.order.external_code||'正在读取工单'}</strong><span>每个任务一张 Code128 条码 · PNG 图片</span></div>
-  <p className="muted small">标签包含工序、线缆编号和任务信息。可提前打印；下载不会启动检测。批量范围为本工单全部任务，不受下方任务列表分页影响。</p>
+  <p className="muted small">含本工单全部任务。下载不会启动检测。</p>
   <div className="task-label-tools"><Button disabled={busy||!labels?.items.length} onClick={()=>setSelected(labels!.items.map(t=>t.task_id))}>全选</Button><Button disabled={busy||!selected.length} onClick={()=>setSelected([])}>取消选择</Button><Button disabled={busy} onClick={()=>setTick(n=>n+1)}>刷新条码列表</Button><span>已选 {selected.length} / {labels?.items.length??0}</span></div>
   {error&&<p role="alert" className="form-error">{error}</p>}{notice&&<p role="status">{notice}</p>}
-  {!labels&&!error&&<p>正在读取任务…</p>}{labels&&!labels.items.length&&<p>本工单尚无检测任务，请先分配检测任务。</p>}
+  {!labels&&!error&&<p>正在读取任务…</p>}{labels&&!labels.items.length&&<p>本工单暂无任务。</p>}
   <div className="task-label-list">{labels?.items.map(t=><div className="task-label-row" key={t.task_id}><input type="checkbox" aria-label={`选择任务 ${t.task_code}`} disabled={busy} checked={selected.includes(t.task_id)} onChange={e=>setSelected(e.target.checked?[...selected,t.task_id]:selected.filter(id=>id!==t.task_id))}/><div><strong>{t.task_code}</strong><span className="task-label-state">{taskState[t.state]||t.state}</span><div>线缆：{t.spool_code}</div><div className="muted small">{process(t)} · {names[t.metric_code]} · {t.device_id}</div><div className="muted small">扫码条码串：<code>{t.barcode}</code></div></div><div className="row"><Button disabled={busy} onClick={()=>{void navigator.clipboard.writeText(t.barcode);setNotice(`已复制任务 ${t.task_code} 的条码串`);}}>复制条码串</Button><Button disabled={busy} onClick={()=>void download([t],false)}>下载PNG</Button></div></div>)}</div>
-  <p className="muted small">{isDualGaugeEnabled()?'不圆度和护套厚度的任一任务条码均启动同一采集组，同时检测两项；搭盖率与铜丝间隙扫码关联对应检测设备与本次设备订单号。采集前按平台当前状态校验，重复扫码建立新采集组，已取消任务不可继续采集。':'现场扫码关联对应检测设备与本次设备订单号，自动开启对应任务采集。采集前按平台当前状态校验，重复扫码建立新采集轮次，已取消任务不可继续采集。'}</p>
+  <p className="muted small">{isDualGaugeEnabled()?'扫不圆度或护套任一条码，两项同时采集；重复扫码开新一轮；已取消任务不能采集。':'现场扫码后自动开始采集；重复扫码开新一轮；已取消任务不能采集。'}</p>
  </Modal>;
 }

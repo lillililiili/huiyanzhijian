@@ -9,7 +9,7 @@ test('95% standard is computed with exact decimal strings including small values
 });
 test('record judgment describes validity/rule problems without invented pass or generic category',()=>{
  const row={receipt_status:'STORED',raw_payload:{data_status:'VALID'},quality_result:'NOT_EVALUATED',evaluation_reason:'RULE_MISSING'} as Measurement;
- expect(measurementJudgment(row)).toBe('任务未配置判定标准');expect(measurementJudgment({...row,quality_result:'PASS'})).toBe('符合当前规则');expect(measurementJudgment({...row,raw_payload:{...row.raw_payload,data_status:'MISSING'}})).toBe('缺测');expect(measurementJudgment({...row,receipt_status:'QUARANTINED'})).toBe('隔离记录');
+ expect(measurementJudgment(row)).toBe('任务未配置判定标准');expect(measurementJudgment({...row,quality_result:'PASS'})).toBe('符合');expect(measurementJudgment({...row,raw_payload:{...row.raw_payload,data_status:'MISSING'}})).toBe('缺测');expect(measurementJudgment({...row,receipt_status:'QUARANTINED'})).toBe('隔离记录');
 });
 test('sheath chart uses its own verdict and cannot borrow an ovality failure',()=>{
  const row={metric_code:'SHEATH_THICKNESS',quality_result:'FAIL',receipt_status:'STORED',raw_payload:{data_status:'VALID'},sheath_result:{status:'VERIFIED',unit:'mm',value:'2.84'}} as Measurement;

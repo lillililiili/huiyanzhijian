@@ -36,7 +36,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
   if (metrics.length === 0) {
     return (
       <div className="report-visual-empty" role="status">
-        当前报告快照没有可绘制的汇总统计，图表未生成。
+        无统计数据。
       </div>
     );
   }
@@ -46,7 +46,6 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
       <div className="report-visuals-heading">
         <div>
           <h3>质量数据图表</h3>
-          <p>从本报告统计快照生成；不使用其他任务或实时数据。</p>
         </div>
         <span className={`report-visuals-source ${sample ? 'sample' : ''}`}>{datasetLabel}</span>
       </div>
@@ -72,7 +71,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
             <div className="report-visual-legend">
               <div><i className="pass" />符合 <strong>{passed}</strong></div>
               <div><i className="fail" />超限 <strong>{failed}</strong></div>
-              <small>按检测项汇总；缺少判定依据点不计入分母</small>
+              <small>按检测项汇总</small>
             </div>
           </div>
         </figure>
@@ -111,7 +110,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
         <figure className="report-visual-card report-visual-card-range">
           <figcaption>
             <strong>统计值范围</strong>
-            <span>各检测项独立量程；非时间趋势</span>
+            <span>各项量程独立</span>
           </figcaption>
           <div className="report-range-list">
             {metrics.map(metric => {
@@ -152,7 +151,7 @@ export function ReportSummaryVisuals({ metrics, sample = false }: ReportSummaryV
               );
             })}
           </div>
-          <div className="report-range-footnote">图中标记仅展示每项统计最小值、平均值和最大值，不代表限值或合格边界。</div>
+          <div className="report-range-footnote">标记为最小、平均、最大值，不是限值。</div>
         </figure>
       </div>
     </section>

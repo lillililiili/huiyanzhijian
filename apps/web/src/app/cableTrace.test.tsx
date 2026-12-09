@@ -17,7 +17,7 @@ test('cable summary retains repeated tasks and current/original identities, neve
  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue(summary);
  await render(<CableTrace api={api} data={emptyWorkspace} commands={new Commands(api)} refresh={async()=>{}} user={user} id="member"/>);
  expect(container.textContent).toContain('任务：3');expect(container.textContent).toContain('样本：8');expect(container.textContent).toContain('无效/缺测 2');expect(container.textContent).toContain('创建时：创建盘号');expect(container.textContent).toContain('当前：改名盘');
- expect(container.textContent).toContain('尚未选择复检采用结果');expect(container.textContent).not.toContain('300');expect(container.textContent).not.toContain('修改盘号 / 同盘归并');
+ expect(container.textContent).toContain('同项多次检测均保留');expect(container.textContent).not.toContain('300');expect(container.textContent).not.toContain('修改盘号 / 同盘归并');
  const link=container.querySelector('a[href*="task?id=repeat"]')!;expect(link.getAttribute('href')).toContain('back=trace%3Fspool%3Dmember');
  expect(container.querySelector('a[href="#history?spool=member"]')).not.toBeNull();
 });

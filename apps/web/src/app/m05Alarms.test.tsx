@@ -164,7 +164,7 @@ test('WP4.2: operator can open handle modal and submit opinion', async () => {
   // 验证弹窗打开，且不包含已移除的佐证凭证输入框
   const modal = document.querySelector('.modal');
   expect(modal).not.toBeNull();
-  expect(modal!.textContent).toContain('登记报警处置意见');
+  expect(modal!.textContent).toContain('处置报警');
   expect(modal!.textContent).not.toContain('现场佐证凭证名称');
   expect(modal!.textContent).not.toContain('凭证网络链接 / 路径');
   expect(modal!.querySelector('input[name=evidence_name]')).toBeNull();
@@ -224,7 +224,7 @@ test('WP4.2: clicking detail opens drawer with audit timeline', async () => {
 
   const drawer = document.querySelector('.drawer');
   expect(drawer).not.toBeNull();
-  expect(drawer!.textContent).toContain('报警处置生命周期轨迹');
+  expect(drawer!.textContent).toContain('处置记录');
   expect(drawer!.textContent).toContain('质量检测引擎');
   expect(drawer!.textContent).toContain('连续4个测点超限，触发搭盖率报警');
   // 验证四阶生命周期总览与待办节点占位（含中文状态流转标签）

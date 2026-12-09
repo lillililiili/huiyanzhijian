@@ -10,7 +10,7 @@ export async function hydrateCalculatedValues(factory:string,rows:any[],db:Pick<
  const result=await db.query(`SELECT p.* FROM m04.measurement_projection p
  JOIN m04.measurement_record r ON r.id=p.record_id WHERE r.factory_id=$1 AND r.id=ANY($2::text[])`,[factory,rows.map(r=>r.id||r.record_id)]);
  const byId=new Map(result.rows.map(p=>[p.record_id,p]));
- for(const row of rows){const p=byId.get(row.id||row.record_id);if(!p)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果尚未准备完成，请联系管理员补齐历史投影');
+ for(const row of rows){const p=byId.get(row.id||row.record_id);if(!p)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果未就绪，请联系管理员');
   row.value=p.numeric_value===null?null:new Decimal(p.numeric_value).toFixed(10);
   if(p.sheath_result)row.sheath_result=p.sheath_result;
  }
@@ -30,7 +30,7 @@ export async function readTaskStatistics(factory:string,ids:string[],db:Pick<Poo
  const missing=await db.query(`SELECT 1 FROM m04.measurement_record r
  WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND NOT EXISTS
  (SELECT 1 FROM m04.measurement_projection p WHERE p.record_id=r.id) LIMIT 1`,[factory,ids]);
- if(missing.rowCount)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果尚未准备完成，请联系管理员补齐历史投影');
+ if(missing.rowCount)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果未就绪，请联系管理员');
  const prefix=includeQuarantined?'all_':'';
  const result=await db.query(`SELECT task_id,total::int,valid::int,invalid::int,passed::int,failed::int,unevaluated::int,quarantined::int,
  to_char(first_sample_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS first_sample_at,

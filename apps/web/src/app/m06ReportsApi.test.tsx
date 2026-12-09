@@ -328,5 +328,5 @@ test('HT03 sheath report displays pending quality, not pass or zero-percent comp
  report.statistics={SHEATH_THICKNESS:{metric_code:'SHEATH_THICKNESS',unit:'mm',total_samples:4,valid_samples:2,passed_samples:0,failed_samples:0,min_value:'3',max_value:'3',avg_value:'3',compliance_rate:null,verdict:'NOT_EVALUATED'}};
  vi.spyOn(api,'request').mockResolvedValue(report);
  await render(<ReportLiveView api={api} data={setupWorkspace()} user={mockUser} params={new URLSearchParams('id=rep-001')} refresh={vi.fn(async()=>{})}/>);
- expect(container.textContent).toContain('缺少判定依据');expect(container.textContent).toContain('护套厚度');expect(container.textContent).not.toContain('null%');expect(container.textContent).not.toContain('合格放行');
+ expect(container.textContent).toContain('未判定');expect(container.textContent).toContain('护套厚度');expect(container.textContent).not.toContain('null%');expect(container.textContent).not.toContain('合格放行');
 });
