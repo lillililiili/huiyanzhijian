@@ -118,10 +118,10 @@ export function ScanExecution({task}:{task:Task}){
  if(task.data_environment!=='SIMULATED')return null;
  return <div className="muted small">第{run?.round||1}次采集{run&&<> · 来源任务 <HashLink route={'task?id='+run.source_task_id}>{run.source_task_code}</HashLink></>}</div>;
 }
-export function TaskProcess({api,task}: {api:ApiClient;task:Task}){
+export function TaskProcess({api,task,revision=0}: {api:ApiClient;task:Task;revision?:number}){
  const [preview,setPreview]=useState(false);useEffect(()=>setPreview(false),[task.id]);
  const [tick,setTick]=useState(0);
- const {value,error}=useRead<{plan:{id:string;name:string}|null;encounter:{encounter_id:string;enter_payload:{occurred_at:string};exit_payload:{occurred_at:string}|null}|null;transitions:{from_state:string;to_state:string;reason:string;occurred_at:string;actor_id:string;actor_name?:string|null}[];measurements:{total:number;valid:number;invalid:number;failed:number;unevaluated:number;quarantined:number;latest_sample_at:string|null;minimum:string|null;maximum:string|null;unit?:string|null}}>(api,'/task-details/'+task.id,task.version+':'+tick);
+ const {value,error}=useRead<{plan:{id:string;name:string}|null;encounter:{encounter_id:string;enter_payload:{occurred_at:string};exit_payload:{occurred_at:string}|null}|null;transitions:{from_state:string;to_state:string;reason:string;occurred_at:string;actor_id:string;actor_name?:string|null}[];measurements:{total:number;valid:number;invalid:number;failed:number;unevaluated:number;quarantined:number;latest_sample_at:string|null;minimum:string|null;maximum:string|null;unit?:string|null}}>(api,'/task-details/'+task.id,task.version+':'+tick+':'+revision);
  useEffect(()=>{if(task.state!=='RUNNING'||(!value&&!error))return;return startVisiblePolling(()=>setTick(n=>n+1),5000);},[task.state,value,error]);
  const unitStr = value?.measurements.unit || (task.metric_code === 'SHIELD_OVERLAP_RATE' || task.metric_code === 'OVALITY' ? '%' : 'mm');
  const doneSteps = task.state === 'ENDED' || task.state === 'CANCELLED' ? 3 : task.state === 'RUNNING' ? 2 : 1;

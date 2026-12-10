@@ -40,7 +40,7 @@ type Reevaluated={reevaluated:number;passed:number;failed:number;unchanged:numbe
  * 规格确认前收到的数据没有算过是否超限。这里告诉用户还有几条，并让他确认后重算。
  * prompt 变化时（刚保存完规格）直接弹出确认框，省得再找按钮。
  */
-export function SpecReevaluation({api,commands,task,data,write,refresh,prompt}:{api:ApiClient;commands:Commands;task:Task;data:Workspace;write:boolean;refresh:()=>Promise<void>;prompt:number}){
+export function SpecReevaluation({api,commands,task,data,write,refresh,prompt,onDone}:{api:ApiClient;commands:Commands;task:Task;data:Workspace;write:boolean;refresh:()=>Promise<void>;prompt:number;onDone?:()=>void}){
  const [tick,setTick]=useState(0),[open,setOpen]=useState(false),[done,setDone]=useState<Reevaluated|null>(null);
  const confirmed=task.specification_confirmation;
  const {value}=useRead<{reevaluable_count:number}>(api,confirmed?`/tasks/${task.id}/reevaluation`:null,`${task.version}:${tick}:${prompt}`);
@@ -52,12 +52,12 @@ export function SpecReevaluation({api,commands,task,data,write,refresh,prompt}:{
  const n=value?.reevaluable_count||0,spec=data.catalog.product_specification.find(s=>s.id===task.specification_id);
  const unit=["WIRE_GAP","SHEATH_THICKNESS"].includes(task.metric_code)?'mm':'%';
  return <>
-  {!confirmed.rule_available&&<Note tone="amber">规格 {spec?.code||task.specification_id} 还没有可用的检测标准，数据暂不算超限。请先在“配方与判定规则”里启用。</Note>}
+  {!confirmed.rule_available&&<Note tone="amber">规格 {spec?.code||task.specification_id} 还没有可用的检测标准，数据暂不算超限。先在“配方与判定规则”里启用，再回这里点“完善生产信息”保存一次。</Note>}
   {done&&<Note tone={done.failed?'amber':'green'}><span role="status">已重算 {done.reevaluated} 条：符合 {done.passed} 条，超限 {done.failed} 条。{done.failed?(done.alarm_pending?'报警稍后生成。':'超限的已报警。'):''}</span></Note>}
   {confirmed.rule_available&&n>0&&<Note tone="amber">有 {n} 条数据是规格确认前收到的，还没算是否超限。{write&&<> <Button onClick={()=>setOpen(true)}>按现在的规格重算</Button></>}</Note>}
   {open&&confirmed.rule_available&&n>0&&<Modal title="重算规格确认前的数据" open onClose={()=>setOpen(false)} submitLabel="确认重算" onSubmit={async v=>{
    const result=await commands.run<Reevaluated>(`/tasks/${task.id}:reevaluate`,{reason:String(v.get('reason')||'').trim()});
-   setDone(result);setTick(t=>t+1);
+   setDone(result);setTick(t=>t+1);onDone?.();
    try{await refresh();}catch{/* 结果已保存；列表稍后自动刷新 */}
   }}>
    <p>按规格 {specificationLabel(spec)}（{ruleText(task.rule_snapshot,unit)}）重算 {n} 条数据。超限的会报警。</p>

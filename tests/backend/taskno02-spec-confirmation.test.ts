@@ -217,6 +217,37 @@ test('TASKNO02 specification confirmation, re-evaluation, alarms and task-number
    assert.deepEqual(alarms,[[4,4.5,2],[14,14,1],[20,22,3]]);
   });
 
+  await t.test('a specification confirmed before its standard exists picks the standard up when saved again',async()=>{
+   const line='T02-NORULE-'+Date.now(),b=await bind(JX,line);
+   await feed(b,line,[[2.0,1],[3.6,2]]);
+   const off=()=>owner.query("UPDATE m03.recipe_state SET enabled=false WHERE recipe_version_id IN (SELECT id FROM m03.recipe_version WHERE metric_code='WIRE_GAP')");
+   const on=()=>owner.query("UPDATE m03.recipe_state SET enabled=true WHERE recipe_version_id IN (SELECT id FROM m03.recipe_version WHERE metric_code='WIRE_GAP')");
+   const revisions=async()=>(await owner.query('SELECT revision::int AS revision,recipe_version_id FROM m02.task_rule_revision WHERE task_id=$1 ORDER BY revision',[b.task_id])).rows;
+   await off();
+   try{
+    const first=ok(await confirm(b.task_id,'SP110-800'));
+    assert.equal(first.specification_confirmed.rule_available,false,'no usable standard yet');
+    assert.equal((await task(b.task_id)).specification_pending,false,'the person did choose a specification');
+    assert.equal((await task(b.task_id)).specification_confirmation.rule_available,false);
+    const refused=await req(`/tasks/${b.task_id}:reevaluate`,{reason:'规格确认后重算'},admin);
+    assert.equal(refused.status,422,JSON.stringify(refused.body));assert.equal(refused.body.code,'RULE_REQUIRED');
+    // saving the same specification again while there is still no standard records nothing new
+    const again=ok(await confirm(b.task_id,'SP110-800'));
+    assert.equal(again.specification_confirmed,undefined);
+    assert.deepEqual(await revisions(),[{revision:1,recipe_version_id:null}]);
+   }finally{await on();}
+   // the standard is enabled now: saving the same specification once more freezes it
+   const picked=ok(await confirm(b.task_id,'SP110-800'));
+   assert.equal(picked.specification_confirmed.revision,2);assert.equal(picked.specification_confirmed.rule_available,true);
+   assert.equal(picked.reevaluable_count,2);
+   const rows=await revisions();assert.equal(rows.length,2);assert.ok(rows[1].recipe_version_id);
+   const done=ok(await req(`/tasks/${b.task_id}:reevaluate`,{reason:'规格确认后重算'},admin));
+   assert.deepEqual([done.reevaluated,done.passed,done.failed],[2,1,1]);
+   // and once the standard is frozen, saving the same specification again changes nothing
+   const same=ok(await confirm(b.task_id,'SP110-800'));
+   assert.equal(same.specification_confirmed,undefined);assert.equal((await revisions()).length,2);
+  });
+
   await t.test('the same task number on a second device shares the cable, whichever device comes first',async()=>{
    const spools=async(line:string)=>(await owner.query('SELECT DISTINCT s.id,s.spool_code,s.specification_id FROM m02.odm_order_binding o JOIN m02.inspection_task t ON t.id=o.task_id JOIN m02.cable_spool s ON s.id=t.spool_id WHERE o.line_id=$1',[line])).rows;
    // Matched device first (SP035-300 applies to the overlap device only), then the gap device.

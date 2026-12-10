@@ -67,7 +67,8 @@ export function ActivityStatus({activity,error=''}:{activity?:TaskActivity;error
  );
 }
 
-export function TaskActivityPanel({api,task,compact=false}:{api:ApiClient;task:Task;compact?:boolean}){
- const {value,error}=useActivityRead<TaskActivity>(api,'/task-activity/'+task.id,task.state==='RUNNING'||task.state==='CREATED',task.version);
+export function TaskActivityPanel({api,task,compact=false,revision=0}:{api:ApiClient;task:Task;compact?:boolean;revision?:number}){
+ // revision：重算后任务本身的版本不变，靠它重新读取末次记录的结果。
+ const {value,error}=useActivityRead<TaskActivity>(api,'/task-activity/'+task.id,task.state==='RUNNING'||task.state==='CREATED',task.version+':'+revision);
  return <div className={compact?'':'note'}><TaskExecutionStatus state={task.state} activity={value||undefined} error={error}/>{error&&<span role="alert">采集状态读取失败：{error}</span>}<ActivityStatus activity={value||undefined} error={error}/>{!compact&&<div className="muted small">30 秒无数据显示“暂无新数据”，不代表无料或任务结束。</div>}</div>;
 }

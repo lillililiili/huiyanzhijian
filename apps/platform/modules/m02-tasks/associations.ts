@@ -92,12 +92,15 @@ export class TaskAssociations {
    // specification is frozen as a new rule revision and decides every record received from now on.
    // Records already stored keep their "not evaluated" result until the person asks for re-evaluation.
    const origin=partners.filter(isPendingOrigin);
-   const lastRevisions=origin.length?(await db.query('SELECT DISTINCT ON(task_id) task_id,revision,specification_id FROM m02.task_rule_revision WHERE factory_id=$1 AND task_id=ANY($2::text[]) ORDER BY task_id,revision DESC',[factory,origin.map((p:any)=>p.id)])).rows:[];
+   const lastRevisions=origin.length?(await db.query('SELECT DISTINCT ON(task_id) task_id,revision,specification_id,recipe_version_id FROM m02.task_rule_revision WHERE factory_id=$1 AND task_id=ANY($2::text[]) ORDER BY task_id,revision DESC',[factory,origin.map((p:any)=>p.id)])).rows:[];
    const confirmations=new Map<string,{revision:number;recipeVersionId:string|null;ruleSnapshot:any}>();
    for(const member of origin){
     const last=lastRevisions.find((r:any)=>r.task_id===member.id);
-    if(last&&last.specification_id===spec.id)continue;
+    // Same specification again: nothing to do when its rule is already frozen. When it was confirmed
+    // before a usable rule existed, saving again picks the rule up once there is one.
+    if(last&&last.specification_id===spec.id&&last.recipe_version_id)continue;
     const resolved=await this.rules!.resolveForSpecification(factory,member.metric_code,member.data_environment,spec.id,db);
+    if(last&&last.specification_id===spec.id&&!resolved.recipeVersionId)continue;
     confirmations.set(member.id,{revision:last?Number(last.revision)+1:1,...resolved});
    }
    const placeholderSpecIds=[...new Set(origin.filter((p:any)=>!lastRevisions.some((r:any)=>r.task_id===p.id)).map((p:any)=>p.specification_id as string))].filter(sid=>sid!==spec.id);

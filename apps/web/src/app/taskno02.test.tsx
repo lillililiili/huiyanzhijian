@@ -152,3 +152,21 @@ describe('TASKNO02 来源、弹窗和状态记录',()=>{
   expect(container.textContent).not.toContain('冻结规格与判定标准快照');
  });
 });
+
+describe('TASKNO02 重算后页面数字跟着变',()=>{
+ test('重算完成后重新读取任务的采样摘要（任务版本没变也要读）',async()=>{
+  const api=new ApiClient();
+  const summary=(failed:number)=>({plan:null,encounter:null,transitions:[],measurements:{total:2,valid:2,invalid:0,failed,unevaluated:failed?0:2,quarantined:0,latest_sample_at:null,minimum:'2',maximum:'3.5',unit:'mm'}});
+  const request=vi.spyOn(api,'request').mockImplementation(async(path:string)=>{
+   if(String(path).startsWith('/task-details/'))return summary(request.mock.calls.filter(c=>String(c[0]).startsWith('/task-details/')).length>1?1:0) as never;
+   return {items:[],total:0} as never;
+  });
+  const task={id:'t9',task_code:'202612100026',state:'ENDED',version:'7',metric_code:'WIRE_GAP',device_id:'HY-JX-01',creation_source:'AUTO',data_environment:'REAL',created_at:'2026-12-10T01:00:00Z',context_snapshot:{}} as unknown as Task;
+  await render(<TaskProcess api={api} task={task} revision={0}/>);
+  const judged=()=>[...container.querySelectorAll('.process-summary > div')].find(d=>d.textContent?.includes('样本判定'))?.textContent?.replace(/\s+/g,'');
+  expect(judged()).toContain('超限0');
+  await act(async()=>root.render(<TaskProcess api={api} task={task} revision={1}/>));
+  await act(async()=>{await Promise.resolve();});
+  expect(judged()).toContain('超限1');
+ });
+});
