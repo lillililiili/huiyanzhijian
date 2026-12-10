@@ -62,6 +62,9 @@ function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChang
   );
 }
 
+/** 还没检完（待开始或检测中）的任务数。 */
+export function unfinishedTasks(s:Snapshot):number{return s.tasks.filter(t=>t.state==='CREATED'||t.state==='RUNNING').length;}
+
 function Summary({s}:{s:Snapshot}){
   const t=s.totals;
   return (
@@ -207,6 +210,7 @@ export function ReportingReports({api,user,params}:Props){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [scopeVersion,setScopeVersion]=useState(0);
   const [busy,setBusy]=useState(false);
+  const [confirmUnfinished,setConfirmUnfinished]=useState(false);
   const [error,setError]=useState('');
   const [scopeDirty,setScopeDirty]=useState(false);
   const [list,setList]=useState<{items:any[];total:number}>({items:[],total:0});
@@ -399,11 +403,18 @@ export function ReportingReports({api,user,params}:Props){
                         <input type="checkbox" checked={input.presentation.details} disabled={busy} onChange={e=>onPresentationChange({details:e.target.checked})}/> 包含任务明细
                       </label>
                       {write&&(
-                        <Button primary disabled={busy||scopeDirty||!snapshot.totals.total} onClick={()=>void generate()}>
+                        <Button primary disabled={busy||scopeDirty||!snapshot.totals.total} onClick={()=>{if(unfinishedTasks(snapshot)&&!confirmUnfinished)setConfirmUnfinished(true);else{setConfirmUnfinished(false);void generate();}}}>
                           {busy?'归档中…':'生成并归档'}
                         </Button>
                       )}
                     </div>
+                    {write&&confirmUnfinished&&unfinishedTasks(snapshot)>0&&(
+                      <div className="rp-confirm" role="alert">
+                        <span>还有 {unfinishedTasks(snapshot)} 个任务没检完，之后的数据不会进这份报告。</span>
+                        <Button primary disabled={busy} onClick={()=>{setConfirmUnfinished(false);void generate();}}>仍然生成</Button>
+                        <Button disabled={busy} onClick={()=>setConfirmUnfinished(false)}>先不生成</Button>
+                      </div>
+                    )}
                     <p className="rp-footnote">归档后内容固定；之后新增的记录需重新生成报告。</p>
                   </div>
                   <Preview snapshot={liveSnapshot} scopeVersion={scopeVersion}/>

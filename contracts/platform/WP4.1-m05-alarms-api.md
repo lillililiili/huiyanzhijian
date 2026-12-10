@@ -8,8 +8,8 @@
 | `/api/v1/alarms` | GET | alarms:read | 报警列表分页与多维筛选 |
 | `/api/v1/alarms/:id` | GET | alarms:read | 报警详情及处置行动审计历史 |
 | `/api/v1/alarms/:id:ack` | POST | alarms:write | 操作员确认报警（PENDING -> PROCESSING） |
-| `/api/v1/alarms/:id:handle` | POST | alarms:write | 登记处置意见与纠正措施（-> HANDLED） |
-| `/api/v1/alarms/:id:review` | POST | alarms:write | 质检主管复核审批（-> REVIEWED 或驳回回退） |
+| `/api/v1/alarms/:id:handle` | POST | alarms:write | 选择处理结论（`disposition` 必填）并结案（-> REVIEWED）；ALM02 起不再经主管复核 |
+| `/api/v1/alarms/:id:review` | POST | alarms:write | 旧版复核接口，仅用于 ALM02 之前已处于“待复核”的报警 |
 | `/api/v1/alarms:aggregate` | POST | alarms:write | 基于 M04 缺陷段防抖合并生成工业级报警 |
 
 ## 2 类型契约文件

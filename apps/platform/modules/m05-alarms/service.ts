@@ -49,8 +49,12 @@ export interface AlarmFilter {
   after_id?: string;
 }
 
+export const ALARM_DISPOSITIONS = ['FALSE_ALARM', 'REWORK', 'CONCESSION', 'OTHER'] as const;
+export type AlarmDisposition = typeof ALARM_DISPOSITIONS[number];
+
 export interface HandleAlarmDto {
-  opinion: string;
+  disposition: AlarmDisposition;
+  opinion?: string;
   action_plan?: string;
   evidence_refs?: Array<{ name: string; url: string }>;
 }
@@ -64,6 +68,75 @@ export interface CloseAlarmDto {
 export interface ReviewAlarmDto {
   approved: boolean;
   opinion: string;
+}
+
+export const DISPOSITION_LABELS: Record<string, string> = {
+  FALSE_ALARM: '误报',
+  REWORK: '真实缺陷，已返工',
+  CONCESSION: '真实缺陷，让步放行',
+  OTHER: '真实缺陷，其他处理',
+};
+
+type Cluster = {
+  deviceId: string;
+  taskId: string;
+  spoolId: string;
+  workOrderId: string;
+  metricCode: string;
+  unit: string;
+  startPos: Decimal | null;
+  endPos: Decimal | null;
+  peakValue: Decimal;
+  firstSampleTime: Date;
+  lastSampleTime: Date;
+  sampleCount: number;
+  records: string[];
+};
+
+/** 下限型指标（搭盖率、护套厚度）峰值取最小实测值，其余取最大值。 */
+function isLowerBoundMetric(metricCode: string): boolean {
+  return metricCode === 'SHIELD_OVERLAP_RATE' || metricCode === 'SHEATH_THICKNESS';
+}
+
+/** 已处理完（含旧版“待主管复核”）的报警视为结案，不再并入新的超限点。 */
+export function isClosedAlarm(row: { handling_state?: string }): boolean {
+  return row.handling_state === 'HANDLED' || row.handling_state === 'REVIEWED';
+}
+
+function snapshotRecords(row: any): string[] {
+  const snap = row?.trigger_snapshot && typeof row.trigger_snapshot === 'object' ? row.trigger_snapshot : {};
+  return Array.isArray(snap.records) ? snap.records.map(String) : [];
+}
+
+/** 用一组超限点重新计算区段、峰值与时间（用于结案后新开的报警）。 */
+function clusterFromPoints(base: Cluster, points: any[]): Cluster {
+  let startPos: Decimal | null = null;
+  let endPos: Decimal | null = null;
+  let peak: Decimal | null = null;
+  let first: Date | null = null;
+  let last: Date | null = null;
+  for (const pt of points) {
+    const value = new Decimal(String(pt.value));
+    const pos = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
+    const at = new Date(pt.sample_time);
+    if (pos !== null) {
+      if (startPos === null || pos.lt(startPos)) startPos = pos;
+      if (endPos === null || pos.gt(endPos)) endPos = pos;
+    }
+    peak = peak === null ? value : isLowerBoundMetric(base.metricCode) ? Decimal.min(peak, value) : Decimal.max(peak, value);
+    if (first === null || at < first) first = at;
+    if (last === null || at > last) last = at;
+  }
+  return {
+    ...base,
+    startPos,
+    endPos,
+    peakValue: peak as Decimal,
+    firstSampleTime: first as Date,
+    lastSampleTime: last as Date,
+    sampleCount: points.length,
+    records: points.map((pt) => String(pt.id)),
+  };
 }
 
 export class AlarmService {
@@ -133,7 +206,7 @@ export class AlarmService {
 
     const sql = `
       SELECT id, factory_id, device_id, task_id, spool_id, work_order_id,
-             source_alarm_key, alarm_type, metric_code, severity, lifecycle, handling_state,
+             source_alarm_key, alarm_type, metric_code, severity, lifecycle, handling_state, disposition,
              sample_count, start_position_m::text, end_position_m::text, peak_value::text, unit,
              to_char(acknowledged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS acknowledged_at,
              acknowledged_by,
@@ -254,7 +327,7 @@ export class AlarmService {
 
       const alarm = alarmRes.rows[0];
       if (alarm.handling_state !== 'PENDING') {
-        throw new ApiError(409, 'ALARM_STATE_INVALID', `当前报警状态为 ${alarm.handling_state}，无需重复确认`);
+        throw new ApiError(409, 'ALARM_STATE_INVALID', '这条报警已确认过，无需重复确认');
       }
 
       const now = new Date();
@@ -296,7 +369,8 @@ export class AlarmService {
   }
 
   /**
-   * 登记处置措施与原因（Handle）：PROCESSING / PENDING -> HANDLED
+   * 处理并结案（Handle）：待确认 / 处理中 / 旧版待复核 -> 已结案。
+   * 必须选择处理结论；处理人即结案人，不再经主管复核。
    */
   async handle(
     actor: Actor,
@@ -306,12 +380,15 @@ export class AlarmService {
     db: Pick<PoolClient, 'query'> = pool
   ) {
     allow(actor, 'alarms:write', 'USER');
-    requireValue(typeof dto?.opinion === 'string' && dto.opinion.trim().length > 0, 'REQUEST_INVALID', '处置意见不能为空');
+    requireValue(ALARM_DISPOSITIONS.includes(dto?.disposition as AlarmDisposition), 'REQUEST_INVALID', '请选择处理结论');
+    requireValue(dto.opinion === undefined || typeof dto.opinion === 'string', 'REQUEST_INVALID', '处理说明格式不正确');
+    const disposition = dto.disposition;
     const actorName = await this.resolveActorName(actor);
     const planText = typeof dto.action_plan === 'string' && dto.action_plan.trim().length > 0
       ? `\n【纠正预防方案】${dto.action_plan.trim()}`
       : '';
-    const fullOpinion = `${dto.opinion.trim()}${planText}`;
+    const note = typeof dto.opinion === 'string' ? dto.opinion.trim() : '';
+    const fullOpinion = `【${DISPOSITION_LABELS[disposition]}】${note}${planText}`;
 
     return transaction(async (tx) => {
       if (commandKey) {
@@ -333,8 +410,8 @@ export class AlarmService {
       }
 
       const alarm = alarmRes.rows[0];
-      if (alarm.handling_state === 'HANDLED' || alarm.handling_state === 'REVIEWED') {
-        throw new ApiError(409, 'ALARM_STATE_INVALID', `报警当前处于 ${alarm.handling_state}，已完成处置`);
+      if (alarm.handling_state === 'REVIEWED') {
+        throw new ApiError(409, 'ALARM_STATE_INVALID', '这条报警已结案');
       }
 
       const fromState = alarm.handling_state;
@@ -342,18 +419,21 @@ export class AlarmService {
 
       await tx.query(
         `UPDATE m05.alarm_event
-         SET handling_state = 'HANDLED',
+         SET handling_state = 'REVIEWED',
+             lifecycle = 'RECOVERED',
+             recovered_at = COALESCE(recovered_at, $1),
+             disposition = $4,
              acknowledged_at = COALESCE(acknowledged_at, $1),
              acknowledged_by = COALESCE(acknowledged_by, $2),
              version = version + 1,
              updated_at = $1
          WHERE id = $3`,
-        [now, actorName, id]
+        [now, actorName, id, disposition]
       );
 
       await tx.query(
         `INSERT INTO m05.alarm_action(id, alarm_id, action, actor_id, actor_name, from_state, to_state, opinion, evidence_refs, occurred_at, command_key)
-         VALUES($1, $2, 'HANDLE', $3, $4, $5, 'HANDLED', $6, $7, $8, $9)`,
+         VALUES($1, $2, 'HANDLE', $3, $4, $5, 'REVIEWED', $6, $7, $8, $9)`,
         [
           randomUUID(),
           id,
@@ -367,10 +447,23 @@ export class AlarmService {
         ]
       );
 
+      if (this.identity) {
+        await this.identity.audit(
+          { actor, requestId: randomUUID() },
+          'ALARM_VERIFIED_CLOSED',
+          'ALARM',
+          id,
+          { previous_state: fromState, target_state: 'REVIEWED', disposition, opinion: note },
+          tx as any
+        );
+      }
+
       const result = {
         id,
-        status: 'HANDLED',
-        handling_state: 'HANDLED',
+        status: 'VERIFIED_CLOSED',
+        handling_state: 'REVIEWED',
+        lifecycle: 'RECOVERED',
+        disposition,
         handled_by: actorName,
         handled_at: now.toISOString(),
       };
@@ -425,7 +518,7 @@ export class AlarmService {
 
       const alarm = alarmRes.rows[0];
       if (alarm.handling_state !== 'HANDLED') {
-        throw new ApiError(409, 'ALARM_STATE_INVALID', `只有已处置(HANDLED)的报警才可进行复核关闭，当前状态为 ${alarm.handling_state}`);
+        throw new ApiError(409, 'ALARM_STATE_INVALID', '这条报警不需要复核，请直接处理并结案');
       }
 
       const isApproved = dto.approved !== false;
@@ -565,22 +658,6 @@ export class AlarmService {
       let updatedCount = 0;
 
       // 按分组进行滑动窗口防抖归纳
-      type Cluster = {
-        deviceId: string;
-        taskId: string;
-        spoolId: string;
-        workOrderId: string;
-        metricCode: string;
-        unit: string;
-        startPos: Decimal | null;
-        endPos: Decimal | null;
-        peakValue: Decimal;
-        firstSampleTime: Date;
-        lastSampleTime: Date;
-        sampleCount: number;
-        records: string[];
-      };
-
       const clusters: Cluster[] = [];
 
       for (const pt of failPoints) {
@@ -644,6 +721,7 @@ export class AlarmService {
       }
 
       // 写入或更新数据库（同一任务同指标存在多段独立超限时，首段沿用原键兼容历史，后续分段追加 SEG 序号）
+      const pointById = new Map<string, any>(failPoints.map((pt: any) => [String(pt.id), pt]));
       const segCounts = new Map<string, number>();
       for (const cl of clusters) {
         const groupKey = `${cl.deviceId}:${cl.taskId}:${cl.metricCode}`;
@@ -657,101 +735,37 @@ export class AlarmService {
         );
 
         if (existing.rowCount === 0) {
-          const alarmId = `ALR-${randomUUID().slice(0, 8)}`;
-          await tx.query(
-            `INSERT INTO m05.alarm_event(
-              id, factory_id, device_id, task_id, spool_id, work_order_id,
-              source_alarm_key, alarm_type, metric_code, severity, lifecycle, handling_state,
-              sample_count, start_position_m, end_position_m, peak_value, unit,
-              triggered_at, trigger_snapshot
-            ) VALUES(
-              $1, $2, $3, $4, $5, $6,
-              $7, 'QUALITY', $8, 'CRITICAL', 'ACTIVE', 'PENDING',
-              $9, $10, $11, $12, $13,
-              $14, $15
-            )`,
-            [
-              alarmId,
-              actor.factory,
-              cl.deviceId,
-              cl.taskId === 'UNKNOWN' ? null : cl.taskId,
-              cl.spoolId,
-              cl.workOrderId,
-              baseKey,
-              cl.metricCode,
-              cl.sampleCount,
-              cl.startPos ? cl.startPos.toFixed() : null,
-              cl.endPos ? cl.endPos.toFixed() : null,
-              cl.peakValue.toFixed(),
-              cl.unit,
-              cl.firstSampleTime,
-              JSON.stringify({ records: cl.records, initial_count: cl.sampleCount }),
-            ]
-          );
-
-          await tx.query(
-            `INSERT INTO m05.alarm_action(id, alarm_id, action, actor_id, actor_name, from_state, to_state, opinion, occurred_at)
-             VALUES($1, $2, 'TRIGGER', 'SYSTEM', '质量检测引擎', NULL, 'PENDING', '连续超限采样自动合并，触发质量报警', $3)`,
-            [randomUUID(), alarmId, cl.firstSampleTime]
-          );
-
+          await this.insertAlarm(tx, actor.factory, baseKey, cl);
           createdCount++;
+          continue;
+        }
+
+        const cur = existing.rows[0];
+        if (!isClosedAlarm(cur)) {
+          if (await this.mergeIntoAlarm(tx, cur, cl)) updatedCount++;
+          continue;
+        }
+
+        // 已结案的报警不再改动：结案后新出现的超限点另开一条报警（键为原键 + :R 序号）。
+        const family = (await tx.query(
+          `SELECT * FROM m05.alarm_event
+           WHERE factory_id = $1 AND device_id = $2
+             AND (source_alarm_key = $3 OR left(source_alarm_key, length($3) + 2) = $3 || ':R')
+           ORDER BY created_at ASC, id ASC`,
+          [actor.factory, cl.deviceId, baseKey]
+        )).rows;
+        const owned = new Set(family.flatMap((row: any) => snapshotRecords(row)));
+        const freshPoints = cl.records.filter((id) => !owned.has(id)).map((id) => pointById.get(id)).filter(Boolean);
+        if (!freshPoints.length) continue;
+        const follow = clusterFromPoints(cl, freshPoints);
+        const openFollow = family.find((row: any) => row.source_alarm_key !== baseKey && !isClosedAlarm(row));
+        if (openFollow) {
+          if (await this.mergeIntoAlarm(tx, openFollow, follow)) updatedCount++;
         } else {
-          const cur = existing.rows[0];
-          // 按 record_id 去重合并连续超限样本，防止重复触发防抖聚类时 sample_count 重复累加
-          const prevSnap = cur.trigger_snapshot && typeof cur.trigger_snapshot === 'object' ? cur.trigger_snapshot : {};
-          const prevRecords: string[] = Array.isArray(prevSnap.records) ? prevSnap.records.map(String) : [];
-          const mergedRecords = Array.from(new Set([...prevRecords, ...cl.records]));
-          const newCount = mergedRecords.length > 0 ? mergedRecords.length : cl.sampleCount;
-          const curStartDec = cur.start_position_m !== null && cur.start_position_m !== undefined ? new Decimal(String(cur.start_position_m)) : null;
-          const curEndDec = cur.end_position_m !== null && cur.end_position_m !== undefined ? new Decimal(String(cur.end_position_m)) : null;
-          const curPeakDec = new Decimal(String(cur.peak_value));
-          const newStartDec = cl.startPos !== null
-            ? (curStartDec !== null ? Decimal.min(curStartDec, cl.startPos) : cl.startPos)
-            : curStartDec;
-          const newEndDec = cl.endPos !== null
-            ? (curEndDec !== null ? Decimal.max(curEndDec, cl.endPos) : cl.endPos)
-            : curEndDec;
-          const isLowerBoundMetric = cl.metricCode === 'SHIELD_OVERLAP_RATE' || cl.metricCode === 'SHEATH_THICKNESS';
-          const newPeakDec = isLowerBoundMetric
-            ? Decimal.min(curPeakDec, cl.peakValue)
-            : Decimal.max(curPeakDec, cl.peakValue);
-
-          const countChanged = Number(cur.sample_count) !== newCount;
-          const startChanged = (curStartDec === null ? null : curStartDec.toFixed()) !== (newStartDec === null ? null : newStartDec.toFixed());
-          const endChanged = (curEndDec === null ? null : curEndDec.toFixed()) !== (newEndDec === null ? null : newEndDec.toFixed());
-          const peakChanged = !curPeakDec.eq(newPeakDec);
-          const recordsChanged = prevRecords.length !== mergedRecords.length;
-
-          if (countChanged || startChanged || endChanged || peakChanged || recordsChanged) {
-            const nextSnapshot = {
-              ...prevSnap,
-              records: mergedRecords,
-              initial_count: prevSnap.initial_count ?? cl.sampleCount,
-            };
-            await tx.query(
-              `UPDATE m05.alarm_event
-               SET sample_count = $1,
-                   start_position_m = $2,
-                   end_position_m = $3,
-                   peak_value = $4,
-                   trigger_snapshot = $5,
-                   updated_at = now()
-               WHERE id = $6`,
-              [
-                newCount,
-                newStartDec ? newStartDec.toFixed() : null,
-                newEndDec ? newEndDec.toFixed() : null,
-                newPeakDec.toFixed(),
-                JSON.stringify(nextSnapshot),
-                cur.id,
-              ]
-            );
-            updatedCount++;
-          }
+          await this.insertAlarm(tx, actor.factory, `${baseKey}:R${family.length}`, follow);
+          createdCount++;
         }
       }
-
       return {
         total_fail_points: failPoints.length,
         created_alarms: createdCount,
@@ -759,5 +773,97 @@ export class AlarmService {
         clusters_formed: clusters.length,
       };
     });
+  }
+
+  private async insertAlarm(tx: Pick<PoolClient, 'query'>, factory: string, key: string, cl: Cluster) {
+    const alarmId = `ALR-${randomUUID().slice(0, 8)}`;
+    await tx.query(
+      `INSERT INTO m05.alarm_event(
+        id, factory_id, device_id, task_id, spool_id, work_order_id,
+        source_alarm_key, alarm_type, metric_code, severity, lifecycle, handling_state,
+        sample_count, start_position_m, end_position_m, peak_value, unit,
+        triggered_at, trigger_snapshot
+      ) VALUES(
+        $1, $2, $3, $4, $5, $6,
+        $7, 'QUALITY', $8, 'CRITICAL', 'ACTIVE', 'PENDING',
+        $9, $10, $11, $12, $13,
+        $14, $15
+      )`,
+      [
+        alarmId,
+        factory,
+        cl.deviceId,
+        cl.taskId === 'UNKNOWN' ? null : cl.taskId,
+        cl.spoolId,
+        cl.workOrderId,
+        key,
+        cl.metricCode,
+        cl.sampleCount,
+        cl.startPos ? cl.startPos.toFixed() : null,
+        cl.endPos ? cl.endPos.toFixed() : null,
+        cl.peakValue.toFixed(),
+        cl.unit,
+        cl.firstSampleTime,
+        JSON.stringify({ records: cl.records, initial_count: cl.sampleCount }),
+      ]
+    );
+    await tx.query(
+      `INSERT INTO m05.alarm_action(id, alarm_id, action, actor_id, actor_name, from_state, to_state, opinion, occurred_at)
+       VALUES($1, $2, 'TRIGGER', 'SYSTEM', '质量检测引擎', NULL, 'PENDING', '连续超限采样自动合并，触发质量报警', $3)`,
+      [randomUUID(), alarmId, cl.firstSampleTime]
+    );
+    return alarmId;
+  }
+
+  /** 把超限点并入未结案的报警；按 record_id 去重，返回是否有变化。 */
+  private async mergeIntoAlarm(tx: Pick<PoolClient, 'query'>, cur: any, cl: Cluster): Promise<boolean> {
+    const prevSnap = cur.trigger_snapshot && typeof cur.trigger_snapshot === 'object' ? cur.trigger_snapshot : {};
+    const prevRecords = snapshotRecords(cur);
+    const mergedRecords = Array.from(new Set([...prevRecords, ...cl.records]));
+    const newCount = mergedRecords.length > 0 ? mergedRecords.length : cl.sampleCount;
+    const curStartDec = cur.start_position_m !== null && cur.start_position_m !== undefined ? new Decimal(String(cur.start_position_m)) : null;
+    const curEndDec = cur.end_position_m !== null && cur.end_position_m !== undefined ? new Decimal(String(cur.end_position_m)) : null;
+    const curPeakDec = new Decimal(String(cur.peak_value));
+    const newStartDec = cl.startPos !== null
+      ? (curStartDec !== null ? Decimal.min(curStartDec, cl.startPos) : cl.startPos)
+      : curStartDec;
+    const newEndDec = cl.endPos !== null
+      ? (curEndDec !== null ? Decimal.max(curEndDec, cl.endPos) : cl.endPos)
+      : curEndDec;
+    const newPeakDec = isLowerBoundMetric(cl.metricCode)
+      ? Decimal.min(curPeakDec, cl.peakValue)
+      : Decimal.max(curPeakDec, cl.peakValue);
+
+    const countChanged = Number(cur.sample_count) !== newCount;
+    const startChanged = (curStartDec === null ? null : curStartDec.toFixed()) !== (newStartDec === null ? null : newStartDec.toFixed());
+    const endChanged = (curEndDec === null ? null : curEndDec.toFixed()) !== (newEndDec === null ? null : newEndDec.toFixed());
+    const peakChanged = !curPeakDec.eq(newPeakDec);
+    const recordsChanged = prevRecords.length !== mergedRecords.length;
+    if (!(countChanged || startChanged || endChanged || peakChanged || recordsChanged)) return false;
+
+    const nextSnapshot = {
+      ...prevSnap,
+      records: mergedRecords,
+      initial_count: prevSnap.initial_count ?? cl.sampleCount,
+    };
+    await tx.query(
+      `UPDATE m05.alarm_event
+       SET sample_count = $1,
+           start_position_m = $2,
+           end_position_m = $3,
+           peak_value = $4,
+           trigger_snapshot = $5,
+           updated_at = now()
+       WHERE id = $6`,
+      [
+        newCount,
+        newStartDec ? newStartDec.toFixed() : null,
+        newEndDec ? newEndDec.toFixed() : null,
+        newPeakDec.toFixed(),
+        JSON.stringify(nextSnapshot),
+        cur.id,
+      ]
+    );
+    return true;
   }
 }

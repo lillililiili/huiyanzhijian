@@ -19,6 +19,8 @@ export interface AlarmItem {
   severity: AlarmSeverity;
   lifecycle: AlarmLifecycle;
   handling_state: AlarmHandlingState;
+  /** 处理结论（ALM02 起处理时必选；旧报警为空） */
+  disposition?: AlarmDisposition | null;
   sample_count: number;
   start_position_m: string; // 保证高精度小数字符串，如 "10.0000000000"
   end_position_m: string;   // 保证高精度小数字符串，如 "11.5000000000"
@@ -66,8 +68,23 @@ export interface AlarmListResponse {
   as_of?: string;
 }
 
+export type AlarmDisposition = 'FALSE_ALARM' | 'REWORK' | 'CONCESSION' | 'OTHER';
+
+/** 处理结论选项（顺序即页面显示顺序） */
+export const dispositionOptions: Array<{ value: AlarmDisposition; label: string }> = [
+  { value: 'FALSE_ALARM', label: '误报' },
+  { value: 'REWORK', label: '真实缺陷，已返工' },
+  { value: 'CONCESSION', label: '真实缺陷，让步放行' },
+  { value: 'OTHER', label: '真实缺陷，其他处理' }
+];
+
+export function dispositionLabel(value?: string | null): string {
+  return dispositionOptions.find(o => o.value === value)?.label || '';
+}
+
 export interface HandleAlarmDto {
-  opinion: string;
+  disposition: AlarmDisposition;
+  opinion?: string;
   action_plan?: string;
   evidence_refs?: Array<{ name: string; url: string }>;
 }
@@ -85,9 +102,9 @@ export interface AlarmAggregateResult {
 
 export const handlingStateMeta: Record<AlarmHandlingState, { label: string; tone: 'red' | 'amber' | 'blue' | 'green'; desc: string }> = {
   PENDING: { label: '待确认', tone: 'red', desc: '待确认' },
-  PROCESSING: { label: '处置中', tone: 'amber', desc: '排查处置中' },
-  HANDLED: { label: '待主管复核', tone: 'blue', desc: '待主管复核' },
-  REVIEWED: { label: '已复核结案', tone: 'green', desc: '已结案' }
+  PROCESSING: { label: '处理中', tone: 'amber', desc: '处理中' },
+  HANDLED: { label: '待结案', tone: 'amber', desc: '旧流程待复核，可直接结案' },
+  REVIEWED: { label: '已结案', tone: 'green', desc: '已结案' }
 };
 
 export const severityMeta: Record<AlarmSeverity, { label: string; tone: 'red' | 'amber' | 'blue' | 'neutral' }> = {
@@ -99,9 +116,9 @@ export const severityMeta: Record<AlarmSeverity, { label: string; tone: 'red' | 
 
 export const actionNames: Record<string, string> = {
   TRIGGER: '触发报警',
-  ACKNOWLEDGE: '操作员确认',
-  HANDLE: '登记处置',
-  REVIEW: '主管复核',
+  ACKNOWLEDGE: '确认',
+  HANDLE: '处理并结案',
+  REVIEW: '复核结案（旧流程）',
   RECOVER: '系统自动恢复',
   AUTO_RECOVER: '系统自动恢复'
 };
@@ -109,9 +126,9 @@ export const actionNames: Record<string, string> = {
 export const alarmStateLabels: Record<string, string> = {
   START: '监测触发',
   PENDING: '待确认',
-  PROCESSING: '处置中',
-  HANDLED: '待主管复核',
-  REVIEWED: '已复核结案'
+  PROCESSING: '处理中',
+  HANDLED: '待结案',
+  REVIEWED: '已结案'
 };
 
 export function formatAlarmState(state?: string | null): string {
@@ -180,34 +197,25 @@ export const ALARM_LIFECYCLE_STAGES: AlarmLifecycleStageDef[] = [
     role: '质量检测引擎',
     fromState: 'START',
     toState: 'PENDING',
-    pendingDesc: '连续超限，生成报警'
+    pendingDesc: '超限，生成报警'
   },
   {
     key: 'ACKNOWLEDGE',
     step: 2,
-    title: '操作员确认',
-    role: '现场操作员',
+    title: '确认',
+    role: '质量人员',
     fromState: 'PENDING',
     toState: 'PROCESSING',
-    pendingDesc: '操作员确认'
+    pendingDesc: '确认看到报警'
   },
   {
     key: 'HANDLE',
     step: 3,
-    title: '登记处置',
-    role: '现场操作员 / 工艺员',
+    title: '处理并结案',
+    role: '质量人员',
     fromState: 'PROCESSING',
-    toState: 'HANDLED',
-    pendingDesc: '查原因、登记处置'
-  },
-  {
-    key: 'REVIEW',
-    step: 4,
-    title: '主管复核',
-    role: '质检主管',
-    fromState: 'HANDLED',
     toState: 'REVIEWED',
-    pendingDesc: '主管复核后结案'
+    pendingDesc: '选处理结论，结案'
   }
 ];
 
@@ -216,11 +224,10 @@ export function completedStageCount(state: AlarmHandlingState): number {
     case 'PENDING':
       return 1;
     case 'PROCESSING':
-      return 2;
     case 'HANDLED':
-      return 3;
+      return 2;
     case 'REVIEWED':
-      return 4;
+      return 3;
     default:
       return 1;
   }

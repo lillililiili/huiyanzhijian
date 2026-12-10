@@ -129,9 +129,10 @@ test('WP4.2: renders M05 workbench tabs, KPIs and alarm item with defect meters'
 
   // 2. 验证 KPI 卡片
   expect(container.textContent).toContain('待确认响应');
-  expect(container.textContent).toContain('正在排查处置');
-  expect(container.textContent).toContain('待主管复核');
-  expect(container.textContent).toContain('已复核结案');
+  expect(container.textContent).toContain('处理中');
+  expect(container.textContent).toContain('已结案');
+  // ALM02：不再有主管复核
+  expect(container.textContent).not.toContain('主管复核');
 
   // 3. 验证报警表格中的关键字段（编号、缺陷区段米数、采样点数、峰值）
   expect(container.textContent).toContain('ALR-TEST-001');
@@ -151,66 +152,47 @@ test('WP4.2: operator can acknowledge alarm via one-click Ack', async () => {
   expect(reqSpy).toHaveBeenCalledWith('/alarms/ALR-TEST-001:ack', {});
 });
 
-test('WP4.2: operator can open handle modal and submit opinion', async () => {
+test('ALM02: handling picks a conclusion and closes the alarm directly', async () => {
   const p = setup();
   const processingAlarm = { ...sampleAlarm, handling_state: 'PROCESSING' as const };
   const reqSpy = await renderComponent(p, [processingAlarm]);
 
-  const handleBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('登记处置'));
+  const handleBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('处理并结案'));
   expect(handleBtn).toBeDefined();
+  expect(Array.from(container.querySelectorAll('button')).some(b => b.textContent?.includes('主管复核'))).toBe(false);
 
   await act(async () => handleBtn!.click());
 
-  // 验证弹窗打开，且不包含已移除的佐证凭证输入框
   const modal = document.querySelector('.modal');
   expect(modal).not.toBeNull();
-  expect(modal!.textContent).toContain('处置报警');
-  expect(modal!.textContent).not.toContain('现场佐证凭证名称');
-  expect(modal!.textContent).not.toContain('凭证网络链接 / 路径');
+  expect(modal!.textContent).toContain('处理结论');
+  expect(modal!.textContent).toContain('误报');
+  expect(modal!.textContent).toContain('真实缺陷，已返工');
   expect(modal!.querySelector('input[name=evidence_name]')).toBeNull();
-  expect(modal!.querySelector('input[name=evidence_url]')).toBeNull();
+  // 单选项不能包在 label 里，否则点哪一项都会选中第一项
+  expect(modal!.querySelector('label input[name=disposition]')?.closest('label')?.querySelectorAll('input[name=disposition]').length).toBe(1);
 
-  // 输入意见并提交
-  const textarea = modal!.querySelector<HTMLTextAreaElement>('textarea[name=opinion]')!;
-  textarea.value = '已调节冷却水温并切除缺陷段';
-  const planArea = modal!.querySelector<HTMLTextAreaElement>('textarea[name=action_plan]')!;
-  planArea.value = '切除报废2~3.5m';
+  modal!.querySelector<HTMLInputElement>('input[name=disposition][value=FALSE_ALARM]')!.checked = true;
+  modal!.querySelector<HTMLTextAreaElement>('textarea[name=opinion]')!.value = '复查为铜丝反光';
 
   await act(async () => {
     modal!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
 
   expect(reqSpy).toHaveBeenCalledWith('/alarms/ALR-TEST-001:handle', {
-    opinion: '已调节冷却水温并切除缺陷段',
-    action_plan: '切除报废2~3.5m'
+    disposition: 'FALSE_ALARM',
+    opinion: '复查为铜丝反光',
+    action_plan: undefined
   });
+  expect(reqSpy).not.toHaveBeenCalledWith(expect.stringContaining(':review'), expect.anything());
 });
 
-test('WP4.2: reviewer can open review modal and approve closing', async () => {
+test('ALM02: legacy alarm waiting for review can be closed the same way', async () => {
   const p = setup();
   const handledAlarm = { ...sampleAlarm, handling_state: 'HANDLED' as const };
-  const reqSpy = await renderComponent(p, [handledAlarm]);
-
-  const reviewBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('主管复核'));
-  expect(reviewBtn).toBeDefined();
-
-  await act(async () => reviewBtn!.click());
-
-  const modal = document.querySelector('.modal');
-  expect(modal).not.toBeNull();
-  expect(modal!.textContent).toContain('质检主管复核审批');
-
-  const textarea = modal!.querySelector<HTMLTextAreaElement>('textarea[name=opinion]')!;
-  textarea.value = '复查合格，缺陷段已报废，准予结案';
-
-  await act(async () => {
-    modal!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  });
-
-  expect(reqSpy).toHaveBeenCalledWith('/alarms/ALR-TEST-001:review', expect.objectContaining({
-    approved: true,
-    opinion: '复查合格，缺陷段已报废，准予结案'
-  }));
+  await renderComponent(p, [handledAlarm]);
+  expect(container.textContent).toContain('待结案');
+  expect(Array.from(container.querySelectorAll('button')).some(b => b.textContent?.includes('处理并结案'))).toBe(true);
 });
 
 test('WP4.2: clicking detail opens drawer with audit timeline', async () => {
@@ -230,10 +212,11 @@ test('WP4.2: clicking detail opens drawer with audit timeline', async () => {
   // 验证四阶生命周期总览与待办节点占位（含中文状态流转标签）
   expect(drawer!.textContent).toContain('监测触发');
   expect(drawer!.textContent).toContain('当前待办');
-  expect(drawer!.textContent).toContain('操作员确认 · 现场操作员');
-  expect(drawer!.textContent).toContain('登记处置 · 现场操作员 / 工艺员');
-  expect(drawer!.textContent).toContain('主管复核 · 质检主管');
-  expect(drawer!.querySelectorAll('.timeline-item').length).toBe(4);
+  expect(drawer!.textContent).toContain('确认 · 质量人员');
+  expect(drawer!.textContent).toContain('处理并结案 · 质量人员');
+  expect(drawer!.textContent).not.toContain('现场操作员');
+  expect(drawer!.textContent).not.toContain('主管复核');
+  expect(drawer!.querySelectorAll('.timeline-item').length).toBe(3);
 });
 
 test('WP4.2: acknowledging inside drawer immediately syncs state, stepper and next action button', async () => {
@@ -289,10 +272,10 @@ test('WP4.2: acknowledging inside drawer immediately syncs state, stepper and ne
 
   await act(async () => drawerAckBtn!.click());
 
-  // 抽屉无需关闭重开，底部按钮立即切换为「登记处置方案」，已记录节点增至 2 条，待办剩 2 条
-  expect(Array.from(drawer.querySelectorAll('button')).some(b => b.textContent?.includes('登记处置方案'))).toBe(true);
+  // 抽屉无需关闭重开，按钮立即切换为「处理并结案」，已记录节点增至 2 条，待办剩 1 条
+  expect(Array.from(drawer.querySelectorAll('button')).some(b => b.textContent?.includes('处理并结案'))).toBe(true);
   expect(drawer.querySelectorAll('.timeline-item.is-occurred').length).toBe(2);
-  expect(drawer.querySelectorAll('.timeline-item.is-pending').length).toBe(2);
+  expect(drawer.querySelectorAll('.timeline-item.is-pending').length).toBe(1);
   expect(drawer.textContent).toContain('质量管理员（admin）');
 });
 

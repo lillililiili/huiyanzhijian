@@ -4,7 +4,8 @@ import {sha} from '../../infrastructure/canonical';
 import {requireValue} from '../../infrastructure/errors';
 import {allow,IdentityApi,type Actor} from '../m00-identity/api';
 import {reportContext,taskOrderReportContext} from '../m02-tasks/reporting-api';
-import {reportMeasurements} from '../m04-measurements/reporting-api';
+import {reportMeasurements,reportFailedRecordIds} from '../m04-measurements/reporting-api';
+import {alarmDispositionByRecord} from '../m05-alarms/reporting-api';
 import {reportScope,reportPresentation} from './report-scope';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
 import type {PoolClient} from 'pg';
@@ -23,10 +24,16 @@ export class PeriodicReports {
   const orders=context.orders.filter((o:any)=>spools.some((s:any)=>s.work_order_id===o.id));
   const totals={total:0,valid:0,passed:0,failed:0,invalid:0,unevaluated:0,quarantined:0};
   for(const m of values.metrics)for(const k of Object.keys(totals) as (keyof typeof totals)[])totals[k]+=Number(m[k]);
+  // ALM02: 超限记录按报警处理结论分类；不在已结案报警里的算“待处理”。
+  const taskIds=tasks.map((t:any)=>t.id);
+  const failedIds=await reportFailedRecordIds(db,actor.factory,taskIds,scope);
+  const conclusions=await alarmDispositionByRecord(db,actor.factory,taskIds);
+  const alarm_review:{failed:number;pending:number;by:Record<string,number>}={failed:failedIds.length,pending:0,by:{}};
+  for(const id of failedIds){const c=conclusions.get(id);if(c)alarm_review.by[c]=(alarm_review.by[c]||0)+1;else alarm_review.pending++;}
   const captured=(await db.query('SELECT transaction_timestamp() captured')).rows[0].captured;
   const profile=await new IdentityApi().profile(actor).catch(()=>null);
   const generatedBy=profile?`${profile.name}（${profile.username}）`:actor.id;
-  return {schema:'REP04.1',scope,presentation,captured_at:captured,generated_by:generatedBy,factory_id:actor.factory,orders,spools,tasks,totals,...(context.task_order?{task_order:context.task_order}:{}),...values};
+  return {schema:'REP04.1',scope,presentation,captured_at:captured,generated_by:generatedBy,factory_id:actor.factory,orders,spools,tasks,totals,alarm_review,...(context.task_order?{task_order:context.task_order}:{}),...values};
  }
  async preview(actor:Actor,input:any){allow(actor,'reports:read','USER');return transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return this.collect(db,actor,input);});}
  async generate(actor:Actor,input:any,key:string){
