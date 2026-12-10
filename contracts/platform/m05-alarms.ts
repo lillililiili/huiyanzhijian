@@ -6,8 +6,8 @@
  * - GET  /api/v1/alarms (列表分页与多维筛选)
  * - GET  /api/v1/alarms/:id (详情与处置审计历史)
  * - POST /api/v1/alarms/:id:ack (操作员确认)
- * - POST /api/v1/alarms/:id:handle (登记处置意见)
- * - POST /api/v1/alarms/:id:review (复核审批/回退)
+ * - POST /api/v1/alarms/:id:handle (选择处理结论并结案，ALM02 起不再经主管复核)
+ * - POST /api/v1/alarms/:id:review (旧版复核接口，仅兼容历史“待复核”报警)
  * - POST /api/v1/alarms:aggregate (触发缺陷段防抖聚合)
  */
 
@@ -74,8 +74,12 @@ export interface AlarmListResponse {
   next_cursor: string | null;
 }
 
+export type AlarmDisposition = 'FALSE_ALARM' | 'REWORK' | 'CONCESSION' | 'OTHER';
+
 export interface HandleAlarmDto {
-  opinion: string;
+  /** 处理结论：误报 / 真实缺陷已返工 / 真实缺陷让步放行 / 真实缺陷其他处理 */
+  disposition: AlarmDisposition;
+  opinion?: string;
   action_plan?: string;
   evidence_refs?: Array<{ name: string; url: string }>;
 }

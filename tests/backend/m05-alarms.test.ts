@@ -166,64 +166,89 @@ test('M05 Industrial Alarm lifecycle, debounce clustering, handling & review sta
       assert.equal(Number(a.peak_value), 5.0);
     });
 
-    await t.test('complete lifecycle state machine: TRIGGERED -> ACKNOWLEDGED -> HANDLED -> VERIFIED_CLOSED with audit', async () => {
+    await t.test('ALM02 lifecycle: TRIGGERED -> ACKNOWLEDGED -> closed by the handler with a conclusion (no supervisor review)', async () => {
       const alarms = ok(await req('/alarms?status=TRIGGERED', undefined, admin));
       assert.ok(alarms.items.length > 0);
       const alarmId = alarms.items[0].id;
 
-      // 1. 操作员确认：POST /api/v1/alarms/:id/ack (TRIGGERED -> ACKNOWLEDGED)
+      // 1. 确认：POST /api/v1/alarms/:id/ack (TRIGGERED -> ACKNOWLEDGED)
       const ackKey = randomUUID();
       const ackRes = ok(await req(`/alarms/${alarmId}/ack`, {}, admin, ackKey));
       assert.equal(ackRes.status, 'ACKNOWLEDGED');
       assert.equal(ackRes.handling_state, 'PROCESSING');
       assert.ok(ackRes.acknowledged_at);
-
-      // 幂等重试应返回相同结果
-      const ackRetry = ok(await req(`/alarms/${alarmId}/ack`, {}, admin, ackKey));
-      assert.equal(ackRetry.status, 'ACKNOWLEDGED');
-
-      // 状态已变，用新 key 重复确认应报 409
+      assert.equal(ok(await req(`/alarms/${alarmId}/ack`, {}, admin, ackKey)).status, 'ACKNOWLEDGED');
       assert.equal((await req(`/alarms/${alarmId}/ack`, {}, admin, randomUUID())).status, 409);
 
-      // 2. 登记处置措施与原因说明：POST /api/v1/alarms/:id/handle (ACKNOWLEDGED -> HANDLED)
-      const handlePayload = {
-        opinion: '排查发现铜带张力过松导致局部搭盖超限，已停机校正张力架并标记隔离缺陷段',
+      // 2. 不选结论不能结案
+      assert.equal((await req(`/alarms/${alarmId}/handle`, { opinion: '只写说明' }, admin)).status, 400);
+
+      // 3. 处理并结案：选结论，直接到“已结案”
+      const handleRes = ok(await req(`/alarms/${alarmId}/handle`, {
+        disposition: 'REWORK',
+        opinion: '铜带张力过松，已校正并切除缺陷段',
         action_plan: '复查下一段张力平稳度并在交接班记录留痕',
-        evidence_refs: [{ name: '现场校准单.pdf', url: '/files/evidence-20261028-01.pdf' }],
-      };
-      const handleRes = ok(await req(`/alarms/${alarmId}/handle`, handlePayload, admin));
-      assert.equal(handleRes.status, 'HANDLED');
-      assert.equal(handleRes.handling_state, 'HANDLED');
-      assert.ok(handleRes.handled_at);
+      }, admin));
+      assert.equal(handleRes.status, 'VERIFIED_CLOSED');
+      assert.equal(handleRes.handling_state, 'REVIEWED');
+      assert.equal(handleRes.lifecycle, 'RECOVERED');
+      assert.equal(handleRes.disposition, 'REWORK');
 
-      // 3. 主管复核关闭并写入 audit 记录：POST /api/v1/alarms/:id/close (HANDLED -> VERIFIED_CLOSED)
-      const closePayload = {
-        approved: true,
-        opinion: '主管确认张力已调整到位，隔离区段已登记，同意结案关闭',
-      };
-      const closeRes = ok(await req(`/alarms/${alarmId}/close`, closePayload, admin));
-      assert.equal(closeRes.status, 'VERIFIED_CLOSED');
-      assert.equal(closeRes.handling_state, 'REVIEWED');
-      assert.equal(closeRes.lifecycle, 'RECOVERED');
-      assert.ok(closeRes.reviewed_at);
+      // 结案后不能再处理，也不需要复核
+      assert.equal((await req(`/alarms/${alarmId}/handle`, { disposition: 'FALSE_ALARM' }, admin)).status, 409);
+      assert.equal((await req(`/alarms/${alarmId}/close`, { approved: true, opinion: 'x' }, admin)).status, 409);
 
-      // 4. 查看详情时间线 (Detail)
+      // 4. 详情时间线：TRIGGER, ACKNOWLEDGE, HANDLE 三步
       const detail = ok(await req(`/alarms/${alarmId}`, undefined, admin));
       assert.equal(detail.status, 'VERIFIED_CLOSED');
-      assert.equal(detail.actions.length, 4, '应包含 TRIGGER, ACKNOWLEDGE, HANDLE, REVIEW 完整生命周期轨迹');
-
-      const actions = detail.actions.map((act: any) => act.action);
-      assert.deepEqual(actions, ['TRIGGER', 'ACKNOWLEDGE', 'HANDLE', 'REVIEW']);
+      assert.equal(detail.disposition, 'REWORK');
+      assert.deepEqual(detail.actions.map((act: any) => act.action), ['TRIGGER', 'ACKNOWLEDGE', 'HANDLE']);
       assert.ok(detail.actions[1].actor_name.includes('admin'), '操作人名称应解析为可读姓名（账号）而非内部UUID');
-      assert.ok(detail.actions[2].opinion.includes('复查下一段张力平稳度并在交接班记录留痕'), '纠正预防方案应一并保存在处置意见中');
+      assert.ok(detail.actions[2].opinion.startsWith('【真实缺陷，已返工】'), '处理结论写在记录开头');
+      assert.ok(detail.actions[2].opinion.includes('复查下一段张力平稳度并在交接班记录留痕'));
 
-      // 5. 校验审计事件库 m00.audit_event 中确实写入了主管复核关闭事件
+      // 5. 结案写入审计
       const audits = await owner.query(
         "SELECT * FROM m00.audit_event WHERE resource_type = 'ALARM' AND resource_id = $1 AND action = 'ALARM_VERIFIED_CLOSED'",
         [alarmId]
       );
-      assert.ok(audits.rowCount && audits.rowCount > 0, '主管关闭报警必须写入 m00.audit_event 审计表');
-      assert.equal(audits.rows[0].result, 'SUCCESS');
+      assert.ok(audits.rowCount && audits.rowCount > 0, '结案必须写入 m00.audit_event 审计表');
+    });
+
+    await t.test('ALM02 a closed alarm is never changed; later over-limit points open a new alarm', async () => {
+      const taskId = 'task-demo-01', deviceId = 'HY-DG-01';
+      const closed = ok(await req(`/alarms?task_id=${taskId}&status=VERIFIED_CLOSED`, undefined, admin)).items[0];
+      assert.ok(closed, '上一步已结案的报警');
+      const late = randomUUID();
+      // 结案后又来一个超限点，位置和时间都在原报警的合并范围内
+      await owner.query(`
+        INSERT INTO m04.measurement_record(
+          id, factory_id, device_id, source_record_key, capture_session_id, capture_sequence,
+          task_id, sample_kind, sample_time, time_source, position_m, position_quality,
+          source_type, data_environment, data_status, receipt_status, raw_payload, payload_hash, schema_version
+        ) VALUES ($1, 'factory-local', $2, 'K4', 'S1', 4, $3, 'NEW_SAMPLE', now(), 'DEVICE', 11.4, 'VERIFIED', 'DEVICE', 'SIMULATED', 'VALID', 'STORED', '{}', 'H4', '1.0')`,
+        [late, deviceId, taskId]);
+      await owner.query(`INSERT INTO m04.measurement_value(record_id, metric_code, value, unit, data_status, source_quality_result, window_definition) VALUES ($1, 'SHIELD_OVERLAP_RATE', 4.0, '%', 'VALID', 'FAIL', '{"kind":"POINT"}')`, [late]);
+      await owner.query(`INSERT INTO m04.measurement_evaluation(record_id, version, quality_result, reason_code, rule_snapshot) VALUES ($1, 1, 'FAIL', 'BELOW_LOWER', '{}')`, [late]);
+      await owner.query(`INSERT INTO m04.measurement_projection(record_id, numeric_value, calculation_version) VALUES ($1, 4.0, 'PERF01')`, [late]);
+
+      const opts = { task_id: taskId, options: { windowSeconds: 180, windowMeters: 5.0 } };
+      const agg = ok(await req('/alarms:aggregate', opts, admin));
+      assert.equal(agg.created_alarms, 1, '新超限点另开一条报警');
+      assert.equal(agg.updated_alarms, 0, '已结案的报警不改');
+
+      const after = ok(await req(`/alarms/${closed.id}`, undefined, admin));
+      assert.equal(after.sample_count, closed.sample_count);
+      assert.equal(after.peak_value, closed.peak_value);
+      assert.equal(after.handling_state, 'REVIEWED');
+
+      const open = ok(await req(`/alarms?task_id=${taskId}&status=TRIGGERED`, undefined, admin)).items;
+      assert.equal(open.length, 1);
+      assert.equal(open[0].sample_count, 1);
+      assert.equal(Number(open[0].peak_value), 4.0);
+
+      const again = ok(await req('/alarms:aggregate', opts, admin));
+      assert.equal(again.created_alarms + again.updated_alarms, 0, '重复合并不重复开报警');
     });
   } finally {
     if (api && !api.killed) {

@@ -48,3 +48,13 @@ export async function reportMeasurements(db:PoolClient,factory:string,taskIds:st
  const series=new Map<string,any>();for(const point of sampled){let group=series.get(point.task_id);if(!group){group={task_id:point.task_id,metric_code:point.metric_code,unit:point.unit,method_id:point.method_id,points:[]};series.set(point.task_id,group);}group.points.push({id:point.id,at:point.at,value:point.value,result:point.result});}
  return {taskStats,metrics,timeline,exceptions,trace,taskSeries:[...series.values()],series_method:'TIME_BUCKET_FIRST_MIN_MAX_LAST_V1'};
 }
+
+/** ALM02: ids of usable over-limit records in the report scope, for matching against alarm conclusions. */
+export async function reportFailedRecordIds(db:PoolClient,factory:string,taskIds:string[],scope:{from:string|null;to:string|null}):Promise<string[]>{
+ if(!taskIds.length)return [];
+ const rows=(await db.query(`SELECT r.id FROM m04.measurement_record r JOIN m04.measurement_value v ON v.record_id=r.id
+ JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1 LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
+ WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4)
+ AND v.data_status='VALID' AND p.numeric_value IS NOT NULL AND r.receipt_status='STORED' AND e.quality_result='FAIL'`,[factory,taskIds,scope.from,scope.to])).rows;
+ return rows.map(r=>String(r.id));
+}

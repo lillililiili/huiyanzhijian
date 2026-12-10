@@ -11,7 +11,12 @@ export function activeReportMetrics(raw?:string):Record<string,string>{
 export type ScopeInput={kind:Kind;anchor:string;order_id:string;line_id?:string;environment:string;presentation:{supplier:string;recipient:string;title:string;trends:boolean;details:boolean}};
 export type Stats={total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;quarantined:number;minimum?:number|null;maximum?:number|null;average?:number|null;sum?:number|null};
 export type MetricStats=Stats&{metric_code:string;unit:string;method_id:string;task_id?:string;bucket?:string};
-export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]}};
+export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]};alarm_review?:AlarmReview};
+/** ALM02：超限记录按报警处理结论分类；旧报告没有此项。 */
+export type AlarmReview={failed:number;pending:number;by:Record<string,number>};
+const conclusionLabels:[string,string][]=[['FALSE_ALARM','误报'],['REWORK','已返工'],['CONCESSION','让步放行'],['OTHER','其他处理'],['UNSPECIFIED','已处理']];
+/** 例：“误报 3 条，待处理 1 条”。没有处理数据（旧报告）时返回空串。 */
+export function alarmReviewText(s:Pick<Snapshot,'alarm_review'>):string{const r=s.alarm_review;if(!r||!r.failed)return '';const parts=conclusionLabels.filter(([k])=>r.by?.[k]).map(([k,label])=>`${label} ${num(r.by[k],0)} 条`);if(r.pending)parts.push(`待处理 ${num(r.pending,0)} 条`);return parts.join('，');}
 export const num=(v:unknown,d=2)=>{if(v===null||v===undefined)return '—';if(typeof v==='string'&&v.trim()==='')return '—';const parsed=Number(v);if(!Number.isFinite(parsed))return '—';const clean=Object.is(parsed,-0)||parsed===0?0:parsed;return clean.toLocaleString('zh-CN',{maximumFractionDigits:d});};
 export const rate=(s:Stats)=>formatPassRate(s.passed,s.failed,2);
 export const unit=(u:string)=>u==='1'?'比值':u;
@@ -42,7 +47,8 @@ export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无�
  // 说人话：短句、一事一说，只给数字和要做的事。
  const head=`共 ${num(t.total,0)} 条记录（${s.spools.length} 根线缆、${s.tasks.length} 个任务）。`;
  if(!judged)return head+'均未判定，不计算符合率。';
- return head+(t.failed?`超限 ${num(t.failed,0)} 条，需复核。`:'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
+ const review_=alarmReviewText(s);
+ return head+(t.failed?(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`):'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
 }
 
 export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}

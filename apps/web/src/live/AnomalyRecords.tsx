@@ -34,6 +34,9 @@ import {
 import {
   ALARM_LIFECYCLE_STAGES,
   actionNames,
+  dispositionLabel,
+  dispositionOptions,
+  type AlarmDisposition,
   completedStageCount,
   formatAlarmActor,
   formatAlarmOpinion,
@@ -98,8 +101,6 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
   const [alarmDetail, setAlarmDetail] = useState<AlarmDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [handleModalAlarm, setHandleModalAlarm] = useState<AlarmItem | null>(null);
-  const [reviewModalAlarm, setReviewModalAlarm] = useState<AlarmItem | null>(null);
-  const [reviewApproved, setReviewApproved] = useState(true);
 
   // 报警筛选器状态
   const [alarmFilterState, setAlarmFilterState] = useState<string>(params.get("handling_state") || "");
@@ -164,8 +165,8 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
         const allItems = (allRes.items || []).filter(a => isMetricEnabled(a.metric_code));
         setAlarmKpis({
           pending: allItems.filter(a => a.handling_state === "PENDING").length,
-          processing: allItems.filter(a => a.handling_state === "PROCESSING").length,
-          handled: allItems.filter(a => a.handling_state === "HANDLED").length,
+          processing: allItems.filter(a => a.handling_state === "PROCESSING" || a.handling_state === "HANDLED").length,
+          handled: 0,
           reviewed: allItems.filter(a => a.handling_state === "REVIEWED").length
         });
       } catch {
@@ -185,9 +186,9 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
   // Only the visible latest alarm workspace refreshes; never interrupt handling or history.
   useEffect(() => {
-    if (!autoRefresh||activeTab!=="alarms"||selectedAlarm||handleModalAlarm||reviewModalAlarm||alarmFilterState==='REVIEWED'||alarmFilterLifecycle==='CLOSED') return;
+    if (!autoRefresh||activeTab!=="alarms"||selectedAlarm||handleModalAlarm||alarmFilterState==='REVIEWED'||alarmFilterLifecycle==='CLOSED') return;
     return startVisiblePolling(loadAlarms,5000);
-  }, [autoRefresh,activeTab,selectedAlarm,handleModalAlarm,reviewModalAlarm,alarmFilterState,alarmFilterLifecycle,loadAlarms]);
+  }, [autoRefresh,activeTab,selectedAlarm,handleModalAlarm,alarmFilterState,alarmFilterLifecycle,loadAlarms]);
 
   // 加载单条报警详情与审计时间线
   const loadAlarmDetail = useCallback(async (alarmId: string) => {
@@ -225,50 +226,27 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
     }
   }
 
-  // 2. 登记处置整改意见 (Handle)
+  // 2. 处理并结案（选处理结论；不再经主管复核）
   async function submitHandle(formData: FormData) {
     if (!handleModalAlarm) return;
     const targetId = handleModalAlarm.id;
+    const disposition = String(formData.get("disposition") || "") as AlarmDisposition;
     const opinion = String(formData.get("opinion") || "").trim();
     const actionPlan = String(formData.get("action_plan") || "").trim();
 
-    if (!opinion) {
-      throw new Error("请填写处置意见");
+    if (!dispositionOptions.some(o => o.value === disposition)) {
+      throw new Error("请选择处理结论");
     }
 
     await api.request(`/alarms/${encodeURIComponent(targetId)}:handle`, {
-      opinion,
+      disposition,
+      opinion: opinion || undefined,
       action_plan: actionPlan || undefined
     });
 
-    setAggregateMsg(`报警 ${shortIdText(targetId)} 已提交，待复核`);
+    setAggregateMsg(`报警 ${shortIdText(targetId)} 已结案：${dispositionLabel(disposition)}`);
     setHandleModalAlarm(null);
-    setSelectedAlarm(prev => (prev && prev.id === targetId ? { ...prev, handling_state: "HANDLED" } : prev));
-    setAlarmReload(v => v + 1);
-    if (selectedAlarm?.id === targetId) await loadAlarmDetail(targetId);
-  }
-
-  // 3. 主管复核审批 (Review)
-  async function submitReview(formData: FormData) {
-    if (!reviewModalAlarm) return;
-    const targetId = reviewModalAlarm.id;
-    const opinion = String(formData.get("opinion") || "").trim();
-    if (!opinion) {
-      throw new Error("请填写复核意见说明");
-    }
-
-    await api.request(`/alarms/${encodeURIComponent(targetId)}:review`, {
-      approved: reviewApproved,
-      opinion
-    });
-
-    setAggregateMsg(`报警 ${shortIdText(targetId)} ${reviewApproved ? "已结案" : "已驳回"}`);
-    setReviewModalAlarm(null);
-    setSelectedAlarm(prev => (prev && prev.id === targetId ? {
-      ...prev,
-      handling_state: reviewApproved ? "REVIEWED" : "PROCESSING",
-      lifecycle: reviewApproved ? "RECOVERED" : prev.lifecycle
-    } : prev));
+    setSelectedAlarm(prev => (prev && prev.id === targetId ? { ...prev, handling_state: "REVIEWED", lifecycle: "RECOVERED", disposition } : prev));
     setAlarmReload(v => v + 1);
     if (selectedAlarm?.id === targetId) await loadAlarmDetail(targetId);
   }
@@ -390,7 +368,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
     <>
       <PageTitle
         title="报警事件"
-        subtitle="连续超限自动合并为报警；确认、处置、复核"
+        subtitle="超限自动生成报警；确认后选处理结论并结案"
         actions={
           <>
             <Button disabled={alarmLoading || busy} onClick={() => { setAlarmReload(v => v + 1); setReload(v => v + 1); }}>
@@ -447,21 +425,14 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
               tone={alarmKpis.pending > 0 ? "red" : "neutral"}
             />
             <Kpi
-              label="正在排查处置"
+              label="处理中"
               value={alarmKpis.processing}
-              note="排查处置中"
+              note="已确认，待结案"
               icon="activity"
               tone={alarmKpis.processing > 0 ? "amber" : "neutral"}
             />
             <Kpi
-              label="待主管复核"
-              value={alarmKpis.handled}
-              note="待主管复核"
-              icon="clock"
-              tone={alarmKpis.handled > 0 ? "blue" : "neutral"}
-            />
-            <Kpi
-              label="已复核结案"
+              label="已结案"
               value={alarmKpis.reviewed}
               note="已结案"
               icon="check"
@@ -480,8 +451,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                   <select value={alarmFilterState} onChange={e => setAlarmFilterState(e.target.value)}>
                     <option value="">全部状态</option>
                     <option value="PENDING">待确认</option>
-                    <option value="PROCESSING">处置中</option>
-                    <option value="HANDLED">待主管复核</option>
+                    <option value="PROCESSING">处理中</option>
                     <option value="REVIEWED">已结案</option>
                   </select>
                 </Field>
@@ -602,6 +572,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     </div>,
                     <div key="state">
                       <Badge tone={hMeta.tone}>{hMeta.label}</Badge>
+                      {alarm.disposition && <div className="small muted" style={{ marginTop: "4px" }}>{dispositionLabel(alarm.disposition)}</div>}
                       <div style={{ marginTop: "4px" }}>
                         <Badge tone={alarm.lifecycle === "ACTIVE" ? "red" : "green"}>
                           {alarm.lifecycle === "ACTIVE" ? "活动中" : "已恢复"}
@@ -620,14 +591,9 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                           一键确认
                         </Button>
                       )}
-                      {canWriteAlarms && alarm.handling_state === "PROCESSING" && (
+                      {canWriteAlarms && (alarm.handling_state === "PROCESSING" || alarm.handling_state === "HANDLED") && (
                         <Button primary onClick={() => setHandleModalAlarm(alarm)}>
-                          登记处置
-                        </Button>
-                      )}
-                      {canWriteAlarms && alarm.handling_state === "HANDLED" && (
-                        <Button primary onClick={() => { setReviewModalAlarm(alarm); setReviewApproved(true); }}>
-                          主管复核
+                          处理并结案
                         </Button>
                       )}
                       <Button onClick={() => openAlarmDetail(alarm)}>
@@ -666,6 +632,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         <Badge tone={handlingStateMeta[activeAlarm.handling_state]?.tone || "neutral"}>
                           {handlingStateMeta[activeAlarm.handling_state]?.label || activeAlarm.handling_state}
                         </Badge>
+                        {activeAlarm.disposition && <Badge tone={activeAlarm.disposition === "FALSE_ALARM" ? "blue" : "amber"}>{dispositionLabel(activeAlarm.disposition)}</Badge>}
                         <Badge tone={activeAlarm.lifecycle === "ACTIVE" ? "red" : "green"}>
                           {activeAlarm.lifecycle === "ACTIVE" ? "活动中" : "已自动恢复"}
                         </Badge>
@@ -676,14 +643,9 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                             一键确认报警
                           </Button>
                         )}
-                        {canWriteAlarms && activeAlarm.handling_state === "PROCESSING" && (
+                        {canWriteAlarms && (activeAlarm.handling_state === "PROCESSING" || activeAlarm.handling_state === "HANDLED") && (
                           <Button primary onClick={() => setHandleModalAlarm(activeAlarm)}>
-                            登记处置方案
-                          </Button>
-                        )}
-                        {canWriteAlarms && activeAlarm.handling_state === "HANDLED" && (
-                          <Button primary onClick={() => { setReviewModalAlarm(activeAlarm); setReviewApproved(true); }}>
-                            主管复核审批
+                            处理并结案
                           </Button>
                         )}
                       </div>
@@ -761,7 +723,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                       <div className="alarm-timeline">
                         {occurredActions.map((action, idx) => {
                           const isRejectedReview = action.action === "REVIEW" && action.to_state === "PROCESSING";
-                          const actionTitle = isRejectedReview ? "主管驳回重办" : (actionNames[action.action] || action.action);
+                          const actionTitle = isRejectedReview ? "复核驳回（旧流程）" : (actionNames[action.action] || action.action);
                           const fromLabel = action.action === "TRIGGER" && (!action.from_state || action.from_state === "PENDING")
                             ? "监测触发"
                             : formatAlarmState(action.from_state);
@@ -837,11 +799,11 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             );
           })()}
 
-          {/* 登记处置弹窗（置于抽屉之后，确保抽屉内打开时层级在最上方） */}
+          {/* 处理并结案弹窗（置于抽屉之后，确保抽屉内打开时层级在最上方） */}
           <Modal
-            title={handleModalAlarm ? `处置报警 · ${shortIdText(handleModalAlarm.id)}` : "处置报警"}
+            title={handleModalAlarm ? `处理并结案 · ${shortIdText(handleModalAlarm.id)}` : "处理并结案"}
             open={!!handleModalAlarm}
-            submitLabel="提交处置方案"
+            submitLabel="结案"
             onClose={() => setHandleModalAlarm(null)}
             onSubmit={submitHandle}
           >
@@ -851,75 +813,33 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                   <div className="meta-item"><span className="muted small">检测项</span><div>{names[handleModalAlarm.metric_code] || handleModalAlarm.metric_code}</div></div>
                   <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(handleModalAlarm.start_position_m, handleModalAlarm.end_position_m)}</div></div>
                   <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{formatMeasuredValue(handleModalAlarm.peak_value, minDecimalsForUnit(handleModalAlarm.unit))} {formatDisplayUnit(handleModalAlarm.unit)}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="amber">处置中</Badge></div></div>
                 </div>
 
-                <Field label="处置分析意见说明 (必填)">
+                {/* 单选项不能放进 Field（外层是 label，点任一项都会选中第一项） */}
+                <div className="field">
+                  <span id="alarm-disposition-label">处理结论（必选）</span>
+                  <div className="alarm-disposition-options" role="radiogroup" aria-labelledby="alarm-disposition-label">
+                    {dispositionOptions.map(o => (
+                      <label key={o.value}>
+                        <input type="radio" name="disposition" value={o.value} /> {o.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <Field label="处理说明（选填）">
                   <textarea
                     name="opinion"
                     rows={3}
-                    required
-                    placeholder="例：排查发现挤出机温控热电偶接触不良导致偏芯，已调节模具水压并降速生产，切除此区段电缆"
+                    placeholder="例：复查原始图片为铜丝反光，判为误报"
                   />
                 </Field>
 
-                <Field label="纠正预防行动方案 (选填)">
+                <Field label="纠正预防措施（选填）">
                   <textarea
                     name="action_plan"
                     rows={2}
-                    placeholder="例：1. 校正下模同心度；2. 报废此区段线缆并对下批次做逐米复检"
-                  />
-                </Field>
-              </>
-            )}
-          </Modal>
-
-          {/* 主管复核审批弹窗 */}
-          <Modal
-            title={reviewModalAlarm ? `质检主管复核审批 · ${shortIdText(reviewModalAlarm.id)}` : "质检主管复核审批"}
-            open={!!reviewModalAlarm}
-            submitLabel={reviewApproved ? "审批通过并结案" : "驳回并退回重新处置"}
-            onClose={() => setReviewModalAlarm(null)}
-            onSubmit={submitReview}
-          >
-            {reviewModalAlarm && (
-              <>
-                <div className="detail-grid" style={{ marginBottom: "12px" }}>
-                  <div className="meta-item"><span className="muted small">检测项</span><div>{names[reviewModalAlarm.metric_code] || reviewModalAlarm.metric_code}</div></div>
-                  <div className="meta-item"><span className="muted small">缺陷区段</span><div>{formatAlarmPosition(reviewModalAlarm.start_position_m, reviewModalAlarm.end_position_m)}</div></div>
-                  <div className="meta-item"><span className="muted small">超限峰值</span><div><strong className="text-red">{formatMeasuredValue(reviewModalAlarm.peak_value, minDecimalsForUnit(reviewModalAlarm.unit))} {formatDisplayUnit(reviewModalAlarm.unit)}</strong></div></div>
-                  <div className="meta-item"><span className="muted small">当前状态</span><div><Badge tone="blue">待主管复核</Badge></div></div>
-                </div>
-
-                <Field label="复核审批结论">
-                  <div className="row" style={{ gap: "20px", padding: "6px 0" }}>
-                    <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
-                      <input
-                        type="radio"
-                        name="review_decision"
-                        checked={reviewApproved}
-                        onChange={() => setReviewApproved(true)}
-                      />
-                      <strong style={{ color: "#16a34a" }}>复核通过 (准予结案归档)</strong>
-                    </label>
-                    <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
-                      <input
-                        type="radio"
-                        name="review_decision"
-                        checked={!reviewApproved}
-                        onChange={() => setReviewApproved(false)}
-                      />
-                      <strong style={{ color: "#dc2626" }}>驳回</strong>
-                    </label>
-                  </div>
-                </Field>
-
-                <Field label="复核意见（必填）">
-                  <textarea
-                    name="opinion"
-                    rows={3}
-                    required
-                    placeholder={reviewApproved ? "例：经现场复查，缺陷段已切除报废，后续150米连续采样指标合格，准予结案。" : "例：未附带模具检修校准凭据，且纠正方案未明确责任人，请补充后重新提交。"}
+                    placeholder="例：切除 6.8–7.8 m 区段，下批次逐米复检"
                   />
                 </Field>
               </>
