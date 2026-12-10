@@ -1,11 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import Decimal from 'decimal.js';
+import type {PoolClient} from 'pg';
 import {lock,transaction} from '../../infrastructure/db';
 import {object,idField,textField,requireValue} from '../../infrastructure/errors';
 import {IdentityApi,type Actor,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi} from '../m03-rules/api';
 import {TaskApi} from './api';
+import {isPendingOrigin,standInAddedSql} from './spec-rule';
 
 /** Changes business ownership only; capture bindings and measurement facts keep their identity. */
 export class TaskAssociations {
@@ -78,12 +80,30 @@ export class TaskAssociations {
 
    const spec=await this.catalog!.getSpecification(factory,b.specification_id,db);
    requireValue(spec.enabled&&await this.catalog!.applicable(spec.id,task.process_id,task.metric_code,db),'TASK_BINDING_INVALID','所选规格未启用或不适用于当前检测项',422);
-   if(task.recipe_version_id){
+   if(task.recipe_version_id&&!isPendingOrigin(task)){
     await this.rules!.getSnapshot(factory,task.recipe_version_id,task.metric_code,task.data_environment,db,spec.id);
    }
 
    const partners=(await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$2) ORDER BY id FOR UPDATE',[factory,task.acquisition_source_task_id||task.id])).rows;
    const partnerIds=partners.map((p:any)=>p.id as string);
+
+   // TASKNO02: a task created from a task number whose specification could not be matched carries no
+   // usable rule ("规格待确认"). A person naming the specification here confirms it: the rule of that
+   // specification is frozen as a new rule revision and decides every record received from now on.
+   // Records already stored keep their "not evaluated" result until the person asks for re-evaluation.
+   const origin=partners.filter(isPendingOrigin);
+   const lastRevisions=origin.length?(await db.query('SELECT DISTINCT ON(task_id) task_id,revision,specification_id,recipe_version_id FROM m02.task_rule_revision WHERE factory_id=$1 AND task_id=ANY($2::text[]) ORDER BY task_id,revision DESC',[factory,origin.map((p:any)=>p.id)])).rows:[];
+   const confirmations=new Map<string,{revision:number;recipeVersionId:string|null;ruleSnapshot:any}>();
+   for(const member of origin){
+    const last=lastRevisions.find((r:any)=>r.task_id===member.id);
+    // Same specification again: nothing to do when its rule is already frozen. When it was confirmed
+    // before a usable rule existed, saving again picks the rule up once there is one.
+    if(last&&last.specification_id===spec.id&&last.recipe_version_id)continue;
+    const resolved=await this.rules!.resolveForSpecification(factory,member.metric_code,member.data_environment,spec.id,db);
+    if(last&&last.specification_id===spec.id&&!resolved.recipeVersionId)continue;
+    confirmations.set(member.id,{revision:last?Number(last.revision)+1:1,...resolved});
+   }
+   const placeholderSpecIds=[...new Set(origin.filter((p:any)=>!lastRevisions.some((r:any)=>r.task_id===p.id)).map((p:any)=>p.specification_id as string))].filter(sid=>sid!==spec.id);
 
    const beforeCtx=(await db.query(
     'SELECT s.id AS spool_id,s.spool_code,s.work_order_id,w.external_code,s.specification_id FROM m02.cable_spool s JOIN m02.work_order w ON w.id=s.work_order_id WHERE s.factory_id=$1 AND s.id=$2',
@@ -151,12 +171,21 @@ export class TaskAssociations {
 
    const changes=[];
    for(const member of partners){
+    const confirmation=confirmations.get(member.id);
     const updated=(await db.query(
      `UPDATE m02.inspection_task
-      SET work_order_id=$2,spool_id=$3,specification_id=$4,planned_length_m=$5,version=version+1,association_version=association_version+1
+      SET work_order_id=$2,spool_id=$3,specification_id=$4,planned_length_m=$5,version=version+1,association_version=association_version+1${confirmation?',recipe_version_id=$6,rule_snapshot=$7':''}
       WHERE id=$1 RETURNING *`,
-     [member.id,targetWo.id,targetSpool.id,spec.id,plannedRaw]
+     confirmation?[member.id,targetWo.id,targetSpool.id,spec.id,plannedRaw,confirmation.recipeVersionId,JSON.stringify(confirmation.ruleSnapshot)]:[member.id,targetWo.id,targetSpool.id,spec.id,plannedRaw]
     )).rows[0];
+    if(confirmation){
+     await db.query(
+      `INSERT INTO m02.task_rule_revision(id,factory_id,task_id,revision,specification_id,recipe_version_id,rule_snapshot,previous_specification_id,previous_recipe_version_id,previous_rule_snapshot,reason,actor_id,request_id)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [randomUUID(),factory,member.id,confirmation.revision,spec.id,confirmation.recipeVersionId,JSON.stringify(confirmation.ruleSnapshot),member.specification_id,member.recipe_version_id,JSON.stringify(member.rule_snapshot),reason,ctx.actor.id,ctx.requestId]
+     );
+     await this.identity.audit(ctx,'TASK_SPECIFICATION_CONFIRMED','TASK',member.id,{revision:confirmation.revision,specification_id:spec.id,recipe_version_id:confirmation.recipeVersionId,previous_specification_id:member.specification_id,previous_recipe_version_id:member.recipe_version_id,reason},db);
+    }
     const change=(await db.query(
      `INSERT INTO m02.task_association_change(id,factory_id,task_id,association_version,task_version,before_context,after_context,reason,actor_id,request_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
@@ -165,7 +194,46 @@ export class TaskAssociations {
     await this.identity.audit(ctx,'TASK_PRODUCTION_INFO_UPDATED','TASK',member.id,{change_id:change.id,before:beforeCtx,after:afterCtx,reason},db);
     changes.push({task:updated,change});
    }
-   return {...changes.find(c=>c.task.id===id),simultaneous_tasks:changes.map(c=>c.task)};
+   // The stand-in specification of a pending task was only added to its work order for structure.
+   // Once confirmed, drop it from the order the task was created in (and from the target order when
+   // that one also only got it as a stand-in), unless a cable or task of the order still carries it.
+   if(placeholderSpecIds.length){
+    for(const orderId of new Set([task.work_order_id as string,targetWo.id as string])){
+     for(const sid of placeholderSpecIds){
+      const addedHere=orderId===task.work_order_id&&origin.some((p:any)=>p.specification_id===sid&&p.context_snapshot.specification_pending.order_specification_added===true);
+      await db.query(
+       `UPDATE m02.work_order w SET specification_ids=array_remove(w.specification_ids,$3)
+        WHERE w.factory_id=$1 AND w.id=$2 AND $3=ANY(w.specification_ids) AND cardinality(w.specification_ids)>1
+         AND ($4::boolean OR ${standInAddedSql('w','$3')})
+         AND NOT EXISTS(SELECT 1 FROM m02.cable_spool s WHERE s.work_order_id=w.id AND s.specification_id=$3)
+         AND NOT EXISTS(SELECT 1 FROM m02.inspection_task t WHERE t.work_order_id=w.id AND t.specification_id=$3)`,
+       [factory,orderId,sid,addedHere]
+      );
+     }
+    }
+   }
+   const own=confirmations.get(id);
+   return {...changes.find(c=>c.task.id===id),simultaneous_tasks:changes.map(c=>c.task),...(own?{specification_confirmed:{revision:own.revision,specification_id:spec.id,rule_available:own.recipeVersionId!==null}}:{})};
+  });
+ }
+ /**
+  * TASKNO02: give the earlier "not evaluated" records of a task a verdict with the rule a person
+  * confirmed. M02 owns the command (idempotency, task lock, audit); the measurement facts belong to
+  * M04, so the caller passes the M04 step and it runs inside this transaction on the same handle.
+  */
+ async reevaluate(ctx:Context,id:string,b:any,key:string,run:(db:PoolClient,task:any,revision:any,reason:string)=>Promise<{reevaluated:number;passed:number;failed:number;unchanged:number}>){
+  idField(id);object(b,['reason']);textField(b.reason,1000);const reason=b.reason.trim();
+  return this.tasks.command(ctx,key,{action:'task-reevaluate',id,reason},async db=>{
+   const factory=ctx.actor.factory;
+   const task=(await db.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2 FOR UPDATE',[id,factory])).rows[0];
+   requireValue(task,'RESOURCE_NOT_FOUND','任务不存在',404);
+   requireValue(task.state!=='CANCELLED','TASK_STATE_CONFLICT','已取消的任务不能重算',409);
+   const revision=(await db.query('SELECT * FROM m02.task_rule_revision WHERE factory_id=$1 AND task_id=$2 ORDER BY revision DESC LIMIT 1',[factory,id])).rows[0];
+   requireValue(revision,'TASK_SPECIFICATION_PENDING','请先确认这个任务的规格，再重算',409);
+   requireValue(revision.rule_snapshot?.comparison&&revision.rule_snapshot.approval_state!=='UNAPPROVED','RULE_REQUIRED','这个规格还没有可用的检测标准，暂时无法重算',422);
+   const result=await run(db,task,revision,reason);
+   await this.identity.audit(ctx,'TASK_RECORDS_REEVALUATED','TASK',id,{revision:revision.revision,specification_id:revision.specification_id,recipe_version_id:revision.recipe_version_id,...result,reason},db);
+   return {task_id:id,revision:revision.revision,specification_id:revision.specification_id,...result};
   });
  }
 }

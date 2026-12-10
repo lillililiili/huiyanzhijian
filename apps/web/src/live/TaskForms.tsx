@@ -9,14 +9,15 @@ import { HashLink } from "../ui/HashLink";
 import { names, specificationLabel, type Commands, type Workspace, type WorkOrder, type Spool, type Task } from "./api";
 import { isDeviceMetricEnabled, isDualGaugeEnabled, isMetricEnabled } from "../shared/metricScope";
 
-type Props = { commands: Commands; data: Workspace; close: () => void; refresh: () => Promise<void>; initialOrder?:string; initialSpool?:string; onCreated?:(order:WorkOrder)=>void };
-export function WorkOrderForm({ commands, data, close, refresh, onCreated, initialOrder }: Props) {
+// title：弹窗标题跟打开它的按钮同名（例如按钮叫“手工补录任务”，弹窗也叫这个）。
+type Props = { commands: Commands; data: Workspace; close: () => void; refresh: () => Promise<void>; initialOrder?:string; initialSpool?:string; onCreated?:(order:WorkOrder)=>void; title?:string };
+export function WorkOrderForm({ commands, data, close, refresh, onCreated, initialOrder, title }: Props) {
   const editing=data.orders.find(o=>o.id===initialOrder);
-  return <Modal title={editing?"修改订单规格":"新建工单"} open onClose={close} onSubmit={async values => {
+  return <Modal title={editing?"修改订单规格":title||"新建工单"} open onClose={close} onSubmit={async values => {
     if(!values.getAll("spec").length)throw Error("请至少选择一个产品规格");const created=await commands.run<WorkOrder>(editing?"/work-orders/"+editing.id+"/specifications":"/work-orders", editing?{specification_ids:values.getAll("spec")}:{ external_code: String(values.get("code")).trim(), specification_ids: values.getAll("spec") }); await refresh();onCreated?.(created);
   }}><Field label="订单编号 / 工单编号"><input name="code" required maxLength={128} defaultValue={editing?.external_code||""} readOnly={!!editing}/></Field><SpecificationPicker options={data.catalog.product_specification.filter(s=>s.enabled||editing?.specification_ids?.includes(s.id))} initial={editing?.specification_ids||(editing?[editing.specification_id]:[])}/><Note>一个订单一个工单；每盘规格在登记线缆时选。</Note></Modal>;
 }
-export function SpoolForm({ commands, data, close, refresh, initialOrder }: Props) {
+export function SpoolForm({ commands, data, close, refresh, initialOrder, title }: Props) {
   const [results, setResults] = useState<{code: string; result: string}[]>([]);
   const [codesText,setCodesText]=useState("");
   const [spoolOrder,setSpoolOrder]=useState(initialOrder||"");
@@ -24,7 +25,7 @@ export function SpoolForm({ commands, data, close, refresh, initialOrder }: Prop
   const spoolWo=data.orders.find(o=>o.id===spoolOrder);const orderSpecs=spoolWo?.specification_ids||[spoolWo?.specification_id||""];const actualSpec=spoolSpec||(orderSpecs.length===1?orderSpecs[0]:"");
   const codeCount=new Set(codesText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)).size;
   const completed = useRef(new Map<string, string>());
-  return <Modal title="登记多盘线缆" open onClose={close} submitDisabled={!actualSpec || !spoolOrder || !codeCount || codeCount>50 || (results.length>0 && results.every(r=>r.result==="已登记"))} submitLabel={results.some(r=>r.result!=="已登记")?`重试${results.filter(r=>r.result!=="已登记").length}个失败盘号`:`登记${new Set(codesText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)).size}盘线缆`} onSubmit={async values => {
+  return <Modal title={title||"登记多盘线缆"} open onClose={close} submitDisabled={!actualSpec || !spoolOrder || !codeCount || codeCount>50 || (results.length>0 && results.every(r=>r.result==="已登记"))} submitLabel={results.some(r=>r.result!=="已登记")?`重试${results.filter(r=>r.result!=="已登记").length}个失败盘号`:`登记${new Set(codesText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)).size}盘线缆`} onSubmit={async values => {
     const wo = String(values.get("order")); const codes = [...new Set(String(values.get("codes")).split(/\r?\n/).map(s => s.trim()).filter(Boolean))];
     if (!wo || !codes.length || codes.length > 50) throw Error("请选择工单，每次登记1～50个盘号，每行一个");
     const rows = [];
@@ -47,7 +48,7 @@ export function SpoolForm({ commands, data, close, refresh, initialOrder }: Prop
     {!!results.length && <DataTable headers={["盘号", "结果"]} rows={results.map(r => [r.code,r.result])} />}
   </Modal>;
 }
-export function TaskForm({ commands, data, close, refresh, collect, initialOrder, initialSpool }: Props & { collect?: (items: Record<string, unknown>[]) => void }) {
+export function TaskForm({ commands, data, close, refresh, collect, initialOrder, initialSpool, title }: Props & { collect?: (items: Record<string, unknown>[]) => void }) {
   const [register,setRegister]=useState(false);
   const [order, setOrder] = useState(initialOrder||"");
   const [selected, setSelected] = useState<string[]>(initialSpool?[initialSpool]:[]);
@@ -63,7 +64,7 @@ export function TaskForm({ commands, data, close, refresh, collect, initialOrder
   const taskCount=selected.length*deviceIds.reduce((n,id)=>n+(devices.find(d=>d.id===id)?.metric_code==="OVALITY"&&isMetricEnabled("SHEATH_THICKNESS")?2:1),0);
   const toggle = (list: string[], id: string) => list.includes(id) ? list.filter(x => x !== id) : [...list,id];
   if(register)return <SpoolForm commands={commands} data={data} refresh={refresh} initialOrder={order} close={()=>setRegister(false)}/>;
-  return <Modal title={collect?"添加计划执行项":"新建多盘检测任务"} open onClose={close} submitDisabled={!wo || !selected.length || !deviceIds.length || taskCount>50} submitLabel={collect?`加入${selected.length*deviceIds.length}个执行项`:results.some(r=>r.error)?`重试${results.filter(r=>r.error).length}个失败项`:`创建${taskCount}个任务`} onSubmit={async values => {
+  return <Modal title={collect?"添加计划执行项":title||"新建多盘检测任务"} open onClose={close} submitDisabled={!wo || !selected.length || !deviceIds.length || taskCount>50} submitLabel={collect?`加入${selected.length*deviceIds.length}个执行项`:results.some(r=>r.error)?`重试${results.filter(r=>r.error).length}个失败项`:`创建${taskCount}个任务`} onSubmit={async values => {
     if (!wo || !selected.length || !deviceIds.length) throw Error("请选择工单、线缆和执行设备");
     if (taskCount > 50) throw Error("每批最多50个执行任务，请分批创建");
     const rows: typeof results = [];

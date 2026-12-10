@@ -178,7 +178,8 @@ export class MesService {
                 min(v.unit) AS unit
          FROM m04.measurement_record r
          JOIN m04.measurement_value v ON v.record_id = r.id
-         JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+         LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id = r.id
+        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = COALESCE(ec.version, 1)
          WHERE r.factory_id = $1 AND r.task_id = $2
          GROUP BY v.metric_code`,
         [actor.factory, taskId]

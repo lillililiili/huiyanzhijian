@@ -47,6 +47,8 @@ export async function b3r4Cases(t:any,h:any){
   assert.equal(taskActivity(task,null,null,at).sampling,'NO_DATA');
   assert.equal(check('2026-10-26T00:00:59Z','2026-10-26T00:00:59Z').sampling,'RECENT_DATA');
   assert.equal(check('2026-10-26T00:00:59Z','2026-10-26T00:00:00Z').sampling,'DELAYED_DATA');
+  // TASKNO02: sampled 5 s before it arrived, looked at 29 s later (sample is 34 s old) -> on time, not late.
+  assert.equal(check('2026-10-26T00:00:31Z','2026-10-26T00:00:26Z').sampling,'RECENT_DATA');
   assert.equal(check('2026-10-26T00:00:00Z','2026-10-26T00:00:00Z').sampling,'NO_RECENT_DATA');
   assert.equal(check('2026-10-26T00:00:59Z','2026-10-26T00:02:00Z').sampling,'CLOCK_UNVERIFIED');
   assert.equal(check('invalid','invalid').sampling,'CLOCK_UNVERIFIED');assert.equal(task.state,'RUNNING');

@@ -145,7 +145,8 @@ export class QualityReportService {
                 v.metric_code, v.value, v.unit, v.data_status, e.quality_result
          FROM m04.measurement_record r
          JOIN m04.measurement_value v ON v.record_id = r.id
-         JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+         LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id = r.id
+        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = COALESCE(ec.version, 1)
          WHERE r.factory_id = $1 AND r.task_id = ANY($2::text[])
          ORDER BY r.position_m ASC NULLS LAST, r.sample_time ASC`,
         [actor.factory, taskIds]

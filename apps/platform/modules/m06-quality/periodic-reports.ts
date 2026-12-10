@@ -3,6 +3,7 @@ import {pool,transaction} from '../../infrastructure/db';
 import {sha} from '../../infrastructure/canonical';
 import {requireValue} from '../../infrastructure/errors';
 import {allow,IdentityApi,type Actor} from '../m00-identity/api';
+import {CatalogApi} from '../m01-catalog/api';
 import {reportContext,taskOrderReportContext} from '../m02-tasks/reporting-api';
 import {reportMeasurements,reportFailedRecordIds} from '../m04-measurements/reporting-api';
 import {alarmDispositionByRecord} from '../m05-alarms/reporting-api';
@@ -17,6 +18,9 @@ export class PeriodicReports {
   const whole=scope.kind==='WORK_ORDER'||scope.kind==='TASK_ORDER';
   const context:any=scope.kind==='TASK_ORDER'?await taskOrderReportContext(db,actor.factory,(scope as any).line_id,scope.environment):await reportContext(db,actor.factory,scope.order_id,scope.environment);
   if(scope.kind==='WORK_ORDER')scope.label=`${context.orders[0].external_code} · 全周期`;
+  // TASKNO02: a specification confirmed by a person after the task was created is not in the task's
+  // frozen context; read its code and name from the catalog so the report names what the task uses now.
+  if(context.task_order){const catalog=new CatalogApi();for(const item of context.task_order.specifications)if(!item.code){const row=await catalog.getSpecification(actor.factory,item.id,db).catch(()=>null);item.code=row?.code||item.id;item.name=row?.name||null;}}
   const values=await reportMeasurements(db,actor.factory,context.tasks.map((t:any)=>t.id),scope);
   const found=new Set(values.taskStats.map(t=>t.task_id));
   const tasks=whole?context.tasks:context.tasks.filter((t:any)=>found.has(t.id));

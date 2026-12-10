@@ -47,8 +47,19 @@ export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无�
  // 说人话：短句、一事一说，只给数字和要做的事。
  const head=`共 ${num(t.total,0)} 条记录（${s.spools.length} 根线缆、${s.tasks.length} 个任务）。`;
  if(!judged)return head+'均未判定，不计算符合率。';
+ // 没有超限时“全部符合”就是结论，不再写一遍“符合率 100%”。
+ if(!t.failed)return head+(review?`已判定 ${num(judged,0)} 条，全部符合。未判定 ${num(review,0)} 条。`:'全部符合。');
  const review_=alarmReviewText(s);
- return head+(t.failed?(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`):'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
+ return head+(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`)+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
 }
+/** 任务单报里的规格。例：“SP110-800（110kV 1×800）”“SP110-800；另有 1 个任务待确认”“待确认”。 */
+export function taskOrderSpecText(o:NonNullable<Snapshot['task_order']>):string{
+ const specs=o.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'),pending=o.specification_pending_tasks.length;
+ if(!specs)return pending?'待确认':'—';
+ return pending?`${specs}；另有 ${num(pending,0)} 个任务待确认`:specs;
+}
+export const LINE_ID_MAX=128;
+/** 任务单号超过上限：要明说，不能悄悄截掉。 */
+export function lineIdTooLong(s:Pick<ScopeInput,'kind'|'line_id'>):boolean{return s.kind==='TASK_ORDER'&&(s.line_id||'').trim().length>LINE_ID_MAX;}
 
 export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}

@@ -10,7 +10,8 @@ export function reportScope(input:any){
  const order=String(input.order_id||'');requireValue(order.length<=128);
  if(kind==='TASK_ORDER'){
   const line=String(input.line_id||'').trim();
-  requireValue(line.length>=1&&line.length<=128&&!/[\x00-\x1f\x7f]/.test(line),'REQUEST_INVALID','请填写任务单号');
+  requireValue(line.length>=1&&!/[\x00-\x1f\x7f]/.test(line),'REQUEST_INVALID','请填写任务单号');
+  requireValue(line.length<=128,'REQUEST_INVALID','任务单号最多 128 个字');
   return {kind,order_id:'',line_id:line,environment,anchor:'',from:null,to:null,bucket:'interval',label:`任务单 ${line} · 全周期`};
  }
  if(kind==='WORK_ORDER'){requireValue(order,'REQUEST_INVALID','请选择工单');return {kind,order_id:order,environment,anchor:'',from:null,to:null,bucket:'interval',label:'工单全周期'};}

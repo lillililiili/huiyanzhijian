@@ -266,6 +266,13 @@ textarea {
   display: none;
 }
 
+/* Modal errors sit between the scrolling body and the buttons, so they are never scrolled out of view. */
+.modal form > .form-error {
+  flex-shrink: 0;
+  padding: 10px 23px;
+  background: #fff;
+}
+
 .drawer-overlay {
   justify-content: flex-end;
   padding: 0;

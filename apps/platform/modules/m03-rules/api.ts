@@ -20,6 +20,20 @@ export class RuleApi{
   return row.rule_snapshot;
  }
  async list(factory:string,db:PoolClient|typeof pool=pool){return (await db.query(this.select+' WHERE r.factory_id=$1 ORDER BY m.code,m.version_number DESC',[factory])).rows.map(recipePresentation);}
+ /**
+  * TASKNO01/02: the enabled recipe that applies to one specification, frozen as a rule snapshot.
+  * Recipes written for that specification win over general ones. No applicable recipe → UNAPPROVED,
+  * so records are stored without a verdict instead of being judged by a guessed rule.
+  */
+ async resolveForSpecification(factory:string,metric:string,environment:string,specificationId:string,db:PoolClient|typeof pool=pool):Promise<{recipeVersionId:string|null;ruleSnapshot:any}>{
+  const none=()=>({recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any});
+  const row=(await db.query(`SELECT r.id FROM m03.recipe_version r JOIN m03.recipe_metadata m ON m.recipe_version_id=r.id JOIN m03.recipe_state s ON s.recipe_version_id=r.id
+   WHERE r.factory_id=$1 AND r.metric_code=$2 AND s.enabled=true AND (cardinality(m.specification_ids)=0 OR $3=ANY(m.specification_ids))
+    AND (($4='SIMULATED' AND r.approval_state IN ('APPROVED','TEST_ONLY')) OR r.approval_state='APPROVED')
+   ORDER BY (r.approval_state='APPROVED') DESC,($3=ANY(m.specification_ids)) DESC,m.version_number DESC,r.created_at DESC LIMIT 1`,[factory,metric,specificationId,environment])).rows[0];
+  if(!row?.id)return none();
+  try{return {recipeVersionId:row.id as string,ruleSnapshot:await this.getSnapshot(factory,row.id,metric,environment,db,specificationId)};}catch{return none();}
+ }
  evaluate(value:any,rule:any,environment:string){
   if(value.data_status!=='VALID')return {quality_result:'NOT_EVALUATED',reason_code:value.reason_code||'INVALID_DATA'};
   if(!rule?.comparison)return {quality_result:'NOT_EVALUATED',reason_code:'RULE_MISSING'};

@@ -2,7 +2,7 @@
 // M08 automated time-window polling worker (ODM04).
 // Polls vendor HTTP endpoint without a pre-fixed lineId, auto-binds encountered lineIds via M02,
 // persists records durably in SQLite WAL outbox, and ingests into M04 with sliding watermark deduplication.
-const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
+const fs=require('node:fs'),path=require('node:path'),{randomUUID,createHash}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll}=require('./client.cjs');
 const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist}=require('./contract.cjs');
@@ -54,6 +54,17 @@ class AutoCollector {
     source_json TEXT NOT NULL,
     reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS set_aside_rows(
+    row_key TEXT PRIMARY KEY,
+    source_id TEXT,
+    line_id TEXT,
+    create_time TEXT,
+    reason TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    seen_count INTEGER NOT NULL DEFAULT 1
    );`);
   this.profileChecked=false;this.imageSupported=config.syncImages===true;this.runningImageSync=null;this.heartbeatInFlight=false;this.db.exec('CREATE TABLE IF NOT EXISTS evidence_sync(id TEXT PRIMARY KEY,state TEXT NOT NULL,detail TEXT,next_retry_ms INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);');try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN next_retry_ms INTEGER NOT NULL DEFAULT 0');}catch{}
   this.lastHeartbeatAt=0;
@@ -62,6 +73,28 @@ class AutoCollector {
   this.heartbeatTimer=null;
   this.stopped=false;
   this.runningTick=null;
+ }
+
+ /**
+  * TASKNO02: one malformed vendor row must not stop the whole device. The row is kept here with the
+  * reason (the original text, capped at 64 KB) and every other row of the poll flows on. The same row
+  * seen again in an overlapping window only bumps its counter. Returns true when the row is new.
+  */
+ setAside(row,reason){
+  let text;
+  try{text=JSON.stringify(row)??'null';}catch{text='null';}
+  const key=createHash('sha256').update(text).digest('hex'),now=new Date().toISOString();
+  const known=this.db.prepare('SELECT 1 AS n FROM set_aside_rows WHERE row_key=?').get(key);
+  if(known){
+   this.db.prepare('UPDATE set_aside_rows SET last_seen_at=?,seen_count=seen_count+1 WHERE row_key=?').run(now,key);
+   return false;
+  }
+  const str=v=>typeof v==='string'?v.slice(0,256):null;
+  const obj=row&&typeof row==='object'&&!Array.isArray(row)?row:{};
+  this.db.prepare(
+   'INSERT INTO set_aside_rows(row_key,source_id,line_id,create_time,reason,source_json,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)'
+  ).run(key,str(obj.id),str(obj.lineId),str(obj.createTime),String(reason).slice(0,64),text.slice(0,65536),now,now);
+  return true;
  }
 
  getMeta(k){
@@ -290,7 +323,7 @@ class AutoCollector {
 
   const fetchedRows=[];
   try{
-   await queryAll({...c,autoDiscover:true,headers:this.vendorHeaders()},query,rows=>{
+   await queryAll({...c,autoDiscover:true,rowChecksByCaller:true,headers:this.vendorHeaders()},query,rows=>{
     fetchedRows.push(...rows);
    });
    this.instrumentState='READY';
@@ -308,17 +341,31 @@ class AutoCollector {
   let duplicateWindowRows=0;
   let maxObservedQueryMs=window.startMs;
   const newByLine=new Map();
+  // Rows set aside in this poll (new ones only; a row seen again counts as a window duplicate).
+  const setAsideRows=[];
+  const putAside=(row,reason)=>{
+   if(this.setAside(row,reason)){
+    if(setAsideRows.length<20)setAsideRows.push({id:typeof row?.id==='string'?row.id.slice(0,64):null,line_id:typeof row?.lineId==='string'?row.lineId.slice(0,64):null,reason});
+   }else duplicateWindowRows++;
+  };
+  const rowCode=e=>/^VENDOR_[A-Z0-9_]+$/.test(e?.message||'')?e.message:'VENDOR_ROW_INVALID';
 
   for(const row of fetchedRows){
-   insist(row&&typeof row==='object'&&typeof row.id==='string'&&row.id.length>0&&row.id.length<=128,'VENDOR_ID_INVALID');
+   // Row-level contract violations: set the row aside and keep going.
+   const badRow=
+    !(row&&typeof row==='object'&&!Array.isArray(row)&&typeof row.id==='string'&&row.id.length>0&&row.id.length<=128)?'VENDOR_ID_INVALID':
+    !(row.lineId===null||row.lineId===undefined||(typeof row.lineId==='string'&&row.lineId.length<=128))?'VENDOR_LINE_INVALID':
+    c.metric==='WIRE_GAP'&&row.dataType!==query.dataType?'VENDOR_TYPE_MISMATCH':null;
+   if(badRow){putAside(row,badRow);continue;}
    const rawText=JSON.stringify(row);
    if(typeof row.createTime==='string'){
     try{maxObservedQueryMs=Math.max(maxObservedQueryMs,dateMillis(row.createTime,c.timezoneOffsetMinutes));}catch{}
    }
    const existingOutbox=this.db.prepare('SELECT source_json FROM outbox WHERE id=?').get(row.id);
    if(existingOutbox){
-    insist(canonical(JSON.parse(existingOutbox.source_json))===canonical(row),'VENDOR_SOURCE_CONTENT_CONFLICT');
-    duplicateWindowRows++;
+    // The source changed a row that was already taken over: keep the first version, set the new one aside.
+    if(canonical(JSON.parse(existingOutbox.source_json))!==canonical(row))putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');
+    else duplicateWindowRows++;
     continue;
    }
    const existingSkipped=this.db.prepare('SELECT id FROM skipped_unlabeled WHERE id=?').get(row.id);
@@ -334,7 +381,8 @@ class AutoCollector {
     skippedUnlabeled++;
     continue;
    }
-   const ms=sampleMillis(row,c);
+   let ms;
+   try{ms=sampleMillis(row,c);}catch(e){putAside(row,rowCode(e));continue;}
    let bucket=newByLine.get(lineId);
    if(!bucket){bucket=[];newByLine.set(lineId,bucket);}
    bucket.push({row:{...row,lineId},rawText,sampleMs:ms});
@@ -342,6 +390,7 @@ class AutoCollector {
 
   // Process lineId groups in chronological order of earliest sample so task switches happen in real order.
   const orderedGroups=[...newByLine.entries()]
+   .filter(([,entries])=>entries.length>0)
    .map(([lineId,entries])=>{
     entries.sort((a,b)=>a.sampleMs-b.sampleMs||String(a.row.id).localeCompare(String(b.row.id)));
     return {lineId,entries,firstMs:entries[0].sampleMs,lastMs:entries[entries.length-1].sampleMs};
@@ -397,7 +446,7 @@ class AutoCollector {
       metric:c.metric,
       device_id:c.deviceId,
       capture_session_id:binding.capture_session_id,
-      capture_sequence:String(seq++),
+      capture_sequence:String(seq),
       task_id:binding.task_id,
       binding_id:binding.binding_id,
       binding_version:binding.binding_version,
@@ -405,7 +454,15 @@ class AutoCollector {
       method_id:binding.method_id??null,
       position_segment_id:null,
      };
-     const measurement=mapRecord(entry.row,context,{...c,environment:binding.data_environment||c.environment});
+     let measurement;
+     try{measurement=mapRecord(entry.row,context,{...c,environment:binding.data_environment||c.environment});}
+     catch(e){
+      // Only a fault of this row is set aside (no sequence number is used up); anything else still stops the poll.
+      if(!/^VENDOR_(ID|TIMESTAMP|DATE|PITCH|NUMBER)_/.test(e?.message||''))throw e;
+      putAside(entry.row,rowCode(e));
+      continue;
+     }
+     seq++;
      this.db.prepare(
       "INSERT INTO outbox(id,line_id,sample_ms,source_json,payload,state) VALUES(?,?,?,?,?,'PENDING')"
      ).run(entry.row.id,group.lineId,entry.sampleMs,entry.rawText,JSON.stringify(measurement));
@@ -455,6 +512,8 @@ class AutoCollector {
    enqueued,
    duplicateWindowRows,
    skippedUnlabeled,
+   setAside:setAsideRows.length,
+   ...(setAsideRows.length?{setAsideRows}:{}),
    activeLineId:this.getMeta('active_line_id'),
    bindingsUsed,
    idleFinishedTaskId,

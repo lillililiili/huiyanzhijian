@@ -81,7 +81,8 @@ function SpecEditor({props,initial,onClose,onSaved}:{props:Props;initial:Spec|nu
  </div>
  <fieldset className="b2-group"><legend>适用工序与检测项（至少一项）</legend>{choices.length>1&&<div className="row"><Button onClick={selectAll}>全选检测项</Button><Button onClick={clearAll}>清空选择</Button></div>}<div className="spec-applicability-choices" style={choices.length===1?{gridTemplateColumns:'1fr'}:undefined}>{choices.map(c=>{const k=c.process_id+'|'+c.metric_code;return <label key={k}><input type="checkbox" checked={checked.has(k)} onChange={e=>setChecked(old=>{const next=new Set(old);if(e.target.checked)next.add(k);else next.delete(k);return next;})}/><span>{names[c.metric_code]}{c.metric_code==='OVALITY'&&isMetricEnabled('SHEATH_THICKNESS')?' ＋ 护套厚度（同步）':''}<small>{props.data.catalog.inspection_process.find(p=>p.id===c.process_id)?.name||c.process_id}</small></span></label>;})}</div></fieldset>
  <Field label="规格说明"><textarea name="description" maxLength={2000} defaultValue={initial?.description||''}/></Field>
- <Field label="修改原因"><TextInput aria-label="修改原因" name="reason" required maxLength={500}/></Field>
+ {/* 新增时没有“修改”可言：说明已替用户填好，可改；编辑时必须写原因。 */}
+ <Field label={initial?'修改原因':'新增说明'}><TextInput aria-label={initial?'修改原因':'新增说明'} name="reason" required maxLength={500} value={initial?'':'新增规格'}/></Field>
  <Note>{isDualGaugeEnabled()?'选不圆度即同时含护套厚度。修改生成新版本。':'修改生成新版本。'}</Note>
  </Modal>;
 }
