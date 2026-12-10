@@ -97,6 +97,44 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     vi.restoreAllMocks();
   });
 
+  it("TASKNO01 task-number report requires a task number, previews by line_id and shows the matched specification", async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, "all").mockResolvedValue([]);
+    const reqSpy = vi.spyOn(api, "request").mockImplementation(async (path, body) => {
+      if (path === "/reporting/preview") return {
+        ...sampleSnapshot,
+        scope: { ...sampleSnapshot.scope, ...(body as any), label: "任务单 RW-0001 · 全周期" },
+        task_order: { line_id: "RW-0001", specifications: [{ id: "SP110-1000", code: "SP110-1000", name: "110kV 1×1000" }], specification_pending_tasks: ["TSK-009"] },
+      };
+      if (path.startsWith("/reporting/reports?")) return { items: [], total: 0 };
+      return {};
+    });
+    await act(async () => {
+      root.render(<ReportingReports api={api} user={writerUser} data={emptyWorkspace} params={new URLSearchParams("kind=TASK_ORDER")} />);
+    });
+    await act(async () => {});
+    expect(reqSpy.mock.calls.filter(([p]) => p === "/reporting/preview").length).toBe(0);
+    expect(host.textContent).toContain("请填写任务单号");
+    expect(host.querySelector('[aria-label="工单范围"]')).toBeNull();
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="任务单号"]')!;
+    const queryBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "查询统计")!;
+    expect(queryBtn.disabled).toBe(true);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "RW-0001");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(queryBtn.disabled).toBe(false);
+    await act(async () => { queryBtn.click(); });
+    await act(async () => {});
+    const call = reqSpy.mock.calls.find(([p]) => p === "/reporting/preview")!;
+    expect((call[1] as any).kind).toBe("TASK_ORDER");
+    expect((call[1] as any).line_id).toBe("RW-0001");
+    expect(host.textContent).toContain("任务单 RW-0001");
+    expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
+    expect(host.textContent).toContain("规格：SP110-1000（110kV 1×1000）；另有 1 个任务未匹配。");
+  });
+
   it("replaces two-item reports group in business sidebar with a single direct link while keeping prototype nav intact", () => {
     expect(businessNavEntries.some(e => e.type === "group" && e.key === "reports")).toBe(false);
     expect(businessNavEntries.some(e => e.type === "link" && e.route === "reports" && e.label === "统计与质量报告")).toBe(true);
@@ -205,7 +243,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
       setter.call(dateInput, "2026-12-03");
       dateInput.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(host.textContent).toContain("统计范围已修改");
+    expect(host.textContent).toContain("范围已改");
     expect(genBtn.disabled).toBe(true);
 
     // Switch to Archived Reports tab
@@ -231,7 +269,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     });
     await act(async () => {});
     expect(reqSpy.mock.calls.filter(([p]) => p === "/reporting/preview").length).toBe(0);
-    expect(host.textContent).toContain("当前筛选下暂无归档报告");
+    expect(host.textContent).toContain("暂无归档报告");
 
     await act(async () => {
       root.render(<ReportingView api={api} user={writerUser} data={emptyWorkspace} params={new URLSearchParams("periodic=rep-frozen-1")} />);
@@ -268,19 +306,19 @@ describe("UI11 reporting & analytics entry consolidation", () => {
       } as any,
     };
 
-    // #tasks omits 新建工单 and 登记线缆, keeping 新建检测任务
+    // #tasks omits 新建工单 and 登记线缆, keeping 手工补录任务
     await act(async () => {
       root.render(<ProductionTasks api={api} commands={commands} data={ws} user={taskWriter} refresh={async () => {}} params={new URLSearchParams()} />);
     });
-    expect(host.textContent).toContain("新建检测任务");
+    expect(host.textContent).toContain("手工补录任务");
     expect(host.textContent).not.toContain("新建工单");
     expect(host.textContent).not.toContain("登记线缆");
 
-    // #trace omits top-bar 创建检测任务, keeping 登记线缆
+    // #trace omits top-bar 创建检测任务, keeping 手工补录线缆
     await act(async () => {
       root.render(<CableList api={api} commands={commands} data={ws} user={taskWriter} refresh={async () => {}} params={new URLSearchParams()} />);
     });
-    expect(host.textContent).toContain("登记线缆");
+    expect(host.textContent).toContain("手工补录线缆");
     expect(host.textContent).not.toContain("创建检测任务");
 
     // #devices?id=HY-JX-01 omits list-only note

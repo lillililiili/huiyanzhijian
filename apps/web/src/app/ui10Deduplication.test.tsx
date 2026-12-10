@@ -190,7 +190,7 @@ describe("UI10 full-system list/detail deduplication & display improvements", ()
       />
     );
     expect(host.textContent).toContain("暂无有效采样");
-    expect(host.textContent).toContain("本任务当前尚无采样记录");
+    expect(host.textContent).toContain("暂无采样");
     expect(host.textContent).not.toContain("— — —");
     const headers = [...host.querySelectorAll(".detection-record-panel th")].map(th => th.textContent);
     expect(headers).toEqual(["采样时间", "米数位置", "接收时间", "值 / 单位", "有效性 / 判定", "操作"]);

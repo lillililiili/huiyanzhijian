@@ -177,7 +177,7 @@ test('diagnostics receipt dialog renders Beijing time, Chinese statuses, 1-based
   expect(filteredTableText).toContain('第 3 条');
 
   // Collapsed raw technical section is at the bottom with clear label
-  expect(modal.querySelector('details.tech-raw-details summary')!.textContent).toContain('展开技术排障原始记录');
+  expect(modal.querySelector('details.tech-raw-details summary')!.textContent).toContain('原始记录（运维用）');
 });
 
 test('audit view translates action/resource codes, resolves resource and factory names, and converts datetime-local filter to +08:00 ISO', async () => {

@@ -128,15 +128,15 @@ export function sidebarMetricTagline(raw?: string): string {
 
 export function recipeStandardSummaryNote(raw?: string): string {
   if (isAllMetricsEnabled(raw)) {
-    return "当前配置标准：搭盖率≥10%、间隙≤3 mm、不圆度≤8%、护套厚度≥该规格设定标准值的95%。每个规格单独设置护套标准值；任务保留所选配方快照。";
+    return "标准：搭盖率≥10%、间隙≤3 mm、不圆度≤8%、护套厚度≥标准值×95%。";
   }
   const parts: string[] = [];
   if (isMetricEnabled("SHIELD_OVERLAP_RATE", raw)) parts.push("搭盖率≥10%");
   if (isMetricEnabled("WIRE_GAP", raw)) parts.push("铜丝屏蔽间隙≤3 mm");
   if (isMetricEnabled("OVALITY", raw)) parts.push("不圆度≤8%");
-  if (isMetricEnabled("SHEATH_THICKNESS", raw)) parts.push("护套厚度≥该规格设定标准值的95%");
-  const sheathExtra = isMetricEnabled("SHEATH_THICKNESS", raw) ? "每个规格单独设置护套标准值；" : "";
-  return `当前配置标准：${parts.join("、")}。${sheathExtra}任务保留所选配方快照。`;
+  if (isMetricEnabled("SHEATH_THICKNESS", raw)) parts.push("护套厚度≥标准值×95%");
+  const sheathExtra = isMetricEnabled("SHEATH_THICKNESS", raw) ? "" : "";
+  return `标准：${parts.join("、")}。${sheathExtra}`;
 }
 
 export interface ScopedCatalogShape {

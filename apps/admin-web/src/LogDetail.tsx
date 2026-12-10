@@ -144,7 +144,7 @@ export function LogDetail({ record: r }: { record: any }) {
               );
             })}
           </div>
-          <Note>业务标识取自本次请求上下文，仅用于定位；被拦截的请求不代表数据已入库。口令、令牌与原始采样均不记录。</Note>
+          <Note>被拦截的请求未入库。不记录口令和原始采样。</Note>
         </>
       )}
 
@@ -155,15 +155,15 @@ export function LogDetail({ record: r }: { record: any }) {
             {r.error.type} · {r.error.code ? `错误代码 ${r.error.code}` : '无底层错误代码'}
           </p>
           <pre className="admin-json">
-            {r.error.frames?.length ? r.error.frames.join('\n') : '当前异常没有可用代码位置'}
+            {r.error.frames?.length ? r.error.frames.join('\n') : '无代码位置'}
             {r.error.cause ? '\n上级原因：' + JSON.stringify(r.error.cause) : ''}
           </pre>
-          <Note>已自动过滤可能包含敏感口令或客户数据的异常原文，仅保留安全文件名与行号供技术定位。</Note>
+          <Note>已隐去敏感内容，仅保留文件名和行号。</Note>
         </>
       )}
 
       <details className="tech-raw-details">
-        <summary>展开技术排障原始记录（服务实例、调用节点与结构化报文）</summary>
+        <summary>原始记录（运维用）</summary>
         <div className="detail-grid" style={{ marginTop: 12 }}>
           <div className="meta-item">
             <span className="muted small">精确时间</span>

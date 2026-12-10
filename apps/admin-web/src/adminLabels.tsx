@@ -53,10 +53,10 @@ export const receiptStatusNames: Record<string, string> = {
 };
 
 export const receiptStatusHints: Record<string, string> = {
-  STORED: '数据已通过校验并正式入库保存',
-  DUPLICATE: '相同采样重复上传，系统已自动去重，不重复计入统计',
-  QUARANTINED: '原始数据已留存，因任务绑定或采样时间待核实，暂不计入合格统计',
-  REJECTED: '数据格式、单位或采集序号冲突，未入库',
+  STORED: '已入库',
+  DUPLICATE: '重复上传，已去重',
+  QUARANTINED: '已保存，待核实，不计入统计',
+  REJECTED: '格式、单位或序号有误，未入库',
 };
 
 export const auditResultNames: Record<string, string> = {
@@ -129,7 +129,7 @@ export const apiCodeNames: Record<string, string> = {
   REQUEST_INVALID: '请求参数格式有误',
   PASSWORD_POLICY: '密码不符合安全长度或复杂度要求',
   LAST_ADMIN: '每个工厂须至少保留一名有效管理员',
-  RATE_LIMITED: '请求过于频繁，已触发限流保护',
+  RATE_LIMITED: '请求过于频繁',
   DEPENDENCY_UNAVAILABLE: '依赖服务暂不可用',
   PROJECTION_NOT_READY: '统计投影尚未准备就绪',
   TASK_STATE_CONFLICT: '当前任务状态不允许此操作',

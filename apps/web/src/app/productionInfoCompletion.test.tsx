@@ -55,6 +55,6 @@ test('task detail supports post-hoc production info and cable specification comp
  lenInput.value='1500';
  await act(async()=>document.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
 
- expect(run).toHaveBeenCalledWith('/tasks/t-jx:production-info',{work_order_code:'GD-202612-09',spool_code:'P20261202-09',specification_id:'spec-new',planned_length_m:'1500',reason:'补齐车间实际规格与工单信息'},'5');
+ expect(run).toHaveBeenCalledWith('/tasks/t-jx:production-info',{work_order_code:'GD-202612-09',spool_code:'P20261202-09',specification_id:'spec-new',planned_length_m:'1500',reason:'补齐规格与工单'},'5');
  expect(refresh).toHaveBeenCalledOnce();
 });

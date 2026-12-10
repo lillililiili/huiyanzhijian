@@ -1,17 +1,17 @@
 import {labelSecond} from '../displayTime';
 import {isMetricEnabled} from '../../shared/metricScope';
 import {formatNominal,formatPassRate} from '../../shared/numericFormat';
-export const kinds={DAILY:'日报',WEEKLY:'周报',MONTHLY:'月报',QUARTERLY:'季报',YEARLY:'年报',WORK_ORDER:'工单报'};
+export const kinds={TASK_ORDER:'任务单报',DAILY:'日报',WEEKLY:'周报',MONTHLY:'月报',QUARTERLY:'季报',YEARLY:'年报',WORK_ORDER:'工单报'};
 export type Kind=keyof typeof kinds;
 export const metrics:Record<string,string>={SHIELD_OVERLAP_RATE:'金属屏蔽搭盖率',WIRE_GAP:'铜丝屏蔽间隙',OVALITY:'电缆不圆度',SHEATH_THICKNESS:'护套厚度'};
 export const metricShortLabels:Record<string,string>={SHIELD_OVERLAP_RATE:'搭盖率',WIRE_GAP:'铜丝间隙',OVALITY:'不圆度',SHEATH_THICKNESS:'护套厚度'};
 export function activeReportMetrics(raw?:string):Record<string,string>{
  return Object.fromEntries(Object.entries(metrics).filter(([k])=>isMetricEnabled(k,raw)));
 }
-export type ScopeInput={kind:Kind;anchor:string;order_id:string;environment:string;presentation:{supplier:string;recipient:string;title:string;trends:boolean;details:boolean}};
+export type ScopeInput={kind:Kind;anchor:string;order_id:string;line_id?:string;environment:string;presentation:{supplier:string;recipient:string;title:string;trends:boolean;details:boolean}};
 export type Stats={total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;quarantined:number;minimum?:number|null;maximum?:number|null;average?:number|null;sum?:number|null};
 export type MetricStats=Stats&{metric_code:string;unit:string;method_id:string;task_id?:string;bucket?:string};
-export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string};
+export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]}};
 export const num=(v:unknown,d=2)=>{if(v===null||v===undefined)return '—';if(typeof v==='string'&&v.trim()==='')return '—';const parsed=Number(v);if(!Number.isFinite(parsed))return '—';const clean=Object.is(parsed,-0)||parsed===0?0:parsed;return clean.toLocaleString('zh-CN',{maximumFractionDigits:d});};
 export const rate=(s:Stats)=>formatPassRate(s.passed,s.failed,2);
 export const unit=(u:string)=>u==='1'?'比值':u;
@@ -38,5 +38,11 @@ export function methodDisplayLabel(id?:string|null):string{
 export const groupKey=(s:MetricStats)=>[s.metric_code,s.unit,s.method_id].join('|');
 export function ruleText(r:any,u=''):string{if(!r?.comparison)return '缺少判定规则';const b=r.comparison;const bounds=[b.lower!=null?`≥ ${formatNominal(String(b.lower))}`:'',b.upper!=null?`≤ ${formatNominal(String(b.upper))}`:''].filter(Boolean).join('，');return `${bounds} ${unit(u||r.unit||'')}`.trim();}
 export function matrix(s:Snapshot){const active=activeReportMetrics();return s.spools.map(sp=>({spool:sp,columns:Object.keys(active).map(metric=>{const tasks=s.tasks.filter(t=>t.spool_id===sp.id&&t.metric_code===metric);const stats=s.taskStats.filter(t=>tasks.some(x=>x.id===t.task_id));const total=stats.reduce((n,x)=>n+x.total,0),failed=stats.reduce((n,x)=>n+x.failed,0),other=stats.reduce((n,x)=>n+x.invalid+x.unevaluated,0);return {metric,total,failed,other,label:!total?'无记录':failed?`${num(failed,0)} 条超限`:other?'需核查':'记录符合'};})}));}
-export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '所选范围无检测记录。';const judged=t.passed+t.failed;return `纳入 ${num(t.total,0)} 条检测记录，涉及 ${s.spools.length} 根线缆、${s.tasks.length} 个检测任务。${t.failed?`其中 ${num(t.failed,0)} 条超出任务冻结界限，应完成问题复核。`:t.passed?'已判定记录均符合任务冻结界限。':'本范围尚无有效的明确判定。'}${t.invalid+t.unevaluated?`另有 ${num(t.invalid+t.unevaluated,0)} 条记录需核查有效性或判定依据。`:''}${judged>0?`记录符合率为 ${rate(t)}，分母为有明确判定的有效记录。`:'本范围尚无明确判定记录，暂不计算记录符合率。'}`;
+export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无检测记录。';const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
+ // 说人话：短句、一事一说，只给数字和要做的事。
+ const head=`共 ${num(t.total,0)} 条记录（${s.spools.length} 根线缆、${s.tasks.length} 个任务）。`;
+ if(!judged)return head+'均未判定，不计算符合率。';
+ return head+(t.failed?`超限 ${num(t.failed,0)} 条，需复核。`:'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
 }
+
+export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}

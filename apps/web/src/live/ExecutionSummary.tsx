@@ -29,7 +29,7 @@ export function ExecutionSummary({tasks,data,asOf}:{tasks:Task[];data:Workspace;
         <div className="execution-activity"><span className="muted small">通信与采样</span><div><Badge tone={activity?.communication==='ONLINE'?'green':'amber'}>{activity?communicationNames[activity.communication]||'通信未知':'通信待查询'}</Badge></div><span>{activity?samplingNames[activity.sampling]||'采样未知':'采样待查询'}</span></div>
         <div className="execution-actions"><HashLink className="btn primary" route={`detection?metric=${shortCode(task.metric_code)}&task=${task.id}&back=dashboard`}>查看检测<Icon name="chevron-right" size={14}/></HashLink><HashLink route={'task?id='+task.id+'&back=dashboard'}>任务详情</HashLink></div>
       </li>;
-    })}</ul>:<div className="execution-empty"><Icon name="clipboard" size={28}/><strong>当前没有运行任务</strong><p>可在检测任务中查看待开始或历史任务。</p><HashLink route="tasks">查看检测任务</HashLink></div>}
+    })}</ul>:<div className="execution-empty"><Icon name="clipboard" size={28}/><strong>当前没有运行任务</strong><p>待开始和历史任务见检测任务页。</p><HashLink route="tasks">查看检测任务</HashLink></div>}
     <p className="execution-updated muted small">摘要更新：{labelTime(asOf)} · 通信在线不等于有效采样</p>
   </div>;
 }

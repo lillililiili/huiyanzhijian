@@ -224,7 +224,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
         <Kpi
           label="过程阶段检测报告"
           value={stageCount}
-          note="任务运行中抽查记录，不作为放行依据"
+          note="运行中抽查，不能用于放行"
           icon="clock"
           tone="amber"
         />
@@ -278,7 +278,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
               <option value="">全部质量结论</option>
               <option value="PASS">合格放行</option>
               <option value="FAIL">超限不合格</option>
-              <option value="NOT_EVALUATED">缺少判定依据</option><option value="CONDITIONAL">条件放行</option>
+              <option value="NOT_EVALUATED">未判定</option><option value="CONDITIONAL">条件放行</option>
             </select>
           </Field>
         </div>
@@ -358,7 +358,7 @@ export function ReportsLivePage({ api, data, user, refresh }: PageProps) {
         />
       )}
 
-      {/* 导出防伪证书预览弹窗 */}
+      {/* 导出证书预览弹窗 */}
       {exportModalData && (
         <Modal
           title={`标准质检合格证书与防伪凭据 · ${exportModalData.report_code}`}
@@ -611,8 +611,8 @@ export function ReportLiveView({ api, data, params }: PageProps) {
   if (loading) {
     return (
       <div className="reports-page">
-        <PageTitle title="报告详情" subtitle="正在从平台读取防伪快照..." actions={<HashLink route="reports">返回报告列表</HashLink>} />
-        <Note>正在校验 SHA-256 快照哈希并渲染排版…</Note>
+        <PageTitle title="报告详情" subtitle="加载中…" actions={<HashLink route="reports">返回报告列表</HashLink>} />
+        <Note>加载中…</Note>
       </div>
     );
   }
@@ -621,7 +621,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
     return (
       <div className="reports-page">
         <PageTitle title="报告详情" subtitle={error ? "报告读取失败" : "未找到指定报告"} actions={<HashLink route="reports">返回报告列表</HashLink>} />
-        <Note>{error || "报告不存在或已归档移除。"}</Note>
+        <Note>{error || "报告不存在。"}</Note>
       </div>
     );
   }
@@ -637,7 +637,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
     if (!api || !report) return;
     try {
       await api.request(`/reports/${encodeURIComponent(report.id)}:publish`, {});
-      toast('主管签发成功，报告已发布！');
+      toast('已签发。');
       const updated = await api.request<QualityReportItem>(`/reports/${encodeURIComponent(report.id)}`);
       setReport(updated);
     } catch (e) {
@@ -656,7 +656,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
       link.download = `CERT-${cert.report_code}.json`;
       link.click();
       URL.revokeObjectURL(url);
-      toast(`已成功导出标准质检证书 CERT-${cert.report_code}.json`);
+      toast(`已导出 CERT-${cert.report_code}.json`);
     } catch (e) {
       toast(`导出失败: ${e instanceof Error ? e.message : '未知错误'}`);
     }
@@ -666,7 +666,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
     <div className="reports-page">
       <PageTitle
         title="报告预览与导出"
-        subtitle={`当前展示单号 ${report.report_code || report.id} 之冻结快照数据，打印可生成正式 PDF 文件。`}
+        subtitle={`报告 ${report.report_code || report.id}`}
         actions={
           <>
             <HashLink route="reports">返回报告管理</HashLink>
@@ -674,7 +674,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
               <Button primary onClick={() => void handlePublish()}>主管签发发布</Button>
             )}
             {api && (
-              <Button onClick={() => void handleExportJson()}>导出防伪证书</Button>
+              <Button onClick={() => void handleExportJson()}>导出证书</Button>
             )}
             <Button primary icon="printer" onClick={() => window.print()}>
               打印 / 保存 PDF
@@ -805,7 +805,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
                     <td>{rateDisplay}</td>
                     <td>
                       <Badge tone={s.verdict==='NOT_EVALUATED'?'amber':s.verdict === 'PASS' ? 'green' : 'red'}>
-                        {s.verdict==='NOT_EVALUATED'?'缺少判定依据':s.verdict === 'PASS' ? '符合' : '超限'}
+                        {s.verdict==='NOT_EVALUATED'?'未判定':s.verdict === 'PASS' ? '符合' : '超限'}
                       </Badge>
                     </td>
                   </tr>
@@ -813,7 +813,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
                 })
               ) : (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8' }}>暂无指标汇总数据，报告没有可绘制的统计图表。</td>
+                  <td colSpan={8} style={{ textAlign: 'center', color: '#94a3b8' }}>无统计数据。</td>
                 </tr>
               )}
             </tbody>
@@ -824,7 +824,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
             <ReportSummaryVisuals metrics={statsList} />
           )}
           <p className="report-snapshot-caption">
-            图表只使用本报告冻结的统计汇总；未纳入快照的逐点曲线、报警处置、设备参数或现场图片不会被补造。统计范围图表示最小值、平均值和最大值，不代表随时间变化的趋势。
+            图为最小、平均、最大值，不是时间趋势。
           </p>
         </div>
 
@@ -840,7 +840,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
           </div>
           <div className="report-compliance-note">
             <strong>合规声明：</strong>
-            {tpl.disclaimer || '本报告仅反映所关联任务及所配置检测项目之实际测量结果。'}
+            {tpl.disclaimer || '仅反映所列任务的实测结果。'}
             （签审栏为纸质/PDF展示格式，文字签名不替代电子签名或生产资质放行凭证。）
           </div>
         </div>

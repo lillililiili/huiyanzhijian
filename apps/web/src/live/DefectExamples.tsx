@@ -31,7 +31,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   active.current=true;const abort=new AbortController();controller.current=abort;
   if(record){setBusy(false);return()=>{active.current=false;abort.abort();};}
   setPages([]);setSelected(0);setError('');setBusy(true);
-  if(!path){setBusy(false);setError('无法确定任务，未查询异常记录。');}
+  if(!path){setBusy(false);setError('未确定任务。');}
   else api.request<Page<Measurement>>(path,undefined,{},abort.signal).then(page=>{if(!abort.signal.aborted){setPages([page]);setBusy(false);}}).catch(e=>{if(!abort.signal.aborted){setError(e.message);setBusy(false);}});
   return()=>{active.current=false;abort.abort();};
  },[api,path,record,retry]);
@@ -75,7 +75,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   try{
    const nextPage=await api.request<Page<Measurement>>(path+'&cursor='+encodeURIComponent(last.next_cursor),undefined,{},controller.current?.signal);
    if(!active.current)return;
-   if(nextPage.items.some(n=>rows.some(old=>old.id===n.id)))throw Error('异常分页返回重复记录，请重新查询。');
+   if(nextPage.items.some(n=>rows.some(old=>old.id===n.id)))throw Error('数据重复，请重新查询。');
    setPages(p=>[...p,nextPage]);if(nextPage.items.length){setSelected(rows.length);setZoom(false);}
   }catch(e){if(active.current)setError((e as Error).message);}finally{lock.current=false;if(active.current)setBusy(false);}
  }
@@ -105,7 +105,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  <div className="defect-viewer-body"><p className="defect-context">{context}</p>
  {error&&<p role="alert" className="text-red">异常记录查询失败：{error} <Button disabled={busy} onClick={()=>setRetry(n=>n+1)}>重新查询</Button></p>}
  {busy&&!current&&<p role="status">正在读取真实异常记录…</p>}
- {!busy&&!error&&!current&&<p>当前查询范围没有有效、已存储的超限记录。</p>}
+ {!busy&&!error&&!current&&<p>无超限记录。</p>}
  {current&&<>
  <div className="row defect-status-bar">
   <Badge tone="red">{names[current.metric_code]||current.metric_code} · 超限</Badge>
@@ -113,7 +113,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   {hasArchivedPhoto&&!photoLoadFailed
    ?<Badge tone="green">{showingPhoto?photoBadgeLabel:'本条实值绘图'}</Badge>
    :photoLoadFailed
-    ?<Badge tone="amber">抓拍图读取异常 · 本条实值绘图</Badge>
+    ?<Badge tone="amber">抓拍图读取失败 · 显示实值图</Badge>
     :<Badge tone="blue">本条实值绘图</Badge>}
   {deltaText&&<span className="defect-delta-pill">{deltaText}</span>}
  </div>
@@ -123,7 +123,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   <div><dt>检测值</dt><dd title={valHover}><strong className="text-red">{formattedVal} {dispUnit}</strong></dd></div>
   <div><dt>任务冻结规则</dt><dd>{ruleDisplay}</dd></div>
  </dl>
- {photoLoadFailed&&<p role="status" className="defect-disclaimer">现场抓拍图片暂不可读，已自动切换为本条实值比例对照图（不补造假照片）。</p>}
+ {photoLoadFailed&&<p role="status" className="defect-disclaimer">抓拍图读取失败，改为按实测值绘图。</p>}
  {showingPhoto?(
   <>
    <div className={'defect-stage defect-stage-photo'+(zoom?' defect-stage-zoom':'')}>
@@ -140,8 +140,8 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
       )}
      </div>
      <figcaption className="defect-photo-caption">
-      <strong>{isRealCameraCapture?'设备接口上传现场抓拍原图':'采集接口上传的检测示意图像（非现场相机实拍外观证明）'} · {ruleDisplay} ｜ 本条测量 {formattedVal} {dispUnit}{deltaText?`（${deltaText}）`:''}</strong>
-      <span>{timeOnly?'原始图像比例锁定 · 按采样时间追溯':'原始图像比例锁定 · 不做拉伸变形'}</span>
+      <strong>{isRealCameraCapture?'设备抓拍图':'设备示意图（非实拍）'} · {ruleDisplay} ｜ 本条测量 {formattedVal} {dispUnit}{deltaText?`（${deltaText}）`:''}</strong>
+      <span>{timeOnly?'原比例':'原比例'}</span>
      </figcaption>
     </figure>
    </div>
@@ -172,9 +172,9 @@ export function DefectExamples({api,task,record,failed,total,context,compact=fal
  if(['OVALITY','SHEATH_THICKNESS'].includes(record?.metric_code||task?.metric_code||''))return null;
  if(failed===undefined)return compact?null:<p className="muted">异常摘要暂不可用。</p>;
  if(failed<=0)return compact?null:<p className="muted">{total===0?'尚无采样，暂无异常图片。':'当前范围暂无超限记录。'}</p>;
- const trigger=<button type="button" className={`defect-preview-link${compact?' compact':''}`} onClick={()=>onPreview?onPreview():setOpen(true)} aria-label={`查看异常图片：${context}`} title={`${failed}条超限 · 查看设备抓拍或实值对照`}>
+ const trigger=<button type="button" className={`defect-preview-link${compact?' compact':''}`} onClick={()=>onPreview?onPreview():setOpen(true)} aria-label={`查看异常图片：${context}`} title={`${failed} 条超限`}>
  <span aria-hidden="true" className="defect-record-icon">▤</span><span>异常图片{compact?<b className="defect-count">({failed})</b>:<span className="muted small">{failed}条超限 · 设备抓拍与实值对照</span>}</span></button>;
  const viewer=open?<DefectExampleViewer {...{api,task,record,context,timeOnly}} onClose={()=>setOpen(false)}/>:null;
  return compact?<div className="defect-compact">{trigger}{viewer}</div>:<Panel core title="异常图片预览" tools={<Badge tone="blue">设备抓拍与实值对照</Badge>}>
- <div className="row">{trigger}<span className="muted">优先展示设备接口上传的现场异常抓拍图；未上传抓拍图时按本条实测值绘制比例对照。</span></div>{viewer}</Panel>;
+ <div className="row">{trigger}<span className="muted">有抓拍图显示抓拍图，否则按实测值绘图。</span></div>{viewer}</Panel>;
 }

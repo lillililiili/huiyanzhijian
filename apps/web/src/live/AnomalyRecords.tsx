@@ -216,7 +216,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
   async function handleAck(alarm: AlarmItem) {
     try {
       const res = await api.request< Partial<AlarmItem> >(`/alarms/${encodeURIComponent(alarm.id)}:ack`, {});
-      setAggregateMsg(`已确认报警 ${shortIdText(alarm.id)}，状态流转为处置中`);
+      setAggregateMsg(`已确认报警 ${shortIdText(alarm.id)}`);
       setSelectedAlarm(prev => (prev && prev.id === alarm.id ? { ...prev, ...res, handling_state: res?.handling_state || "PROCESSING" } : prev));
       setAlarmReload(v => v + 1);
       if (selectedAlarm?.id === alarm.id) await loadAlarmDetail(alarm.id);
@@ -233,7 +233,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
     const actionPlan = String(formData.get("action_plan") || "").trim();
 
     if (!opinion) {
-      throw new Error("请填写具体的处置意见说明");
+      throw new Error("请填写处置意见");
     }
 
     await api.request(`/alarms/${encodeURIComponent(targetId)}:handle`, {
@@ -241,7 +241,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
       action_plan: actionPlan || undefined
     });
 
-    setAggregateMsg(`报警 ${shortIdText(targetId)} 处置登记完成，已进入待主管复核`);
+    setAggregateMsg(`报警 ${shortIdText(targetId)} 已提交，待复核`);
     setHandleModalAlarm(null);
     setSelectedAlarm(prev => (prev && prev.id === targetId ? { ...prev, handling_state: "HANDLED" } : prev));
     setAlarmReload(v => v + 1);
@@ -262,7 +262,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
       opinion
     });
 
-    setAggregateMsg(`报警 ${shortIdText(targetId)} 复核完成（结论：${reviewApproved ? "复核通过结案" : "驳回重提"}）`);
+    setAggregateMsg(`报警 ${shortIdText(targetId)} ${reviewApproved ? "已结案" : "已驳回"}`);
     setReviewModalAlarm(null);
     setSelectedAlarm(prev => (prev && prev.id === targetId ? {
       ...prev,
@@ -279,7 +279,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
     setAggregateMsg("");
     try {
       const res = await api.request<AlarmAggregateResult>("/alarms:aggregate", {});
-      setAggregateMsg(`超限报警合并完成：已分析 ${res.total_fail_points} 个超限测点，新建 ${res.created_alarms} 个报警，更新 ${res.updated_alarms} 个报警`);
+      setAggregateMsg(`超限点 ${res.total_fail_points} 个：新建报警 ${res.created_alarms} 个，更新 ${res.updated_alarms} 个`);
       setAlarmReload(v => v + 1);
     } catch (cause) {
       alert(cause instanceof Error ? cause.message : "触发报警聚合失败");
@@ -390,7 +390,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
     <>
       <PageTitle
         title="报警事件"
-        subtitle="超限缺陷区段自动合并，支持操作员确认、处置登记与主管复核闭环管理"
+        subtitle="连续超限自动合并为报警；确认、处置、复核"
         actions={
           <>
             <Button disabled={alarmLoading || busy} onClick={() => { setAlarmReload(v => v + 1); setReload(v => v + 1); }}>
@@ -442,28 +442,28 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             <Kpi
               label="待确认响应"
               value={alarmKpis.pending}
-              note="新触发的缺陷报警，操作员需优先响应"
+              note="待确认"
               icon="alert-triangle"
               tone={alarmKpis.pending > 0 ? "red" : "neutral"}
             />
             <Kpi
               label="正在排查处置"
               value={alarmKpis.processing}
-              note="已确认看到，正在现场排查并登记方案"
+              note="排查处置中"
               icon="activity"
               tone={alarmKpis.processing > 0 ? "amber" : "neutral"}
             />
             <Kpi
               label="待主管复核"
               value={alarmKpis.handled}
-              note="已提交纠正措施，等待质量主管审批结案"
+              note="待主管复核"
               icon="clock"
               tone={alarmKpis.handled > 0 ? "blue" : "neutral"}
             />
             <Kpi
               label="已复核结案"
               value={alarmKpis.reviewed}
-              note="已完整闭环并归档的报警事件"
+              note="已结案"
               icon="check"
               tone="green"
             />
@@ -549,7 +549,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
           >
             {alarmLoading && !alarms.length && <Note>正在加载报警事件…</Note>}
             {!alarmLoading && !alarms.length && !alarmError && (
-              <Note tone="green">当前筛选条件下暂无超限报警事件，产线运行平稳。</Note>
+              <Note tone="green">无报警。</Note>
             )}
             {alarms.length > 0 && (
               <DataTable
@@ -733,10 +733,10 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                       )}
                     </div>
 
-                    <h4 style={{ marginTop: "4px", marginBottom: "0" }}>报警处置生命周期轨迹（时间线）</h4>
+                    <h4 style={{ marginTop: "4px", marginBottom: "0" }}>处置记录</h4>
 
                     {/* 四阶闭环进度总览条 */}
-                    <div className="alarm-stepper" aria-label="报警四阶闭环进度">
+                    <div className="alarm-stepper" aria-label="处置进度">
                       {ALARM_LIFECYCLE_STAGES.map((stage, idx) => {
                         const isDone = idx < doneSteps;
                         const isCurrent = idx === doneSteps && activeAlarm.handling_state !== "REVIEWED";
@@ -839,7 +839,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
           {/* 登记处置弹窗（置于抽屉之后，确保抽屉内打开时层级在最上方） */}
           <Modal
-            title={handleModalAlarm ? `登记报警处置意见与整改方案 · ${shortIdText(handleModalAlarm.id)}` : "登记报警处置意见与整改方案"}
+            title={handleModalAlarm ? `处置报警 · ${shortIdText(handleModalAlarm.id)}` : "处置报警"}
             open={!!handleModalAlarm}
             submitLabel="提交处置方案"
             onClose={() => setHandleModalAlarm(null)}
@@ -909,12 +909,12 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         checked={!reviewApproved}
                         onChange={() => setReviewApproved(false)}
                       />
-                      <strong style={{ color: "#dc2626" }}>驳回 (整改不充分，退回重新处置)</strong>
+                      <strong style={{ color: "#dc2626" }}>驳回</strong>
                     </label>
                   </div>
                 </Field>
 
-                <Field label="质检主管复核审核意见 (必填)">
+                <Field label="复核意见（必填）">
                   <textarea
                     name="opinion"
                     rows={3}
@@ -930,7 +930,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
         // ======================== TAB 2: 原始超限测点明细 ========================
         <>
           <Note tone="amber">
-            当前列表展示单点超限采样记录；如需确认、登记处置与复核闭环，请切换至“报警事件”。
+            此处为单点超限记录；处置请到“报警事件”。
           </Note>
 
           <div className="grid cols-3">
@@ -1019,7 +1019,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             {!page && !error && <Note>正在从平台读取异常记录…</Note>}
             {page && (
               <DataTable
-                emptyText={total === 0 ? "当前筛选范围没有超限的检测记录。" : "当前页没有记录；请刷新或调整筛选条件。"}
+                emptyText={total === 0 ? "无超限记录。" : "本页无记录。"}
                 headers={["采样时间 / 接收时间", "线缆 / 工单 / 任务", "检测项目 / 设备", "实测值 / 规则", "来源米数", "判定 / 接收状态", "操作"]}
                 rows={rows.map(record => {
                   const taskId = taskIdOf(record);
@@ -1070,7 +1070,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
               <Button disabled={index === 0 || busy} onClick={() => { setIndex(value => Math.max(0, value - 1)); pageIndex.current = Math.max(0, index - 1); }}>上一页</Button>
               <Button disabled={!page?.has_more || busy || !!error} onClick={() => void nextPage()}>下一页</Button>
               <span className="muted small">第 {page ? index + 1 : 0} / {totalPages ?? "—"} 页 · 筛选内 {typeof total === "number" ? total : "—"} 条</span>
-              <span className="muted small">{autoRefresh ? index === 0 ? "第一页自动刷新中" : "已翻页；自动刷新暂不打断历史浏览" : "自动刷新已暂停"}</span>
+              <span className="muted small">{autoRefresh ? index === 0 ? "第一页自动刷新中" : "翻页时暂停自动刷新" : "自动刷新已暂停"}</span>
             </div>
           </Panel>
 

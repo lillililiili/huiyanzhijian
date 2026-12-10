@@ -1,5 +1,5 @@
 import {requireValue} from '../../infrastructure/errors';
-export const kinds=['DAILY','WEEKLY','MONTHLY','QUARTERLY','YEARLY','WORK_ORDER'] as const;
+export const kinds=['DAILY','WEEKLY','MONTHLY','QUARTERLY','YEARLY','WORK_ORDER','TASK_ORDER'] as const;
 export type ReportKind=typeof kinds[number];
 export function reportScope(input:any){
  requireValue(input&&typeof input==='object'&&!Array.isArray(input));
@@ -8,6 +8,11 @@ export function reportScope(input:any){
  const environment=input.environment||'';
  requireValue(['','REAL','SIMULATED'].includes(environment));
  const order=String(input.order_id||'');requireValue(order.length<=128);
+ if(kind==='TASK_ORDER'){
+  const line=String(input.line_id||'').trim();
+  requireValue(line.length>=1&&line.length<=128&&!/[\x00-\x1f\x7f]/.test(line),'REQUEST_INVALID','请填写任务单号');
+  return {kind,order_id:'',line_id:line,environment,anchor:'',from:null,to:null,bucket:'interval',label:`任务单 ${line} · 全周期`};
+ }
  if(kind==='WORK_ORDER'){requireValue(order,'REQUEST_INVALID','请选择工单');return {kind,order_id:order,environment,anchor:'',from:null,to:null,bucket:'interval',label:'工单全周期'};}
  const anchor=String(input.anchor||'');requireValue(/^\d{4}-\d{2}-\d{2}$/.test(anchor),'REQUEST_INVALID','请选择有效日期');
  const d=new Date(anchor+'T00:00:00Z');requireValue(Number.isFinite(+d)&&d.toISOString().slice(0,10)===anchor&&d.getUTCFullYear()>=2000&&d.getUTCFullYear()<=2100);

@@ -112,6 +112,27 @@ export class OdmAutoBinding {
   return {specId,recipeVersionId,ruleSnapshot};
  }
 
+ private async resolveRecipe(db:PoolClient,factory:string,device:any,specId:string){
+  const recRow=(await db.query(
+   `SELECT r.id
+    FROM m03.recipe_version r
+    JOIN m03.recipe_metadata m ON m.recipe_version_id=r.id
+    JOIN m03.recipe_state s ON s.recipe_version_id=r.id
+    WHERE r.factory_id=$1 AND r.metric_code=$2 AND s.enabled=true
+      AND (cardinality(m.specification_ids)=0 OR $3=ANY(m.specification_ids))
+      AND (($4='SIMULATED' AND r.approval_state IN ('APPROVED','TEST_ONLY')) OR r.approval_state='APPROVED')
+    ORDER BY (r.approval_state='APPROVED') DESC,($3=ANY(m.specification_ids)) DESC,m.version_number DESC,r.created_at DESC
+    LIMIT 1`,
+   [factory,device.metric_code,specId,device.data_environment]
+  )).rows[0];
+  if(!recRow?.id)return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
+  try{
+   return {recipeVersionId:recRow.id as string,ruleSnapshot:await this.rules.getSnapshot(factory,recRow.id,device.metric_code,device.data_environment,db,specId)};
+  }catch{
+   return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
+  }
+ }
+
  private parseCableModelNumbers(modelText:string|null|undefined):{voltageKv:number|null;areaMm2:number|null;cores:number|null}{
   if(!modelText||typeof modelText!=='string')return {voltageKv:null,areaMm2:null,cores:null};
   // Matches e.g. "YJLW03-64/110kV-1*800", "YJV22-26/35kV-3×400", "110kV 800mm²", "66kV-1x630"
@@ -151,39 +172,20 @@ export class OdmAutoBinding {
   const areaMm2=row.conductor_area_mm2!==null&&row.conductor_area_mm2!==undefined?Number(row.conductor_area_mm2):parsed.areaMm2;
   const cores=row.core_count!==null&&row.core_count!==undefined?Number(row.core_count):(parsed.cores||1);
 
+  // TASKNO01: only match an existing enabled specification applicable to this device process/metric.
+  // Never enable a disabled specification or invent a new one from the cable model text: a wrong
+  // specification would silently freeze the wrong limits. Unmatched orders stay "specification pending".
   if(!specId&&vKv&&areaMm2&&Number.isFinite(vKv)&&Number.isFinite(areaMm2)){
    const byDims=(await db.query(
     `SELECT s.id FROM m01.product_specification s
-     WHERE s.factory_id=$1 AND s.voltage_kv=$2 AND s.conductor_area_mm2=$3 AND s.core_count=$4
-     ORDER BY s.enabled DESC,s.created_at ASC LIMIT 1`,
-    [factory,vKv,areaMm2,cores||1]
-   )).rows[0];
-   if(byDims){
-    specId=byDims.id;
-    await db.query('UPDATE m01.product_specification SET enabled=true WHERE id=$1 AND enabled=false',[specId]);
-    await db.query(
-     `INSERT INTO m01.specification_applicability(specification_id,process_id,metric_code)
-      VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
-     [specId,device.process_id,device.metric_code]
-    );
-   }else if(vKv>=35&&vKv<=220&&areaMm2>0&&(cores||1)>0){
-    const autoCode=(rawSpecCode||`SP${String(Math.round(vKv)).padStart(3,'0')}-${Math.round(areaMm2)}${(cores||1)>1?'-'+cores+'C':''}`).slice(0,64);
-    const autoName=row.cable_model?String(row.cable_model).trim().slice(0,128):`${vKv}kV ${cores||1}×${areaMm2}mm² 高压电缆`;
-    const structure=device.metric_code==='SHIELD_OVERLAP_RATE'?'tape':'wire';
-    const created=(await db.query(
-     `INSERT INTO m01.product_specification(id,factory_id,code,name,voltage_kv,conductor_area_mm2,core_count,shield_structure,enabled,source_metadata)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9)
-      ON CONFLICT(factory_id,code) DO UPDATE SET enabled=true
-      RETURNING id`,
-     [autoCode,factory,autoCode,autoName,vKv,areaMm2,cores||1,structure,JSON.stringify({cable_model:row.cable_model||null,auto_imported:true})]
-    )).rows[0];
-    specId=created.id;
-    await db.query(
-     `INSERT INTO m01.specification_applicability(specification_id,process_id,metric_code)
-      VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,
-     [specId,device.process_id,device.metric_code]
-    );
-   }
+     JOIN m01.specification_applicability a ON a.specification_id=s.id
+     WHERE s.factory_id=$1 AND s.enabled=true AND a.process_id=$2 AND a.metric_code=$3
+       AND s.voltage_kv=$4 AND s.conductor_area_mm2=$5 AND s.core_count=$6
+     ORDER BY s.created_at ASC,s.id ASC LIMIT 2`,
+    [factory,device.process_id,device.metric_code,vKv,areaMm2,cores||1]
+   )).rows;
+   // Ambiguous dimension matches are not guessed.
+   if(byDims.length===1)specId=byDims[0].id;
   }
 
   const workOrderCode=String(row.work_order_code||lineId).trim().slice(0,128);
@@ -199,17 +201,24 @@ export class OdmAutoBinding {
   const factory=ctx.actor.factory;
   const dispatch=await this.resolveIncomingDispatch(db,factory,device,lineId);
   const defaults=await this.resolveDefaults(db,factory,device);
-  const specId=dispatch?.specId||defaults.specId;
-  let recipeVersionId=defaults.recipeVersionId;
-  let ruleSnapshot=defaults.ruleSnapshot;
-  if(dispatch?.specId&&dispatch.specId!==defaults.specId&&recipeVersionId){
-   try{
-    ruleSnapshot=await this.rules.getSnapshot(factory,recipeVersionId,device.metric_code,device.data_environment,db,specId);
-   }catch{
-    recipeVersionId=null;
-    ruleSnapshot=structuredClone(unapproved);
-   }
+  // TASKNO01: the task number (lineId) must resolve to a specification through the customer dispatch
+  // table before any PASS/FAIL verdict. Otherwise the device default specification is kept only as a
+  // structural placeholder and the frozen rule is UNAPPROVED, so every record stays NOT_EVALUATED.
+  const specMatched=Boolean(dispatch?.specId);
+  const specId=specMatched?dispatch!.specId!:defaults.specId;
+  let recipeVersionId:string|null=null;
+  let ruleSnapshot:any=structuredClone(unapproved);
+  if(specMatched){
+   const resolved=specId===defaults.specId&&defaults.recipeVersionId
+    ?{recipeVersionId:defaults.recipeVersionId,ruleSnapshot:defaults.ruleSnapshot}
+    :await this.resolveRecipe(db,factory,device,specId);
+   recipeVersionId=resolved.recipeVersionId;
+   ruleSnapshot=resolved.ruleSnapshot;
   }
+  const specificationPending=specMatched?null:{
+   reason_code:dispatch?'DISPATCH_SPEC_UNMATCHED':'DISPATCH_NOT_FOUND',
+   message:dispatch?'任务单号已下发，但规格未匹配到已启用规格':'未查到该任务单号的派工规格',
+  };
   const spec=await this.catalog.getSpecification(factory,specId,db);
   const targetOrderCode=dispatch?.workOrderCode||lineId;
   const targetSpoolCode=dispatch?.spoolCode||lineId;
@@ -293,6 +302,7 @@ export class OdmAutoBinding {
    external_code:externalCode,
    odm_auto_discovered:true,
    odm_line_id:lineId,
+   specification_pending:specificationPending,
   };
   const inserted=(await db.query(
    `INSERT INTO m02.inspection_task(
@@ -307,9 +317,9 @@ export class OdmAutoBinding {
   await db.query(
    `INSERT INTO m02.task_transition(id,task_id,from_state,to_state,actor_id,request_id,reason,task_version)
     VALUES($1,$2,NULL,'CREATED',$3,$4,$5,1)`,
-   [randomUUID(),taskId,ctx.actor.id,ctx.requestId,dispatch?'ODM轮询自动匹配派工表建盘':'ODM轮询检测到新生产单号自动建盘']
+   [randomUUID(),taskId,ctx.actor.id,ctx.requestId,specMatched?'按任务单号匹配派工规格自动建任务':'按任务单号自动建任务（规格待确认，不出判定）']
   );
-  await this.identity.audit(ctx,'TASK_CREATED','TASK',taskId,{creation_source:'AUTO',line_id:lineId,dispatch_matched:Boolean(dispatch)},db);
+  await this.identity.audit(ctx,'TASK_CREATED','TASK',taskId,{creation_source:'AUTO',line_id:lineId,dispatch_matched:Boolean(dispatch),specification_matched:specMatched},db);
   return inserted;
  }
 

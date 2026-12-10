@@ -42,7 +42,7 @@ export function ActivityStatus({activity,error=''}:{activity?:TaskActivity;error
  const samplingTone=a.sampling==='RECENT_DATA'?'recent':a.sampling==='NO_RECENT_DATA'?'stale':a.sampling==='DELAYED_DATA'?'delayed':a.sampling==='CLOCK_UNVERIFIED'?'clock':'none';
 
  return (
-  <div className="b3r4-activity">{error&&<div className="text-red" role="alert">状态更新失败 · 以下为上次记录</div>}
+  <div className="b3r4-activity">{error&&<div className="text-red" role="alert">更新失败 · 显示上次结果</div>}
     <div className="b3r4-status-row">
       <Badge tone={a.communication==='ONLINE'?'blue':'amber'}>
         {communicationNames[a.communication]||'通信未知'}
@@ -69,5 +69,5 @@ export function ActivityStatus({activity,error=''}:{activity?:TaskActivity;error
 
 export function TaskActivityPanel({api,task,compact=false}:{api:ApiClient;task:Task;compact?:boolean}){
  const {value,error}=useActivityRead<TaskActivity>(api,'/task-activity/'+task.id,task.state==='RUNNING'||task.state==='CREATED',task.version);
- return <div className={compact?'':'note'}><TaskExecutionStatus state={task.state} activity={value||undefined} error={error}/>{error&&<span role="alert">采集状态读取失败：{error}</span>}<ActivityStatus activity={value||undefined} error={error}/>{!compact&&<div className="muted small">任务是否结束与当前采样分开显示；超过30秒未收到更新显示暂无新数据，不能据此推断无料或自动结束任务。</div>}</div>;
+ return <div className={compact?'':'note'}><TaskExecutionStatus state={task.state} activity={value||undefined} error={error}/>{error&&<span role="alert">采集状态读取失败：{error}</span>}<ActivityStatus activity={value||undefined} error={error}/>{!compact&&<div className="muted small">30 秒无数据显示“暂无新数据”，不代表无料或任务结束。</div>}</div>;
 }

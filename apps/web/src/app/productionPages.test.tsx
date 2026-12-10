@@ -18,7 +18,7 @@ test('plan partial failure stays visible and retries only selected stable item',
 test('task query carries filters and shows whole-result counts for a one-row page; viewer cannot create',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request').mockResolvedValue({items:[],total:42,running:2,ended:20,waiting:20,spools:7,page:2});
  await render(<ProductionTasks api={api} commands={new Commands(api)} data={emptyWorkspace} user={{...user,permissions:['data:read']}} refresh={async()=>{}} params={new URLSearchParams('q=coil&state=RUNNING&page=2')}/>);
- expect(String(request.mock.calls[0][0])).toContain('q=coil&state=RUNNING&page=2&limit=20');expect(container.textContent).toContain('筛选内 42 任务');expect(container.textContent).not.toContain('新建检测任务');
+ expect(String(request.mock.calls[0][0])).toContain('q=coil&state=RUNNING&page=2&limit=20');expect(container.textContent).toContain('筛选内 42 任务');expect(container.textContent).not.toContain('手工补录任务');
 });
 test('grouped cable history requests member tasks without rewriting raw task identity',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request').mockResolvedValue({items:[],has_more:false,next_cursor:null});

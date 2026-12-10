@@ -20,7 +20,7 @@ export function DiscoveryRecipeForm({device,current,api,commands,close,saved}:{d
  <Field label="当前生产规格"><select value={spec} required onChange={e=>setSpec(e.target.value)}><option value="">请选择规格</option>{spec&&!specs.some(s=>s.id===spec)&&<option value={spec} disabled>{spec}（不可用）</option>}{specs.map(s=><option key={s.id} value={s.id}>{specificationLabel(s)}</option>)}</select></Field>
  <Field label="配方"><select required value={recipe} onChange={e=>setRecipe(e.target.value)}><option value="">请选择判定配方</option>{invalidRecipe&&<option value={recipe} disabled>当前版本已停用或不适用，请重新选择</option>}{recipes.map(r=><option key={r.id} value={r.id}>{recipeLabel(r)}</option>)}</select></Field>
  {device.metric_code==='OVALITY'&&<Field label="护套厚度配方（当前规格）"><select required value={sheath} onChange={e=>setSheath(e.target.value)}><option value="">请选择护套配方</option>{sheath&&!sheathRecipes.some(r=>r.id===sheath)&&<option disabled value={sheath}>原护套配方已不可用，请重新选择</option>}{sheathRecipes.map(r=><option key={r.id} value={r.id}>{recipeLabel(r)}</option>)}</select></Field>}
- {invalidRecipe&&<Note>当前配置的配方不可用于新任务，请明确选择启用版本，并重新保存。</Note>}
- <Note>只影响后续新任务，已有任务沿用原快照。配方按具体版本绑定，不自动升级；出料结束检测任务，不控制产线。</Note>
+ {invalidRecipe&&<Note>配方不可用，请重新选择并保存。</Note>}
+ <Note>只影响新任务；配方不自动升级。</Note>
  </Modal>;
 }

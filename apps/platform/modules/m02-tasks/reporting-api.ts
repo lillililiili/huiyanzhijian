@@ -11,3 +11,19 @@ export async function reportContext(db:PoolClient,factory:string,orderId:string,
  requireValue(tasks.length<=5000&&spools.length<=5000,'REPORT_SCOPE_TOO_LARGE','范围超过5000项，请按工单缩小范围',422);
  return {orders,spools,tasks};
 }
+/** TASKNO01: read-only report context for one customer task number (device lineId) across devices. */
+export async function taskOrderReportContext(db:PoolClient,factory:string,lineId:string,environment:string){
+ const scope=currentMetricScope();
+ const tasks=(await db.query(`SELECT t.id,t.task_code,t.work_order_id,t.spool_id,t.device_id,t.metric_code,t.data_environment,t.state,t.rule_snapshot,t.context_snapshot,t.started_at,t.ended_at
+  FROM m02.odm_order_binding o JOIN m02.inspection_task t ON t.id=o.task_id AND t.factory_id=o.factory_id
+  WHERE o.factory_id=$1 AND o.line_id=$2 AND ($3='' OR t.data_environment=$3) AND ($4::text[] IS NULL OR t.metric_code=ANY($4::text[]))
+  ORDER BY t.task_code LIMIT 5001`,[factory,lineId,environment,scope])).rows;
+ requireValue(tasks.length,'NOT_FOUND','未找到该任务单号的检测任务',404);
+ requireValue(tasks.length<=5000,'REPORT_SCOPE_TOO_LARGE','范围超过5000项，请缩小范围',422);
+ const spoolIds=[...new Set(tasks.map(t=>t.spool_id))],orderIds=[...new Set(tasks.map(t=>t.work_order_id))];
+ const spools=(await db.query('SELECT id,work_order_id,spool_code,specification_id FROM m02.cable_spool WHERE factory_id=$1 AND id=ANY($2::text[]) ORDER BY spool_code',[factory,spoolIds])).rows;
+ const orders=(await db.query('SELECT id,external_code,specification_ids FROM m02.work_order WHERE factory_id=$1 AND id=ANY($2::text[]) ORDER BY external_code',[factory,orderIds])).rows;
+ const pending=tasks.filter(t=>t.context_snapshot?.specification_pending).map(t=>t.task_code);
+ const specifications=[...new Map(tasks.filter(t=>!t.context_snapshot?.specification_pending&&t.context_snapshot?.specification).map(t=>[t.context_snapshot.specification.id,{id:t.context_snapshot.specification.id,code:t.context_snapshot.specification.code,name:t.context_snapshot.specification.name}])).values()];
+ return {orders,spools,tasks,task_order:{line_id:lineId,specifications,specification_pending_tasks:pending}};
+}

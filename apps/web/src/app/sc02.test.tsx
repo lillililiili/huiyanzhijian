@@ -10,9 +10,9 @@ for(const state of ['CREATED','RUNNING'] as const)test('SC02 '+state+' preserves
  const task={id:'t',task_code:'202611020001',state,device_id:'HY-BY-01',metric_code:'OVALITY',data_environment:'SIMULATED',rule_snapshot:{comparison:null},context_snapshot:{spool_code:'盘1',specification:{id:'s',code:'s'}},version:'1'} as Task;
  const props={api,commands:new Commands(api),data:{...emptyWorkspace,tasks:[task]},user:{permissions:['data:read','task:write']} as Person,refresh:async()=>{},params:new URLSearchParams('id=t'),route:'task'};
  host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root.render(<LivePages {...props}/>));
- expect(host.textContent).toContain('边缘开机后扫描本任务码');expect([...host.querySelectorAll('button')].map(x=>x.textContent)).not.toContain(state==='CREATED'?'开始检测':'结束检测');
+ expect(host.textContent).toContain('扫描任务码开始检测');expect([...host.querySelectorAll('button')].map(x=>x.textContent)).not.toContain(state==='CREATED'?'开始检测':'结束检测');
  await act(async()=>root.render(<LivePages {...props} data={{...props.data,tasks:[{...task,metric_code:'WIRE_GAP'}]}}/>));
- expect(host.textContent).toContain('填写设备订单号并扫描任务码');
+ expect(host.textContent).toContain('设备输入任务单号后自动开始检测');
  expect([...host.querySelectorAll('button')].map(x=>x.textContent)).not.toContain(state==='CREATED'?'开始检测':'结束检测');
  await act(async()=>root.render(<LivePages {...props} data={{...props.data,tasks:[{...task,metric_code:'WIRE_GAP',data_environment:'REAL'}]}}/>));
  expect([...host.querySelectorAll('button')].map(x=>x.textContent)).toContain(state==='CREATED'?'开始检测':'结束检测');

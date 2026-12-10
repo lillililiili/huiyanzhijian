@@ -32,7 +32,7 @@ test('late old filter response is ignored and failed query cannot show old rows'
 test('out-of-range page keeps server total and offers first page without showing fake data',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue({items:[],total:21,page:3,limit:20,as_of:'time'});
  await render(<ServerList kind="spools" api={api} data={emptyWorkspace} params={new URLSearchParams('page=3')}/>);
- expect(container.textContent).toContain('21 盘线缆');expect(container.textContent).toContain('当前页已无数据');expect([...container.querySelectorAll('button')].find(b=>b.textContent==='下一页')!.disabled).toBe(true);
+ expect(container.textContent).toContain('21 盘线缆');expect(container.textContent).toContain('本页无数据');expect([...container.querySelectorAll('button')].find(b=>b.textContent==='下一页')!.disabled).toBe(true);
  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='第一页')!.click());expect(window.location.hash).not.toContain('page=');
 });
 test('sample summary preserves decimals and separates no samples from missing summary',async()=>{
@@ -45,5 +45,5 @@ test('opening a list does not fetch all tasks, spools or work orders; form prepa
  window.location.hash='#tasks';const all=vi.spyOn(ApiClient.prototype,'all').mockResolvedValue([]);
  vi.spyOn(ApiClient.prototype,'request').mockImplementation(async path=>path==='/auth/me'?{user:{id:'u',username:'admin',name:'test',factory_id:'f',permissions:['data:read','task:write']},csrf_token:'token'}:path==='/catalog'?emptyWorkspace.catalog:path==='/device-status'?[]:{items:[],total:0,page:1,spools:0,running:0,ended:0,waiting:0});
  await render(<LiveApp/>);expect(all).not.toHaveBeenCalled();
- await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='新建检测任务')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('新建检测任务');
+ await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='手工补录任务')!.click());expect(all.mock.calls.map(x=>x[0])).toEqual(['/tasks','/spools','/work-orders']);expect(document.body.textContent).toContain('手工补录任务');
 });

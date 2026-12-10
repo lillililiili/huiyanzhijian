@@ -4,7 +4,7 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit} from './model';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit,missingScope} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
@@ -17,6 +17,7 @@ function initial(params?:URLSearchParams):ScopeInput{
     kind:kind in kinds?kind:'DAILY',
     anchor:params?.get('anchor')||today(),
     order_id:params?.get('order_id')||'',
+    line_id:params?.get('line_id')||'',
     environment:'',
     presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}
   };
@@ -24,7 +25,8 @@ function initial(params?:URLSearchParams):ScopeInput{
 
 function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;orders:any[];busy:boolean}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
-  const missingOrder=value.kind==='WORK_ORDER'&&!value.order_id;
+  const missingOrder=missingScope(value);
+  const taskOrder=value.kind==='TASK_ORDER';
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
@@ -33,19 +35,25 @@ function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChang
         ))}
       </div>
       <div className="rp-fields rp-filter-row">
-        {value.kind!=='WORK_ORDER'&&(
+        {taskOrder&&(
+          <label>任务单号
+            <input type="text" aria-label="任务单号" value={value.line_id||''} maxLength={128} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
+            <small>汇总该单号在各设备的检测</small>
+          </label>
+        )}
+        {value.kind!=='WORK_ORDER'&&!taskOrder&&(
           <label>统计日期
             <input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/>
             <small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small>
           </label>
         )}
-        <label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}
+        {!taskOrder&&<label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}
           <select aria-label="工单范围" value={value.order_id} disabled={busy} onChange={e=>set({order_id:e.target.value})}>
             <option value="">{value.kind==='WORK_ORDER'?'请选择工单':'全部工单'}</option>
             {orders.map(o=><option key={o.id} value={o.id}>{o.external_code}</option>)}
           </select>
-          <small>{value.kind==='WORK_ORDER'?'汇总该工单关联全部线缆与任务':'可选限定单一生产工单'}</small>
-        </label>
+          <small>{value.kind==='WORK_ORDER'?'汇总该工单全部线缆':'可选'}</small>
+        </label>}
         <div className="rp-query-slot">
           <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
         </div>
@@ -62,8 +70,8 @@ function Summary({s}:{s:Snapshot}){
         {[
           ['检测记录',num(t.total,0),`${s.tasks.length} 个任务 · ${s.spools.length} 根线缆`],
           ['已判定符合率',rate(t),`符合 ${num(t.passed,0)} / 已判定 ${num(t.passed+t.failed,0)}`],
-          ['超限记录',num(t.failed,0),'按任务冻结规则判定'],
-          ['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或判定依据待核查']
+          ['超限记录',num(t.failed,0),''],
+          ['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或未判定']
         ].map(([a,b,c],i)=>(
           <div key={a} className={`rp-kpi k${i}`}><span>{a}</span><strong>{b}</strong><small>{c}</small></div>
         ))}
@@ -73,6 +81,12 @@ function Summary({s}:{s:Snapshot}){
         <p>{conclusion(s)}</p>
         <small>{s.scope.label} · 截止 {time(s.captured_at)} · 按采样时间统计</small>
       </div>
+      {s.task_order&&(
+        <div className="rp-conclusion">
+          <strong>任务单 {s.task_order.line_id}</strong>
+          <p>规格：{s.task_order.specifications.length?s.task_order.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'):'未匹配'}{s.task_order.specifications.length&&s.task_order.specification_pending_tasks.length?`；另有 ${s.task_order.specification_pending_tasks.length} 个任务未匹配。`:'。'}</p>
+        </div>
+      )}
     </>
   );
 }
@@ -130,7 +144,7 @@ function Charts({s}:{s:Snapshot}){
     <div className="rp-charts">
       <div className="rp-panel">
         <h3>检测结果分布</h3>
-        <AnalyticsChart label="检测结果分布" option={{animation:false,tooltip:{trigger:'item'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8','#dfae47'],series:[{type:'pie',radius:['50%','75%'],center:['50%','44%'],label:{show:false},data:[{name:'符合',value:t.passed},{name:'超限',value:t.failed},{name:'无效/隔离',value:t.invalid},{name:'依据待核查',value:t.unevaluated}]}]}}/>
+        <AnalyticsChart label="检测结果分布" option={{animation:false,tooltip:{trigger:'item'},legend:{bottom:0},color:['#169e85','#df5267','#a3b2c8','#dfae47'],series:[{type:'pie',radius:['50%','75%'],center:['50%','44%'],label:{show:false},data:[{name:'符合',value:t.passed},{name:'超限',value:t.failed},{name:'无效/隔离',value:t.invalid},{name:'未判定',value:t.unevaluated}]}]}}/>
       </div>
       <div className="rp-panel">
         <h3>{rightTitle}</h3>
@@ -166,7 +180,7 @@ function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number
       </div>
       {error&&<p role="alert">{error}</p>}
       <div ref={host} className="rp-paper" role="img" aria-label={`报告第 ${safePage+1} 页`}/>
-      <small>表格与检测项目自动续页；长图每5页拼接一段，多段以 ZIP 下载。页数按内容自适应；超过100页的PDF自动分卷打包。</small>
+      <small>长图每 5 页一段，多段打包为 ZIP；超过 100 页的 PDF 自动分卷。</small>
     </div>
   );
 }
@@ -217,7 +231,7 @@ export function ReportingReports({api,user,params}:Props){
   },[api,page,filter,listTick,activeTab]);
 
   async function query(){
-    if(input.kind==='WORK_ORDER'&&!input.order_id)return;
+    if(missingScope(input))return;
     setBusy(true);setError('');
     try{
       const next=await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000);
@@ -234,7 +248,7 @@ export function ReportingReports({api,user,params}:Props){
 
   useEffect(()=>{
     if(activeTab!=='workbench'||autoQueried.current)return;
-    if(input.kind==='WORK_ORDER'&&!input.order_id)return;
+    if(missingScope(input))return;
     autoQueried.current=true;
     void query();
   },[activeTab]);
@@ -281,8 +295,8 @@ export function ReportingReports({api,user,params}:Props){
   }
 
   const subtitle=activeCodes.length===4
-    ?'从周期趋势到工单追溯，一站完成四项检测在线统计与正式报告归档。'
-    :`围绕${Object.values(active).join('、')}检测数据，一站完成周期统计追溯与正式质量报告归档。`;
+    ?'按周期、工单或任务单统计，生成报告。'
+    :`${Object.values(active).join('、')}：按周期、工单或任务单统计，生成报告。`;
 
   return (
     <div className="rp">
@@ -313,11 +327,11 @@ export function ReportingReports({api,user,params}:Props){
       {activeTab==='workbench'?(
         <>
           <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} orders={orders} busy={busy}/>
-          {input.kind==='WORK_ORDER'&&!input.order_id&&!snapshot&&(
-            <p className="rp-notice">请先在上方选择一个生产工单，再点击“查询统计”。</p>
+          {missingScope(input)&&!snapshot&&(
+            <p className="rp-notice">{input.kind==='TASK_ORDER'?'请填写任务单号。':'请选择工单。'}</p>
           )}
           {scopeDirty&&(
-            <p className="rp-notice">统计范围已修改，请点击“查询统计”刷新数据后再查看最新结果或归档报告。</p>
+            <p className="rp-notice">范围已改，请点“查询统计”。</p>
           )}
           {snapshot&&liveSnapshot&&(
             <>
@@ -327,7 +341,7 @@ export function ReportingReports({api,user,params}:Props){
                   <button type="button" className={viewMode==='web'?'active':''} onClick={()=>setViewMode('web')}>在线统计视图</button>
                   <button type="button" className={viewMode==='paper'?'active':''} onClick={()=>setViewMode('paper')}>A4 报告编制与预览</button>
                 </div>
-                {viewMode==='paper'&&<span className="rp-tag">六类报告 · 实时复用当前统计快照</span>}
+                
               </div>
 
               {viewMode==='web'?(
@@ -360,7 +374,7 @@ export function ReportingReports({api,user,params}:Props){
                 <>
                   <div className="rp-panel">
                     <div className="rp-panel-head">
-                      <h3>{write?'报告抬头与版式设置':'报告版式预览设置（当前只读账号仅可预览）'}</h3>
+                      <h3>{write?'报告抬头与版式设置':'版式设置（只读账号仅可预览）'}</h3>
                       <span className="rp-tag">PDF / 拼接长图</span>
                     </div>
                     <div className="rp-fields">
@@ -390,7 +404,7 @@ export function ReportingReports({api,user,params}:Props){
                         </Button>
                       )}
                     </div>
-                    <p className="rp-footnote">调整上方抬头或版式开关会即时刷新下方 A4 预览；结论、问题记录与追溯信息始终保留。签署区供出具单位审核签章；归档后快照固定，后续新增记录需重新生成报告。</p>
+                    <p className="rp-footnote">归档后内容固定；之后新增的记录需重新生成报告。</p>
                   </div>
                   <Preview snapshot={liveSnapshot} scopeVersion={scopeVersion}/>
                 </>
@@ -428,7 +442,7 @@ export function ReportingReports({api,user,params}:Props){
           </div>
           {!list.total&&(
             <div className="rp-empty-archive">
-              <p className="rp-footnote">当前筛选下暂无归档报告。可先在“统计分析与报告编制”页签选择周期或工单核对数据，再生成归档。</p>
+              <p className="rp-footnote">暂无归档报告。</p>
               <Button onClick={()=>setActiveTab('workbench')}>前往统计与编制</Button>
             </div>
           )}
@@ -478,7 +492,6 @@ function FrozenView({api,id}:{api:ApiClient;id:string}){
           <div className="rp-conclusion">
             <strong>已归档 · {kinds[s.scope.kind]}</strong>
             <p>{s.scope.label} · 生成于 {time(s.captured_at)} · 共 {planPages(s).length} 页</p>
-            <small>导出使用本份固定快照。长图自动按5页分段拼接，多段打包下载。</small>
           </div>
           <Preview snapshot={s}/>
         </>

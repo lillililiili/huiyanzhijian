@@ -5,7 +5,6 @@ import {Panel} from '../ui/Panel';
 import {DataTable} from '../ui/DataTable';
 import {names,taskState,type Task,type Workspace} from './api';
 import {groupSampleCounts,groupWorkOrderTasks} from './groupedTaskData';
-import {isDualGaugeEnabled} from '../shared/metricScope';
 import './workOrderTaskGroups.css';
 
 export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onPage,pageChange}:{tasks:Task[];data:Workspace;back:string;headers:string[];renderTask:(task:Task)=>ReactNode[];page:number;pageChange:(page:number)=>void}){
@@ -13,7 +12,7 @@ export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onP
   const groups=groupWorkOrderTasks(tasks),pages=Math.max(1,Math.ceil(groups.length/20));
   const page=Math.min(Math.max(1,onPage||1),pages),visible=groups.slice((page-1)*20,page*20);
   return <><Panel core table title="检测任务 · 按线缆与工序汇总">
-    <p className="wg-help">当前筛选内 {groups.length} 组 · {tasks.length} 个任务。展开查看各次采集{isDualGaugeEnabled()?'；双项同步检测分别统计结果，不重复计算物理采集次数':''}。</p>
+    <p className="wg-help">{groups.length} 组 · {tasks.length} 个任务</p>
     <div className="table-wrap"><table className="wg-table"><thead><tr>{['线缆 / 盘号','工序 / 检测项目','采集任务 / 执行状态','累计检测结果','操作'].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>
     {!visible.length&&<tr><td colSpan={5}>未找到符合条件的任务</td></tr>}
     {visible.map((group,index)=>{
@@ -28,7 +27,7 @@ export function WorkOrderTaskGroups({tasks,data,back,headers,renderTask,page:onP
         <td><strong>{group.tasks.length} 个任务</strong><div className="wg-states">{Object.entries(taskState).map(([state,label])=>{const count=group.tasks.filter(t=>t.state===state).length;return count?<span key={state} className={'wg-state wg-'+state}>{label} {count}</span>:null;})}</div></td>
         <td>{counts?<><strong>{counts.total.toLocaleString('zh-CN')} 条结果</strong><div className="small"><span className={counts.failed?'text-red':''}>超限 {counts.failed.toLocaleString('zh-CN')}</span> · 无效 {counts.invalid.toLocaleString('zh-CN')}</div></>:<span className="muted">摘要不完整 · 展开查看</span>}</td>
         <td><button className="btn wg-toggle" aria-expanded={open} aria-controls={detailsId} aria-label={`${open?'收起':'展开'} ${code} · ${process} 的 ${group.tasks.length} 个任务`} onClick={()=>setExpanded(old=>{const next=new Set(old);if(open)next.delete(group.key);else next.add(group.key);return next;})}><span aria-hidden="true">{open?'▾':'▸'}</span> {open?'收起任务':`展开 ${group.tasks.length} 个任务`}</button></td>
-      </tr><tr hidden={!open} className="wg-detail"><td colSpan={5} id={detailsId}>{open&&<><div className="wg-detail-title">{code} · {process}<span>各次采集独立保留，最近任务在前</span></div><DataTable className="ux-task-table" headers={headers} rows={group.tasks.map(renderTask)}/></>}</td></tr></Fragment>;
+      </tr><tr hidden={!open} className="wg-detail"><td colSpan={5} id={detailsId}>{open&&<><div className="wg-detail-title">{code} · {process}<span>最近的在前</span></div><DataTable className="ux-task-table" headers={headers} rows={group.tasks.map(renderTask)}/></>}</td></tr></Fragment>;
     })}</tbody></table></div>
   </Panel><div className="row"><Button disabled={page===1} onClick={()=>pageChange(page-1)}>上一页</Button><span>第 {page} 页 / {pages} 页 · 每页 20 组</span><Button disabled={page===pages} onClick={()=>pageChange(page+1)}>下一页</Button></div></>;
 }
