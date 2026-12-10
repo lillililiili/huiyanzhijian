@@ -40,8 +40,9 @@ export function Modal({ title, open, wide = false, submitLabel = "保存", submi
     event.preventDefault();
     const form = formRef.current;
     if (busy || submitDisabled || !form) return;
+    // 表单带 noValidate：浏览器不会在提交前自己拦下来，由这里检查。
+    // 自带的气泡一闪就没，表单长时还看不到；在保存按钮上方用文字说清缺哪一项。
     if (!form.reportValidity()) {
-      // 浏览器自带的气泡一闪就没，表单长时还看不到；在保存按钮上方用文字说清缺哪一项。
       setError(invalidFieldMessage(form));
       return;
     }
@@ -73,7 +74,7 @@ export function Modal({ title, open, wide = false, submitLabel = "保存", submi
         {hideFooter ? (
           <div className="modal-content">{children}</div>
         ) : (
-          <form id="active-modal-form" ref={formRef} onSubmit={submit}>
+          <form id="active-modal-form" ref={formRef} onSubmit={submit} noValidate>
             <div className="modal-content">
               {children}
               <div className="form-error" role="alert">{error}</div>
