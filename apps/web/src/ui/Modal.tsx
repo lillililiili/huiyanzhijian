@@ -17,6 +17,16 @@ type ModalProps = {
   onSubmit?: (data: FormData, form: HTMLFormElement) => Promise<false | void> | false | void;
 };
 
+type Checked = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+/** 第一处没填好的必填项，用它在界面上的名字提示。 */
+export function invalidFieldMessage(form: HTMLFormElement) {
+  const field = Array.from(form.elements).find(el => "validity" in el && (el as Checked).willValidate && !(el as Checked).validity.valid) as Checked | undefined;
+  if (!field) return "还有必填项没填好，请检查。";
+  const label = field.closest("label.field")?.querySelector("span")?.textContent?.trim() || field.getAttribute("aria-label") || "";
+  if (!label) return "还有必填项没填好，请检查。";
+  return field.validity.valueMissing ? `请先填写“${label}”。` : `“${label}”填得不对，请检查。`;
+}
+
 export function Modal({ title, open, wide = false, submitLabel = "保存", submitDisabled = false, hideCancel = false, hideFooter = false, children, onClose, onSubmit }: ModalProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -29,7 +39,12 @@ export function Modal({ title, open, wide = false, submitLabel = "保存", submi
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = formRef.current;
-    if (busy || submitDisabled || !form || !form.reportValidity()) return;
+    if (busy || submitDisabled || !form) return;
+    if (!form.reportValidity()) {
+      // 浏览器自带的气泡一闪就没，表单长时还看不到；在保存按钮上方用文字说清缺哪一项。
+      setError(invalidFieldMessage(form));
+      return;
+    }
     const button = form.querySelector<HTMLButtonElement>("[type=submit]");
     if (button) button.disabled = true;
     setError("");

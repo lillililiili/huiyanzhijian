@@ -31,7 +31,7 @@ test('detection task selector omits duplicate creation and sidebar management co
 });
 test('task communication and invalid late sample do not overwrite running state',async()=>{
  await render(<ActivityStatus activity={{as_of:'',observation_seconds:30,task_state:'RUNNING',communication:'OFFLINE',last_heartbeat_at:null,sampling:'DELAYED_DATA',received_age_seconds:1,sample_age_seconds:60,latest:{record_id:'r',received_at:'2026-10-26T00:00:00.123456Z',sample_time:'',value:null,unit:'%',data_status:'INVALID',receipt_status:'STORED',quality_result:'NOT_EVALUATED'}}}/>);
- expect(container.textContent).toContain('通信离线');expect(container.textContent).toContain('收到迟到数据');expect(container.textContent).toContain('无效');expect(container.textContent).toContain('.123456');expect(container.textContent).not.toContain('已结束');
+ expect(container.textContent).toContain('通信离线');expect(container.textContent).toContain('接收补传数据');expect(container.textContent).toContain('无效');expect(container.textContent).toContain('.123456');expect(container.textContent).not.toContain('已结束');
 });
 test('device and metric pages have separate responsibilities',async()=>{
  await render(<><DeviceCatalog data={emptyWorkspace}/><MetricDefinitions data={emptyWorkspace}/></>);expect(container.textContent).toContain('设备基础资料');expect(container.textContent).toContain('指标与适用关系');expect(container.textContent).not.toContain('当前线缆 / 任务');

@@ -91,6 +91,8 @@ type Cluster = {
   lastSampleTime: Date;
   sampleCount: number;
   records: string[];
+  /** 这一段之前符合记录的条数；不同值之间夹着符合的记录，不合并。 */
+  passRun?: string;
 };
 
 /** 下限型指标（搭盖率、护套厚度）峰值取最小实测值，其余取最大值。 */
@@ -625,6 +627,11 @@ export class AlarmService {
    * 工业级报警生命周期引擎：基于滑动窗口（Sliding Window Debounce）聚合超限测点
    * 采样毛刺连续超限时，在时间窗口（如30秒）或连续米数（如5.0米）内合并为一个报警事件，
    * 动态更新 end_position_m、peak_value 与 sample_count，不得为每个超限点产生独立事件。
+   *
+   * TASKNO02：
+   * 1. 两个超限点之间只要有一条符合的记录，就是两处缺陷，分开报警（不再因时间接近合成一段）。
+   * 2. 超限点按“已属于哪条报警”归位，不按分段序号：补判或迟到数据让更靠前的位置出现超限时，
+   *    不会把后面的报警挤到别的分段上，也不会让同一条记录进两条报警。
    */
   async aggregateFailMeasurements(
     actor: Actor,
@@ -637,17 +644,27 @@ export class AlarmService {
     const windowMeters = options?.windowMeters ?? 5.0;
 
     return transaction(async (tx) => {
+      // pass_run 是该点之前（同设备、同任务、同指标，按位置再按时间排）符合记录的条数：
+      // 两个超限点的 pass_run 不同，说明中间夹着符合的记录。
       const sql = `
-        SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.sample_time, r.raw_payload,
-               v.metric_code, v.value, v.unit, t.spool_id, t.work_order_id
-        FROM m04.measurement_record r
-        JOIN m04.measurement_value v ON v.record_id = r.id
-        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
-        LEFT JOIN m02.inspection_task t ON t.id = r.task_id
-        WHERE r.factory_id = $1
-          AND e.quality_result = 'FAIL'
-          ${taskId ? 'AND r.task_id = $2' : ''}
-        ORDER BY r.device_id, r.task_id, v.metric_code, r.position_m ASC NULLS LAST, r.sample_time ASC
+        SELECT * FROM (
+          SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.sample_time, r.raw_payload,
+                 v.metric_code, v.value, v.unit, t.spool_id, t.work_order_id, e.quality_result,
+                 sum((e.quality_result = 'PASS' AND r.receipt_status = 'STORED')::int) OVER (
+                   PARTITION BY r.device_id, r.task_id, v.metric_code
+                   ORDER BY r.position_m ASC NULLS LAST, r.sample_time ASC, r.ingest_order ASC
+                 ) AS pass_run
+          FROM m04.measurement_record r
+          JOIN m04.measurement_value v ON v.record_id = r.id
+          LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id = r.id
+          JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = COALESCE(ec.version, 1)
+          LEFT JOIN m02.inspection_task t ON t.id = r.task_id
+          WHERE r.factory_id = $1
+            AND e.quality_result IN ('FAIL', 'PASS')
+            ${taskId ? 'AND r.task_id = $2' : ''}
+        ) x
+        WHERE x.quality_result = 'FAIL'
+        ORDER BY x.device_id, x.task_id, x.metric_code, x.position_m ASC NULLS LAST, x.sample_time ASC
       `;
 
       const values = taskId ? [actor.factory, taskId] : [actor.factory];
@@ -669,7 +686,7 @@ export class AlarmService {
         let targetCluster: Cluster | null = null;
         for (let i = clusters.length - 1; i >= 0; i--) {
           const c = clusters[i];
-          if (c.deviceId === pt.device_id && c.taskId === pt.task_id && c.metricCode === pt.metric_code) {
+          if (c.deviceId === pt.device_id && c.taskId === (pt.task_id || 'UNKNOWN') && c.metricCode === pt.metric_code && c.passRun === String(pt.pass_run)) {
             // 判定米数或时间窗口防抖
             const posDiff = (posDec !== null && c.endPos !== null) ? posDec.minus(c.endPos).abs().toNumber() : 0;
             const timeDiffSec = Math.abs(ptTime.getTime() - c.lastSampleTime.getTime()) / 1000;
@@ -716,55 +733,65 @@ export class AlarmService {
             lastSampleTime: ptTime,
             sampleCount: 1,
             records: [pt.id],
+            passRun: String(pt.pass_run),
           });
         }
       }
 
-      // 写入或更新数据库（同一任务同指标存在多段独立超限时，首段沿用原键兼容历史，后续分段追加 SEG 序号）
+      // 写入或更新数据库。每个超限点只属于一条报警：
+      // - 这一段里没有任何点已属于某条报警 → 新开一条（首条沿用原键，其余追加 SEG 序号）；
+      // - 有点已属于未结案的报警 → 新点并入那条；
+      // - 只属于已结案的报警 → 已结案的不改，新点另开一条（键为原键 + :R 序号）。
       const pointById = new Map<string, any>(failPoints.map((pt: any) => [String(pt.id), pt]));
-      const segCounts = new Map<string, number>();
-      for (const cl of clusters) {
+      const groups = new Map<string, { rows: any[]; owner: Map<string, any>; keys: Set<string> }>();
+      const loadGroup = async (cl: Cluster) => {
         const groupKey = `${cl.deviceId}:${cl.taskId}:${cl.metricCode}`;
-        const segIdx = (segCounts.get(groupKey) || 0) + 1;
-        segCounts.set(groupKey, segIdx);
-        const baseKey = segIdx === 1 ? `ALARM:${groupKey}` : `ALARM:${groupKey}:SEG${segIdx}`;
-        const existing = await tx.query(
-          `SELECT * FROM m05.alarm_event
-           WHERE factory_id = $1 AND device_id = $2 AND source_alarm_key = $3`,
-          [actor.factory, cl.deviceId, baseKey]
-        );
-
-        if (existing.rowCount === 0) {
-          await this.insertAlarm(tx, actor.factory, baseKey, cl);
-          createdCount++;
+        let group = groups.get(groupKey);
+        if (!group) {
+          const rows = (await tx.query(
+            `SELECT * FROM m05.alarm_event
+             WHERE factory_id = $1 AND device_id = $2
+               AND (source_alarm_key = $3 OR left(source_alarm_key, length($3) + 1) = $3 || ':')
+             ORDER BY created_at ASC, id ASC`,
+            [actor.factory, cl.deviceId, `ALARM:${groupKey}`]
+          )).rows;
+          group = { rows, owner: new Map(), keys: new Set(rows.map((row: any) => String(row.source_alarm_key))) };
+          // 同一条记录同时出现在已结案和未结案报警里时（旧数据），以未结案的为准，新点才能继续并入。
+          for (const row of rows) for (const id of snapshotRecords(row)) if (!group.owner.has(id) || !isClosedAlarm(row)) group.owner.set(id, row);
+          groups.set(groupKey, group);
+        }
+        return { groupKey, group };
+      };
+      for (const cl of clusters) {
+        const { groupKey, group } = await loadGroup(cl);
+        const fresh = cl.records.filter((id) => !group.owner.has(id));
+        if (!fresh.length) continue;
+        const owners = [...new Set(cl.records.map((id) => group.owner.get(id)).filter(Boolean))];
+        const part = fresh.length === cl.records.length ? cl : clusterFromPoints(cl, fresh.map((id) => pointById.get(id)).filter(Boolean));
+        const openOwner = owners.find((row: any) => !isClosedAlarm(row));
+        if (openOwner) {
+          if (await this.mergeIntoAlarm(tx, openOwner, part)) updatedCount++;
+          // 同一次合并里这条报警可能再被并入，后面要按最新的区段和峰值算。
+          Object.assign(openOwner, (await tx.query('SELECT * FROM m05.alarm_event WHERE id = $1', [openOwner.id])).rows[0]);
+          for (const id of fresh) group.owner.set(id, openOwner);
           continue;
         }
-
-        const cur = existing.rows[0];
-        if (!isClosedAlarm(cur)) {
-          if (await this.mergeIntoAlarm(tx, cur, cl)) updatedCount++;
-          continue;
-        }
-
-        // 已结案的报警不再改动：结案后新出现的超限点另开一条报警（键为原键 + :R 序号）。
-        const family = (await tx.query(
-          `SELECT * FROM m05.alarm_event
-           WHERE factory_id = $1 AND device_id = $2
-             AND (source_alarm_key = $3 OR left(source_alarm_key, length($3) + 2) = $3 || ':R')
-           ORDER BY created_at ASC, id ASC`,
-          [actor.factory, cl.deviceId, baseKey]
-        )).rows;
-        const owned = new Set(family.flatMap((row: any) => snapshotRecords(row)));
-        const freshPoints = cl.records.filter((id) => !owned.has(id)).map((id) => pointById.get(id)).filter(Boolean);
-        if (!freshPoints.length) continue;
-        const follow = clusterFromPoints(cl, freshPoints);
-        const openFollow = family.find((row: any) => row.source_alarm_key !== baseKey && !isClosedAlarm(row));
-        if (openFollow) {
-          if (await this.mergeIntoAlarm(tx, openFollow, follow)) updatedCount++;
+        let key: string;
+        if (owners.length) {
+          const root = String(owners[0].source_alarm_key).replace(/:R\d+$/, '');
+          let n = group.rows.filter((row: any) => row.source_alarm_key === root || String(row.source_alarm_key).startsWith(root + ':R')).length;
+          while (group.keys.has(`${root}:R${n}`)) n++;
+          key = `${root}:R${n}`;
         } else {
-          await this.insertAlarm(tx, actor.factory, `${baseKey}:R${family.length}`, follow);
-          createdCount++;
+          key = `ALARM:${groupKey}`;
+          for (let n = 2; group.keys.has(key); n++) key = `ALARM:${groupKey}:SEG${n}`;
         }
+        const alarmId = await this.insertAlarm(tx, actor.factory, key, part);
+        createdCount++;
+        const created = (await tx.query('SELECT * FROM m05.alarm_event WHERE id = $1', [alarmId])).rows[0];
+        group.rows.push(created);
+        group.keys.add(key);
+        for (const id of part.records) group.owner.set(id, created);
       }
       return {
         total_fail_points: failPoints.length,

@@ -27,6 +27,8 @@ import {formatDisplayUnit,formatMeter,formatStatMean,minDecimalsForUnit} from '.
 import {formatAlarmActor} from './alarmTypes';
 import './alarms.css';
 import {enabledMetricNames,enabledMetrics,isAllMetricsEnabled,isDeviceMetricEnabled,isDualGaugeEnabled,isMetricEnabled} from '../shared/metricScope';
+import {SpecPendingBadge,isSpecPending} from './SpecPending';
+import {ShortIdCopy} from './ShortIdCopy';
 
 export type ProductionProps={api:ApiClient;commands:Commands;data:Workspace;user:Person;refresh:()=>Promise<void>;params:URLSearchParams;prepareForms?:()=>Promise<void>};
 const renderSampleDetail=(m:NonNullable<Task['measurements']>)=>{const minDec=minDecimalsForUnit(m.unit),u=formatDisplayUnit(m.unit);return <div className="b3r3-samples"><div className="muted small">无效/缺测 {m.invalid} · 隔离 {m.quarantined}</div><div className="muted small" title={labelTime(m.latest_sample_at)}>最近：{labelSecond(m.latest_sample_at)}</div><div className="muted small">有效范围：{formatMeasuredValue(m.minimum,minDec)} ～ {formatMeasuredValue(m.maximum,minDec)}{u?` ${u}`:''} · 均值 {formatStatMean(m.mean,3,minDec)}</div></div>;};
@@ -50,7 +52,7 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  async function reload(){setPrepareError('');try{await refresh();setRevision(v=>v+1);}catch(e){setPrepareError((e as Error).message);}}
  const taskHeaders=['任务号 / 盘号',metric?'执行设备':'设备 / 指标','执行状态','通信与采样状态',...(metric?[]:['采样摘要']),'操作'];
  const renderTask=(t:Task)=>[
- <><strong title={t.id}>{t.task_code}</strong><ScanExecution task={t}/><div><HashLink route={`trace?spool=${t.canonical_spool_id||t.spool_id}`}>{t.current_spool_code}</HashLink></div>{!grouped&&<div className="muted small"><HashLink route={`workorders?id=${t.work_order_id}`}>{t.current_order_code||data.orders.find(o=>o.id===t.work_order_id)?.external_code||'工单详情'}</HashLink></div>}</>,
+ <><strong title={t.id}>{t.task_code}</strong>{isSpecPending(t)&&<> <SpecPendingBadge/></>}{t.order_line_id&&<div className="small">任务单号 <ShortIdCopy value={t.order_line_id} prefix="" kind="任务单号"/></div>}<ScanExecution task={t}/><div><HashLink route={`trace?spool=${t.canonical_spool_id||t.spool_id}`}>{t.current_spool_code}</HashLink></div>{!grouped&&<div className="muted small"><HashLink route={`workorders?id=${t.work_order_id}`}>{t.current_order_code||data.orders.find(o=>o.id===t.work_order_id)?.external_code||'工单详情'}</HashLink></div>}</>,
  <>{deviceDisplayLabel(data,t.device_id)}{!metric&&<div>{names[t.metric_code]}</div>}{["OVALITY","SHEATH_THICKNESS"].includes(t.metric_code)&&isDualGaugeEnabled()&&<div className="muted small">双项同步采集 · {t.acquisition_source_task_id?"护套厚度":"不圆度"}</div>}</>,<><TaskExecutionStatus state={t.state} {...activityFor(t)}/><div className="muted small">{t.creation_source==='AUTO'?'自动':'手动'}{t.state==='CREATED'&&Boolean(t.measurements?.total||t.activity?.latest)?' · 已有预传采样':''}</div></>,<ActivityStatus {...activityFor(t)}/>,...(metric?[]:[renderSampleCell(t.measurements)]),
  <div className="ux-actions">{props.context?.route==='workorders'&&<Button onClick={()=>setLabelTask(t)}>下载条码</Button>}{Boolean(t.measurements?.failed)&&<DefectExamples api={api} task={t} failed={t.measurements?.failed} total={t.measurements?.total} context={`任务 ${t.task_code}`} compact/>}<HashLink route={`detection?metric=${props.detectionView||shortCode(t.metric_code)}&task=${t.id}&back=${encodeURIComponent(route+'?'+params)}`}>{t.state==='ENDED'||t.state==='CANCELLED'?'回看检测':'进入检测'}</HashLink><HashLink route={`task?id=${t.id}&back=${encodeURIComponent(route+'?'+params)}`}>任务详情</HashLink></div>
  ];
@@ -62,8 +64,9 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  const showLineFilter=isAllMetricsEnabled()||lineOptions.length>1||Boolean(params.get('line_id'));
  return <>{!props.embedded&&<PageTitle title={metric?`${props.detectionView==='ht'?'护套厚度':names[metric]} · 选择任务`:'检测任务列表'} subtitle={props.detectionView==='ht'?"与不圆度同设备同次采集，结果分开保存。":singleMetric?`设备上报任务单号后自动建任务。`:"设备上报任务单号后自动建任务；同盘可检测多项。"} actions={<><Button onClick={()=>void reload()}>刷新列表</Button>{write&&!metric&&<Button disabled={preparing} onClick={()=>void open('task')} title="正常自动建立；客户系统未下发时补录">手工补录任务</Button>}</>}/>} {!metric&&!props.embedded&&<ProductionTabs/>}
  {preparing&&<Note>加载中…</Note>}<form key={params.toString()} className="filters" onSubmit={e=>{e.preventDefault();const q=new URLSearchParams();if(params.get('work_order_id'))q.set('work_order_id',params.get('work_order_id')!);new FormData(e.currentTarget).forEach((v,k)=>{if(String(v))q.set(k,String(v));});go(q);}}>
- <Field label="任务 / 盘号 / 工单 / 计划"><input name="q" defaultValue={params.get('q')||''} maxLength={128}/></Field>
+ <Field label="任务单号 / 任务 / 盘号 / 工单"><input name="q" defaultValue={params.get('q')||''} maxLength={128}/></Field>
  <Field label="执行状态"><select name="state" defaultValue={params.get('state')||''}><option value="">全部</option>{Object.entries(taskState).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>
+ <Field label="规格状态"><select name="spec_pending" defaultValue={params.get('spec_pending')||''}><option value="">全部</option><option value="true">待确认</option><option value="false">已确定</option></select></Field>
  {showMetricFilter&&<Field label="检测项目"><select name="metric_code" defaultValue={params.get('metric_code')||''}><option value="">全部</option>{Object.entries(activeMetricNames).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>}
  {showDeviceFilter&&<Field label="设备"><select name="device_id" defaultValue={params.get('device_id')||''}><option value="">全部</option><ScopedOptions selected={params.get("device_id")} options={deviceOptions}/></select></Field>}
  <AdvancedFilters params={params} keys={["specification_id","line_id","creation_source","from","to"]}><Field label="规格"><select name="specification_id" defaultValue={params.get('specification_id')||''}><option value="">全部</option>{data.catalog.product_specification.filter(s=>!props.scopeSpec||s.id===props.scopeSpec||s.id===params.get("specification_id")).map(s=><option key={s.id} value={s.id}>{specificationLabel(s)}</option>)}</select></Field>
@@ -71,11 +74,11 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  <Field label="创建方式"><select name="creation_source" defaultValue={params.get('creation_source')||''}><option value="">全部</option><option value="MANUAL">手动 / 计划</option><option value="AUTO">自动发现</option></select></Field>
  <DateTimeField name="from" label="创建起点（含）" value={params.get("from")}/><DateTimeField name="to" label="创建终点（不含）" value={params.get("to")}/></AdvancedFilters><button className="btn primary" type="submit">查询</button><HashLink route={props.context?props.context.route+'?'+new URLSearchParams(props.context.params):metric?`detection?metric=${props.detectionView||shortCode(metric)}`:'tasks'}>重置</HashLink></form>
  {(error||prepareError)&&<Note><span role="alert">{error||prepareError}</span>{props.context&&<Button onClick={()=>void reload()}>重试</Button>}</Note>}
- {value?<><div className="row">筛选内 {value.total} 任务 · {value.spools} 盘 · 待开始 {value.waiting} · 任务运行中 {value.running} · 已结束 {value.ended}{(value as any).cancelled ? ` · 已取消 ${(value as any).cancelled}` : ''}</div>
+ {value?<><div className="row">筛选内 {value.total} 任务 · {value.spools} 盘 · 待开始 {value.waiting} · 任务运行中 {value.running} · 已结束 {value.ended}{(value as any).cancelled ? ` · 已取消 ${(value as any).cancelled}` : ''}{(value as any).spec_pending&&params.get('spec_pending')!=='true'?<> · <a href="#" onClick={e=>{e.preventDefault();const q=new URLSearchParams(filter);q.delete('page');q.delete('limit');q.set('spec_pending','true');go(q);}}>规格待确认 {(value as any).spec_pending}</a></>:null}</div>
  {grouped?<WorkOrderTaskGroups key={groupFilter.toString()} tasks={value.items} data={data} back={route+'?'+params} headers={taskHeaders} renderTask={renderTask} page={Number(params.get('page')||1)} pageChange={page=>{filter.set('page',String(page));go(filter);}}/>:<Panel core table title={metric?"选择要查看的任务":"检测任务"}><DataTable className="ux-task-table" headers={taskHeaders} rows={value.items.map(renderTask)}/></Panel>}
  {!grouped&&<div className="row"><Button disabled={value.page===1} onClick={()=>{filter.set('page',String(value.page-1));go(filter);}}>上一页</Button><span>第 {value.page} 页 / {Math.max(1,Math.ceil(value.total/20))} 页</span><Button disabled={value.page*20>=value.total} onClick={()=>{filter.set('page',String(value.page+1));go(filter);}}>下一页</Button></div>}</>:!error&&<Note>读取任务中…</Note>}
  {labelTask&&<TaskLabels api={api} data={data} orderId={labelTask.work_order_id} taskId={labelTask.id} close={()=>setLabelTask(null)}/>}
- {modal==='order'&&<WorkOrderForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='spool'&&<SpoolForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='task'&&<TaskForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}
+ {modal==='order'&&<WorkOrderForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='spool'&&<SpoolForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='task'&&<TaskForm title="手工补录任务" commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}
  </>;
 }
 type PlanItem={id:string;request:Record<string,string>;task:Task|null;last_error:{message:string}|null;removed_at:string|null;remove_reason:string|null};
@@ -127,6 +130,8 @@ export function TaskProcess({api,task}: {api:ApiClient;task:Task}){
   { step: 2, title: '启动采集', doneLabel: task.state === 'RUNNING' ? '采集中' : '已执行', pendingLabel: '待扫码/启动' },
   { step: 3, title: task.state === 'CANCELLED' ? '任务取消' : '检测结束', doneLabel: task.state === 'CANCELLED' ? '已取消' : '已结束', pendingLabel: '待结束归档' }
  ];
+ // 自动建任务时写的“创建”记录没有状态变化（原来显示成“待开始 → 待开始”），已由上面的“任务创建”一项表示。
+ const moves = (value?.transitions || []).filter(t => t.from_state && t.from_state !== t.to_state);
  return <>{preview&&<DefectExampleViewer api={api} task={task} context={`任务 ${task.task_code}`} onClose={()=>setPreview(false)}/>} {error&&<Note>{error}</Note>}{value&&<><Panel core title="执行与采样摘要"><ScanExecution task={task}/><div className="process-summary">
 <div><span className="process-label">所属计划</span><span>{value.plan?<HashLink route={`tasks?view=plans&plan=${value.plan.id}`}>{value.plan.name}</HashLink>:'独立任务'}</span><span className="muted small">创建方式：{task.creation_source==='AUTO'?'自动发现':'手动 / 计划'}</span></div>
 <div><span className="process-label">样本数量</span><strong>{value.measurements.total}</strong><span>有效 {value.measurements.valid} · 无效 {value.measurements.invalid}</span></div>
@@ -145,13 +150,13 @@ export function TaskProcess({api,task}: {api:ApiClient;task:Task}){
  })}
 </div>
 <div className="alarm-timeline">
- <div className={`timeline-item is-occurred HANDLE${value.transitions.length === 0 && doneSteps < 3 ? ' leads-to-pending' : ''}`}>
+ <div className={`timeline-item is-occurred HANDLE${moves.length === 0 && doneSteps < 3 ? ' leads-to-pending' : ''}`}>
   <div className="timeline-header"><span><span className="timeline-stage-tag done">已记录</span>任务创建 · {task.creation_source === 'AUTO' ? '自动发现引擎' : '生产派工'}</span><span className="timeline-time" title={labelTime(task.created_at)}>{labelSecond(task.created_at)}</span></div>
   <div className="timeline-flow"><span>初始状态：</span><span className="badge amber">待开始</span></div>
-  <div className="timeline-opinion">已生成任务 {task.task_code}，冻结规格与判定标准快照。</div>
+  <div className="timeline-opinion">{task.context_snapshot?.specification_pending?`已生成任务 ${task.task_code}。任务单号没有对上规格，等人确认。`:`已生成任务 ${task.task_code}，冻结规格与判定标准快照。`}</div>
  </div>
- {value.transitions.map((t, idx) => {
-  const leadsToPending = idx === value.transitions.length - 1 && doneSteps < 3;
+ {moves.map((t, idx) => {
+  const leadsToPending = idx === moves.length - 1 && doneSteps < 3;
   const toneClass = t.to_state === 'ENDED' ? 'REVIEW' : t.to_state === 'CANCELLED' ? 'TRIGGER' : 'HANDLE';
   return <div key={idx} className={`timeline-item is-occurred ${toneClass}${leadsToPending ? ' leads-to-pending' : ''}`}>
    <div className="timeline-header"><span><span className="timeline-stage-tag done">已记录</span>{taskState[t.to_state] || t.to_state} · {formatAlarmActor(t.actor_name, t.actor_id, task.device_id)}</span><span className="timeline-time" title={labelTime(t.occurred_at)}>{labelSecond(t.occurred_at)}</span></div>

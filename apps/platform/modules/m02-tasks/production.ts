@@ -9,6 +9,7 @@ import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi} from '../m03-rules/api';
 import {TaskApi} from './api';
 import {currentMetricScope,currentDeviceMetricScope} from '../../infrastructure/metric-scope';
+import {pendingSpecSql,taskDerivedSql} from './spec-rule';
 
 function matchVersion(actual:unknown,version:string){requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);requireValue(String(actual)===version.replaceAll('"',''),'RESOURCE_VERSION_MISMATCH','资料已变化，请刷新后重试',412);}
 function meter(value:any){if(value===null)return;object(value,['counter_id','value_m']);idField(value.counter_id);requireValue(typeof value.value_m==='string'&&/^\d{1,14}(\.\d{1,10})?$/.test(value.value_m));}
@@ -156,14 +157,16 @@ export class ProductionApi{
   const page=Number(q.page||1),limit=Number(q.limit||20);requireValue(Number.isSafeInteger(page)&&page>0&&page<=100000&&Number.isSafeInteger(limit)&&limit>0&&limit<=100);
   const values:any[]=[actor.factory],where=['t.factory_id=$1'];const add=(sql:string,value:any)=>{values.push(value);where.push(sql.replaceAll('?',`$${values.length}`));};
   const scope=actor.kind==='USER'?currentMetricScope():null;if(scope)add('t.metric_code=ANY(?::text[])',scope);
-  if(q.q){textField(q.q,128);add("concat_ws(' ',t.task_code,t.context_snapshot->'scan_execution'->>'source_task_code',s.spool_code,w.external_code,t.specification_id,p.name) ILIKE ?",'%'+q.q+'%');}
+  // TASKNO02: the customer task number (device lineId) is how office staff look a task up.
+  if(q.q){textField(q.q,128);add("concat_ws(' ',t.task_code,t.context_snapshot->'scan_execution'->>'source_task_code',s.spool_code,w.external_code,t.specification_id,p.name,t.context_snapshot->>'odm_line_id',ob.line_id) ILIKE ?",'%'+q.q.trim().replace(/[\\%_]/g,'\\$&')+'%');}
+  if(q.spec_pending){requireValue(['true','false'].includes(q.spec_pending));where.push(q.spec_pending==='true'?pendingSpecSql('t'):`NOT ${pendingSpecSql('t')}`);}
   for(const k of ['state','device_id','metric_code','specification_id','data_environment','creation_source','work_order_id'])if(q[k])add('t.'+k+'=?',q[k]);
   if(q.plan_id)add('p.id=?',q.plan_id);if(q.line_id)add("t.context_snapshot->'device'->>'line_id'=?",q.line_id);
   for(const k of ['from','to'])if(q[k]){requireValue(Number.isFinite(Date.parse(q[k]))&&/T.*(Z|[+-]\d\d:\d\d)$/.test(q[k]));add('t.created_at'+(k==='from'?'>=':'<')+'?::timestamptz',q[k]);}
   if(q.spool_id)add('COALESCE(s.canonical_spool_id,s.id)=?',q.spool_id);
-  const from=`FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id LEFT JOIN m02.plan_item i ON i.task_id=COALESCE(t.acquisition_source_task_id,t.id) LEFT JOIN m02.batch_plan p ON p.id=i.plan_id WHERE ${where.join(' AND ')}`;
+  const from=`FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id LEFT JOIN m02.plan_item i ON i.task_id=COALESCE(t.acquisition_source_task_id,t.id) LEFT JOIN m02.batch_plan p ON p.id=i.plan_id LEFT JOIN m02.odm_order_binding ob ON ob.task_id=t.id WHERE ${where.join(' AND ')}`;
 
-   const summary=(await db.query(`SELECT count(*)::int AS total,count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int AS spools,count(*) FILTER(WHERE t.state='RUNNING')::int AS running,count(*) FILTER(WHERE t.state='ENDED')::int AS ended,count(*) FILTER(WHERE t.state='CREATED')::int AS waiting,count(*) FILTER(WHERE t.state='CANCELLED')::int AS cancelled ${from}`,values)).rows[0];
-   const items=(await db.query(`SELECT t.*,s.spool_code AS current_spool_code,w.external_code AS current_order_code,COALESCE(s.canonical_spool_id,s.id) AS canonical_spool_id,p.id AS plan_id,p.name AS plan_name ${from} ORDER BY t.created_at DESC,t.id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,limit,(page-1)*limit])).rows;return {items,...summary,page,limit,as_of:new Date().toISOString()};
+   const summary=(await db.query(`SELECT count(*)::int AS total,count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int AS spools,count(*) FILTER(WHERE t.state='RUNNING')::int AS running,count(*) FILTER(WHERE t.state='ENDED')::int AS ended,count(*) FILTER(WHERE t.state='CREATED')::int AS waiting,count(*) FILTER(WHERE t.state='CANCELLED')::int AS cancelled,count(*) FILTER(WHERE ${pendingSpecSql('t')})::int AS spec_pending ${from}`,values)).rows[0];
+   const items=(await db.query(`SELECT t.*,${taskDerivedSql('t')},s.spool_code AS current_spool_code,w.external_code AS current_order_code,COALESCE(s.canonical_spool_id,s.id) AS canonical_spool_id,p.id AS plan_id,p.name AS plan_name ${from} ORDER BY t.created_at DESC,t.id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,limit,(page-1)*limit])).rows;return {items,...summary,page,limit,as_of:new Date().toISOString()};
  }
 }

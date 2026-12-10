@@ -132,7 +132,10 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect((call[1] as any).line_id).toBe("RW-0001");
     expect(host.textContent).toContain("任务单 RW-0001");
     expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
-    expect(host.textContent).toContain("规格：SP110-1000（110kV 1×1000）；另有 1 个任务未匹配。");
+    // TASKNO02：规格卡片只说规格（任务单号上一张卡片已写）；待确认的任务给出去处。
+    expect(host.textContent).toContain("规格SP110-1000（110kV 1×1000）；另有 1 个任务待确认 · 去确认规格");
+    expect(host.textContent!.match(/任务单 RW-0001/g)?.length).toBe(1);
+    expect(host.querySelector<HTMLAnchorElement>('.rp-conclusion a')!.getAttribute("href")).toBe("#tasks?q=RW-0001&spec_pending=true");
   });
 
   it("replaces two-item reports group in business sidebar with a single direct link while keeping prototype nav intact", () => {

@@ -9,6 +9,7 @@ import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi,unapproved} from '../m03-rules/api';
 import {TaskApi} from './api';
 import {parseTaskBarcode} from './task-labels';
+import {pendingSpecSql} from './spec-rule';
 
 /**
  * M02 / ODM04: Automated ODM order (`lineId`) encounter binding for time-window polling.
@@ -113,24 +114,7 @@ export class OdmAutoBinding {
  }
 
  private async resolveRecipe(db:PoolClient,factory:string,device:any,specId:string){
-  const recRow=(await db.query(
-   `SELECT r.id
-    FROM m03.recipe_version r
-    JOIN m03.recipe_metadata m ON m.recipe_version_id=r.id
-    JOIN m03.recipe_state s ON s.recipe_version_id=r.id
-    WHERE r.factory_id=$1 AND r.metric_code=$2 AND s.enabled=true
-      AND (cardinality(m.specification_ids)=0 OR $3=ANY(m.specification_ids))
-      AND (($4='SIMULATED' AND r.approval_state IN ('APPROVED','TEST_ONLY')) OR r.approval_state='APPROVED')
-    ORDER BY (r.approval_state='APPROVED') DESC,($3=ANY(m.specification_ids)) DESC,m.version_number DESC,r.created_at DESC
-    LIMIT 1`,
-   [factory,device.metric_code,specId,device.data_environment]
-  )).rows[0];
-  if(!recRow?.id)return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
-  try{
-   return {recipeVersionId:recRow.id as string,ruleSnapshot:await this.rules.getSnapshot(factory,recRow.id,device.metric_code,device.data_environment,db,specId)};
-  }catch{
-   return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
-  }
+  return this.rules.resolveForSpecification(factory,device.metric_code,device.data_environment,specId,db);
  }
 
  private parseCableModelNumbers(modelText:string|null|undefined):{voltageKv:number|null;areaMm2:number|null;cores:number|null}{
@@ -154,6 +138,9 @@ export class OdmAutoBinding {
   if(!row)return null;
 
   let specId:string|null=null;
+  // TASKNO02: when no specification is matched, keep the plain fact why, so the page can tell the
+  // person what the customer sent and what is missing (not only "pending").
+  let unmatched:Record<string,unknown>|null=null;
   const rawSpecCode=typeof row.specification_code==='string'?row.specification_code.trim():'';
   if(rawSpecCode){
    const byCode=(await db.query(
@@ -165,6 +152,15 @@ export class OdmAutoBinding {
     [factory,device.process_id,device.metric_code,rawSpecCode]
    )).rows[0];
    if(byCode)specId=byCode.id;
+   else{
+    const known=(await db.query(
+     `SELECT s.enabled FROM m01.product_specification s
+      WHERE s.factory_id=$1 AND (lower(s.id)=lower($2) OR lower(s.code)=lower($2) OR lower(COALESCE(s.source_metadata->>'customerCode',''))=lower($2))
+      ORDER BY s.enabled DESC LIMIT 1`,
+     [factory,rawSpecCode]
+    )).rows[0];
+    unmatched={detail_code:!known?'SPEC_CODE_UNKNOWN':!known.enabled?'SPEC_DISABLED':'SPEC_NOT_APPLICABLE',specification_code:rawSpecCode.slice(0,128)};
+   }
   }
 
   const parsed=this.parseCableModelNumbers(row.cable_model);
@@ -177,16 +173,21 @@ export class OdmAutoBinding {
   // specification would silently freeze the wrong limits. Unmatched orders stay "specification pending".
   if(!specId&&vKv&&areaMm2&&Number.isFinite(vKv)&&Number.isFinite(areaMm2)){
    const byDims=(await db.query(
-    `SELECT s.id FROM m01.product_specification s
+    `SELECT s.id,s.code FROM m01.product_specification s
      JOIN m01.specification_applicability a ON a.specification_id=s.id
      WHERE s.factory_id=$1 AND s.enabled=true AND a.process_id=$2 AND a.metric_code=$3
        AND s.voltage_kv=$4 AND s.conductor_area_mm2=$5 AND s.core_count=$6
-     ORDER BY s.created_at ASC,s.id ASC LIMIT 2`,
+     ORDER BY s.created_at ASC,s.id ASC LIMIT 6`,
     [factory,device.process_id,device.metric_code,vKv,areaMm2,cores||1]
    )).rows;
    // Ambiguous dimension matches are not guessed.
-   if(byDims.length===1)specId=byDims[0].id;
+   if(byDims.length===1){specId=byDims[0].id;unmatched=null;}
+   else if(!unmatched){
+    const size={voltage_kv:vKv,conductor_area_mm2:areaMm2,core_count:cores||1};
+    unmatched=byDims.length?{detail_code:'MODEL_AMBIGUOUS',...size,candidates:byDims.map((r:any)=>r.code as string)}:{detail_code:'MODEL_NO_MATCH',...size};
+   }
   }
+  if(!specId&&!unmatched)unmatched={detail_code:'SPEC_INFO_MISSING'};
 
   const workOrderCode=String(row.work_order_code||lineId).trim().slice(0,128);
   const spoolCode=row.spool_code&&String(row.spool_code).trim()?String(row.spool_code).trim().slice(0,128):lineId;
@@ -194,7 +195,7 @@ export class OdmAutoBinding {
    ?String(Number(row.planned_length_m))
    :null;
 
-  return {specId,workOrderCode,spoolCode,plannedLength};
+  return {specId,workOrderCode,spoolCode,plannedLength,unmatched:specId?null:unmatched};
  }
 
  private async createAutoTask(db:PoolClient,ctx:Context,device:any,lineId:string){
@@ -215,10 +216,14 @@ export class OdmAutoBinding {
    recipeVersionId=resolved.recipeVersionId;
    ruleSnapshot=resolved.ruleSnapshot;
   }
-  const specificationPending=specMatched?null:{
+  const specificationPending:Record<string,unknown>|null=specMatched?null:{
    reason_code:dispatch?'DISPATCH_SPEC_UNMATCHED':'DISPATCH_NOT_FOUND',
-   message:dispatch?'任务单号已下发，但规格未匹配到已启用规格':'未查到该任务单号的派工规格',
+   message:dispatch?'客户下发的任务单没有匹配到可用规格':'客户系统里没有查到这个任务单号',
+   ...(dispatch?dispatch.unmatched||{detail_code:'SPEC_INFO_MISSING'}:{detail_code:'TASK_ORDER_NOT_FOUND'}),
   };
+  // Whether this call put the stand-in specification into the work order (shown as "pending" there
+  // and taken out again once a person confirms the real one).
+  let orderSpecificationAdded=false;
   const spec=await this.catalog.getSpecification(factory,specId,db);
   const targetOrderCode=dispatch?.workOrderCode||lineId;
   const targetSpoolCode=dispatch?.spoolCode||lineId;
@@ -249,17 +254,21 @@ export class OdmAutoBinding {
     `SELECT * FROM m02.work_order WHERE factory_id=$1 AND external_code=$2 ORDER BY (source_system='PLATFORM') DESC,created_at DESC LIMIT 1 FOR UPDATE`,
     [factory,targetOrderCode]
    )).rows[0];
+   const addOrderSpecification=async()=>{
+    if(wo.specification_ids.includes(specId))return;
+    wo=(await db.query(
+     `UPDATE m02.work_order SET specification_ids=array_append(specification_ids,$2) WHERE id=$1 RETURNING *`,
+     [wo.id,specId]
+    )).rows[0];
+    orderSpecificationAdded=true;
+   };
    if(!wo){
     wo=(await db.query(
      `INSERT INTO m02.work_order(id,factory_id,source_system,external_code,specification_id,specification_ids)
       VALUES($1,$2,'DEVICE_DISCOVERY',$3,$4,$5) RETURNING *`,
      [randomUUID(),factory,targetOrderCode,specId,[specId]]
     )).rows[0];
-   }else if(!wo.specification_ids.includes(specId)){
-    wo=(await db.query(
-     `UPDATE m02.work_order SET specification_ids=array_append(specification_ids,$2) WHERE id=$1 RETURNING *`,
-     [wo.id,specId]
-    )).rows[0];
+    orderSpecificationAdded=true;
    }
    workOrderId=wo.id;
    externalCode=wo.external_code;
@@ -268,14 +277,35 @@ export class OdmAutoBinding {
     `SELECT * FROM m02.cable_spool WHERE factory_id=$1 AND work_order_id=$2 AND spool_code=$3 FOR UPDATE`,
     [factory,workOrderId,targetSpoolCode]
    )).rows[0];
-   if(existingSpool&&existingSpool.specification_id===specId&&!existingSpool.canonical_spool_id){
+   if(existingSpool&&!existingSpool.canonical_spool_id){
     const mixed=(await db.query(
      `SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=$2 AND data_environment<>$3 LIMIT 1`,
      [factory,existingSpool.id,device.data_environment]
     )).rowCount;
-    if(!mixed)spool=existingSpool;
+    if(!mixed&&existingSpool.specification_id===specId)spool=existingSpool;
+    else if(!mixed){
+     // TASKNO02: the same task number on another device is the same cable, so both tasks share the
+     // cable record even when one of them still waits for its specification. A matched
+     // specification replaces a stand-in on the cable; a confirmed one is never overwritten.
+     const sameOrder=(await db.query(
+      `SELECT 1 FROM m02.odm_order_binding o JOIN m02.inspection_task t ON t.id=o.task_id
+       WHERE o.factory_id=$1 AND o.line_id=$2 AND t.spool_id=$3 LIMIT 1`,
+      [factory,lineId,existingSpool.id]
+     )).rowCount;
+     if(sameOrder){
+      const standIn=(await db.query(
+       `SELECT NOT EXISTS(SELECT 1 FROM m02.inspection_task t WHERE t.factory_id=$1 AND t.spool_id=$2 AND NOT ${pendingSpecSql('t')}) AS only_pending`,
+       [factory,existingSpool.id]
+      )).rows[0].only_pending;
+      if(specMatched&&standIn){
+       await addOrderSpecification();
+       spool=(await db.query('UPDATE m02.cable_spool SET specification_id=$2,version=version+1 WHERE id=$1 RETURNING *',[existingSpool.id,specId])).rows[0];
+      }else spool=existingSpool;
+     }
+    }
    }
    if(!spool){
+    await addOrderSpecification();
     const candidateCode=existingSpool?`${targetSpoolCode.slice(0,108)}-${device.id}`.slice(0,128):targetSpoolCode;
     spool=(await db.query(
      `INSERT INTO m02.cable_spool(id,factory_id,work_order_id,spool_code,specification_id)
@@ -302,7 +332,7 @@ export class OdmAutoBinding {
    external_code:externalCode,
    odm_auto_discovered:true,
    odm_line_id:lineId,
-   specification_pending:specificationPending,
+   specification_pending:specificationPending?{...specificationPending,order_specification_added:orderSpecificationAdded}:null,
   };
   const inserted=(await db.query(
    `INSERT INTO m02.inspection_task(

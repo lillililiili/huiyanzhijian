@@ -4,12 +4,23 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit,missingScope} from './model';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit,missingScope,taskOrderSpecText,lineIdTooLong,LINE_ID_MAX} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
 type Props={api:ApiClient;user:Person;data:Workspace;params?:URLSearchParams;refresh?:()=>Promise<void>};
 const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
+
+/**
+ * 查询失败时给用户看的话。查不到任务单是正常业务情况，直接说人话；
+ * 其他业务提示去掉后面的请求编号，只有系统故障（5xx）才保留，方便报修。
+ */
+export function queryErrorText(e:unknown,input:Pick<ScopeInput,'kind'>):string{
+  const err=e as Error&{status?:number;code?:string;requestId?:string};
+  if(err.code==='NOT_FOUND'&&input.kind==='TASK_ORDER')return '没有这个任务单的数据，请核对单号。';
+  const message=err.message||'查询失败，请重试';
+  return err.requestId&&err.status&&err.status<500?message.replace(`（请求 ${err.requestId}）`,''):message;
+}
 
 function initial(params?:URLSearchParams):ScopeInput{
   const kind=params?.get('kind') as Kind;
@@ -26,7 +37,7 @@ function initial(params?:URLSearchParams):ScopeInput{
 function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;orders:any[];busy:boolean}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
   const missingOrder=missingScope(value);
-  const taskOrder=value.kind==='TASK_ORDER';
+  const taskOrder=value.kind==='TASK_ORDER',tooLong=lineIdTooLong(value);
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
@@ -37,8 +48,9 @@ function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChang
       <div className="rp-fields rp-filter-row">
         {taskOrder&&(
           <label>任务单号
-            <input type="text" aria-label="任务单号" value={value.line_id||''} maxLength={128} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
-            <small>汇总该单号在各设备的检测</small>
+            {/* 不设 maxLength：粘贴超长单号时浏览器会悄悄截掉，查出来的是另一个单号。超长时明说。 */}
+            <input type="text" aria-label="任务单号" value={value.line_id||''} aria-invalid={tooLong||undefined} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
+            {tooLong?<small className="rp-bad" role="alert">任务单号最多 {LINE_ID_MAX} 个字，现在 {(value.line_id||'').trim().length} 个，请核对。</small>:<small>汇总该单号在各设备的检测</small>}
           </label>
         )}
         {value.kind!=='WORK_ORDER'&&!taskOrder&&(
@@ -55,7 +67,7 @@ function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChang
           <small>{value.kind==='WORK_ORDER'?'汇总该工单全部线缆':'可选'}</small>
         </label>}
         <div className="rp-query-slot">
-          <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
+          <Button primary disabled={busy||missingOrder||tooLong} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
         </div>
       </div>
     </div>
@@ -86,8 +98,9 @@ function Summary({s}:{s:Snapshot}){
       </div>
       {s.task_order&&(
         <div className="rp-conclusion">
-          <strong>任务单 {s.task_order.line_id}</strong>
-          <p>规格：{s.task_order.specifications.length?s.task_order.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'):'未匹配'}{s.task_order.specifications.length&&s.task_order.specification_pending_tasks.length?`；另有 ${s.task_order.specification_pending_tasks.length} 个任务未匹配。`:'。'}</p>
+          {/* 任务单号已在上一张卡片写过，这里只说规格。 */}
+          <strong>规格</strong>
+          <p>{taskOrderSpecText(s.task_order)}{s.task_order.specification_pending_tasks.length>0&&<> · <a href={`#tasks?q=${encodeURIComponent(s.task_order.line_id)}&spec_pending=true`}>去确认规格</a></>}</p>
         </div>
       )}
     </>
@@ -235,7 +248,7 @@ export function ReportingReports({api,user,params}:Props){
   },[api,page,filter,listTick,activeTab]);
 
   async function query(){
-    if(missingScope(input))return;
+    if(missingScope(input)||lineIdTooLong(input))return;
     setBusy(true);setError('');
     try{
       const next=await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000);
@@ -243,8 +256,10 @@ export function ReportingReports({api,user,params}:Props){
       setScopeVersion(v=>v+1);
       setScopeDirty(false);
     }catch(e){
-      setError((e as Error).message);
+      setError(queryErrorText(e,input));
       setSnapshot(null);
+      // 已经按这个范围查过了（只是没查到），不再提示“范围已改，请点查询统计”。
+      setScopeDirty(false);
     }finally{
       setBusy(false);
     }
@@ -252,13 +267,14 @@ export function ReportingReports({api,user,params}:Props){
 
   useEffect(()=>{
     if(activeTab!=='workbench'||autoQueried.current)return;
-    if(missingScope(input))return;
+    if(missingScope(input)||lineIdTooLong(input))return;
     autoQueried.current=true;
     void query();
   },[activeTab]);
 
   const onScopeChange=(next:ScopeInput)=>{
     setInput(next);
+    setError('');
     setScopeDirty(true);
     key.current='';
   };
@@ -334,7 +350,8 @@ export function ReportingReports({api,user,params}:Props){
           {missingScope(input)&&!snapshot&&(
             <p className="rp-notice">{input.kind==='TASK_ORDER'?'请填写任务单号。':'请选择工单。'}</p>
           )}
-          {scopeDirty&&(
+          {/* 没填单号、单号超长时已各有提示，不再叠一句“范围已改”。 */}
+          {scopeDirty&&!lineIdTooLong(input)&&!(missingScope(input)&&!snapshot)&&(
             <p className="rp-notice">范围已改，请点“查询统计”。</p>
           )}
           {snapshot&&liveSnapshot&&(

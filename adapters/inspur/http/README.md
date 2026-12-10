@@ -70,3 +70,4 @@
 - 单次拉取：`node adapters/inspur/http/auto-collector.cjs <配置文件> --once`
 - 常驻轮询：`node adapters/inspur/http/auto-collector.cjs <配置文件>`（默认每 `pollIntervalMs=60000` 毫秒滑动时间窗轮询，带 `overlapMs=10000` 毫秒重叠去重与 `15000` 毫秒设备心跳保活）
 - 遇到新 `row.lineId` 时，自动调用中心 `POST /api/v1/devices/:deviceId/odm-auto-bind`：优先匹配待开始任务或条码，若不存在则按该设备的自动发现档案（或默认启用规格与配方）自动建工单、建盘、启动检测任务并登记 `m02.odm_order_binding`；切换新 `lineId` 时自动收尾上一盘任务并触发自动报告生成。空 `lineId` 热机试拍记录记入本地 `skipped_unlabeled` 表留痕，不阻塞后续正式生产记录。
+- 单条坏数据不卡整台设备（TASKNO02）：某一行本身不合契约（记录编号为空或超过128字、任务单号超过128字或不是文本、采样时间无法解析、数据类型不符、已接收的行被来源改了内容）时，该行连同原因记入本地 `set_aside_rows` 表（原文最多保留64 KB，重复出现只累加 `seen_count`），其余行照常入队上传，水位照常前移。轮询日志 `ODM04_AUTO_POLLED` 的 `setAside` 为本轮新放一边的条数，`setAsideRows` 列出前20条的编号和原因。放一边的行不会自动补传，需人工核对 `set_aside_rows`。整包响应不合法（非JSON、条数对不上、数值精度不安全）、平台或来源不可达仍按原样整轮重试，不属于此类。平台页面目前看不到被放一边的行，只能查本地表或日志。

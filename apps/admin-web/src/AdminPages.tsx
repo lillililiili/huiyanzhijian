@@ -97,6 +97,8 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
       PLATFORM: '平台创建',
       MES: 'MES下发',
       ODM_AUTO: '设备自动发现',
+      DEVICE_DISCOVERY: '设备自动建立',
+      AUTO: '自动发现',
       SCAN: '现场扫码',
       MANUAL: '人工录入',
     };

@@ -143,7 +143,8 @@ class ApiController{
           const failTasks = await pool.query(
             `SELECT DISTINCT r.task_id
              FROM m04.measurement_record r
-             JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+             LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id = r.id
+        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = COALESCE(ec.version, 1)
              WHERE r.factory_id = $1
                AND (r.task_id = ANY($2::text[]) OR EXISTS (
                  SELECT 1 FROM m02.inspection_task ct
@@ -201,6 +202,8 @@ class ApiController{
       data=await withMetricScope(metricScope,async()=>{
       let data:any;
       if(/^\/api\/v1\/tasks\/[^/]+\/odm-source$/.test(path)&&method==='GET')data=await tasks.odmSource(actor,path.split('/')[4]);
+      // TASKNO02: records of a task stored before its specification was confirmed and still without a verdict.
+      else if(/^\/api\/v1\/tasks\/[^/]+\/reevaluation$/.test(path)&&method==='GET'){const task=await tasks.get(actor,path.split('/')[4]);data={task_id:task.id,specification_confirmation:task.specification_confirmation||null,reevaluable_count:task.specification_confirmation?await measurements.reevaluableCount(actor.factory,task.id):0};}
       else if(path==='/api/v1/admin/users/options'&&method==='GET'){const options=await adminApi.options(actor);data={...options,factories:await catalog.factories(options.factory_ids)};}
       else if(path==='/api/v1/admin/users'&&method==='GET')data=await adminApi.users(actor,req.query as Record<string,string>);
       else if(path==='/api/v1/admin/users'&&method==='POST'){allow(actor,'users:manage');data=await adminApi.saveUser(ctx,null,b,key,version,(await catalog.factories(await adminApi.scope(actor))).map(r=>r.id));}
@@ -350,7 +353,20 @@ class ApiController{
       else if(/^\/api\/v1\/discovery-profiles\/[^/]+$/.test(path)&&method==='POST')data=await production.configure(ctx,path.split('/')[4],b,key,version);
       else if(/^\/api\/v1\/spools\/[^/:]+:edit$/.test(path)&&method==='POST')data=await production.editSpool(ctx,path.split('/')[4].split(':')[0],b,key,version);
       else if(/^\/api\/v1\/tasks\/[^/]+:reassociate$/.test(path)&&method==='POST')data=await associations.correct(ctx,path.split('/')[4].split(':')[0],b,key,version);
-      else if(/^\/api\/v1\/tasks\/[^/]+:production-info$/.test(path)&&method==='POST')data=await associations.updateProductionInfo(ctx,path.split('/')[4].split(':')[0],b,key,version);
+      else if(/^\/api\/v1\/tasks\/[^/]+:production-info$/.test(path)&&method==='POST'){
+       const id=path.split('/')[4].split(':')[0];data=await associations.updateProductionInfo(ctx,id,b,key,version);
+       // TASKNO02: tell the page how many earlier records wait for a verdict under the confirmed specification.
+       if(data?.specification_confirmed)data={...data,reevaluable_count:data.specification_confirmed.rule_available?await measurements.reevaluableCount(actor.factory,id):0};
+      }
+      else if(/^\/api\/v1\/tasks\/[^/]+:reevaluate$/.test(path)&&method==='POST'){
+       const id=path.split('/')[4].split(':')[0];
+       data=await associations.reevaluate(ctx,id,b,key,(db,task,revision,reason)=>measurements.reevaluateTask(ctx,task.id,revision.rule_snapshot,revision.recipe_version_id,reason,db));
+       // Newly found over-limit records raise alarms the same way freshly received ones do.
+       if(data?.failed>0){
+        try{await alarms.aggregateFailMeasurements({kind:'USER',id:'SYSTEM',factory:actor.factory,permissions:['alarms:write','alarms:read','task:write','reports:write'],devices:[],environment:'SIMULATED'},id);}
+        catch(err){await logEvent('REEVALUATION_ALARM_FAILED','ERROR',{module:'M05',error:err,context:{task_id:id}});data={...data,alarm_pending:true};}
+       }
+      }
       else if(/^\/api\/v1\/task-associations\/[^/]+$/.test(path)&&method==='GET')data=await associations.history(actor,path.split('/')[4]);
       else if(/^\/api\/v1\/task-details\/[^/]+$/.test(path)&&method==='GET'){const id=path.split('/')[4];data={...await production.taskDetail(actor,id),measurements:await measurements.taskSummary(actor,id)};}
       else if(/^\/api\/v1\/work-orders\/[^/]+\/specifications$/.test(path)&&method==='POST')data=await workOrders.specifications(ctx,path.split('/')[4],b,key);

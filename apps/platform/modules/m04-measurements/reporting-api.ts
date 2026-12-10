@@ -19,7 +19,7 @@ export async function reportMeasurements(db:PoolClient,factory:string,taskIds:st
  v.metric_code,v.unit,coalesce(v.method_id,'') method_id,v.data_status,e.quality_result,e.reason_code,e.rule_snapshot,
  p.numeric_value value,(v.data_status='VALID' AND p.numeric_value IS NOT NULL AND r.receipt_status='STORED') usable
  FROM m04.measurement_record r JOIN m04.measurement_value v ON v.record_id=r.id
- JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1
+ LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id=r.id JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=COALESCE(ec.version,1)
  LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
  WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4))`;
  const taskStats=(await db.query(base+` SELECT task_id,metric_code,unit,method_id,${aggregate} FROM base GROUP BY task_id,metric_code,unit,method_id ORDER BY task_id`,args.slice(0,4))).rows;
@@ -53,7 +53,7 @@ export async function reportMeasurements(db:PoolClient,factory:string,taskIds:st
 export async function reportFailedRecordIds(db:PoolClient,factory:string,taskIds:string[],scope:{from:string|null;to:string|null}):Promise<string[]>{
  if(!taskIds.length)return [];
  const rows=(await db.query(`SELECT r.id FROM m04.measurement_record r JOIN m04.measurement_value v ON v.record_id=r.id
- JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1 LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
+ LEFT JOIN m04.measurement_evaluation_current ec ON ec.record_id=r.id JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=COALESCE(ec.version,1) LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
  WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4)
  AND v.data_status='VALID' AND p.numeric_value IS NOT NULL AND r.receipt_status='STORED' AND e.quality_result='FAIL'`,[factory,taskIds,scope.from,scope.to])).rows;
  return rows.map(r=>String(r.id));

@@ -3,6 +3,7 @@ import {object,requireValue,idField,textField} from '../../infrastructure/errors
 import type {Actor} from '../m00-identity/api';
 import {deletionFacts,deletionEligibility} from './work-orders';
 import {currentMetricScope,currentDeviceMetricScope} from '../../infrastructure/metric-scope';
+import {pendingSpecSql,standInAddedSql} from './spec-rule';
 
 // These are live operational lists, not measurement export snapshots.
 function filters(q:Record<string,string>,allowed:string[],states:string[]){
@@ -72,7 +73,7 @@ export class ProductionQueries {
   if(q.line_id)match.push(p.term("x.context_snapshot->'device'->>'line_id'=?",q.line_id));
   if(q.environment)match.push(p.term('x.data_environment=?',q.environment));
   if(match.length>1)p.where.push(`EXISTS(SELECT 1 FROM linked x WHERE ${match.join(' AND ')})`);
-  if(q.q)p.add(`(EXISTS(SELECT 1 FROM members m WHERE m.root_id=r.id AND concat_ws(' ',m.spool_code,m.external_code,m.id) ILIKE ?) OR EXISTS(SELECT 1 FROM linked x WHERE x.root_id=r.id AND concat_ws(' ',x.task_code,x.context_snapshot->>'spool_code') ILIKE ?))`,literal(q.q));
+  if(q.q)p.add(`(EXISTS(SELECT 1 FROM members m WHERE m.root_id=r.id AND concat_ws(' ',m.spool_code,m.external_code,m.id) ILIKE ?) OR EXISTS(SELECT 1 FROM linked x LEFT JOIN m02.odm_order_binding ob ON ob.task_id=x.id WHERE x.root_id=r.id AND concat_ws(' ',x.task_code,x.context_snapshot->>'spool_code',ob.line_id) ILIKE ?))`,literal(q.q));
   const scope=currentMetricScope(),linkedScope=scope?p.term('AND t.metric_code=ANY(?::text[])',scope):'';
   const cte=`WITH members AS(
    SELECT s.*,COALESCE(s.canonical_spool_id,s.id) AS root_id,w.external_code
@@ -82,6 +83,7 @@ export class ProductionQueries {
    count(t.id)::int AS task_count,count(t.id) FILTER(WHERE t.state='CREATED')::int AS waiting_count,
    count(t.id) FILTER(WHERE t.state='RUNNING')::int AS running_count,count(t.id) FILTER(WHERE t.state='ENDED')::int AS ended_count,
    count(t.id) FILTER(WHERE t.state='CANCELLED')::int AS cancelled_count,
+   count(t.id) FILTER(WHERE ${pendingSpecSql('t')})::int AS spec_pending_count,
    COALESCE(array_agg(DISTINCT t.metric_code) FILTER(WHERE t.id IS NOT NULL),'{}') AS metrics,
    COALESCE(array_agg(DISTINCT t.data_environment) FILTER(WHERE t.id IS NOT NULL),'{}') AS environments
    FROM members s LEFT JOIN linked t ON t.root_id=s.id WHERE s.canonical_spool_id IS NULL
@@ -95,14 +97,22 @@ export class ProductionQueries {
   if(q.id)p.add('r.id=?',q.id);
   if(q.specification_id)p.add('?=ANY(r.specification_ids)',q.specification_id);
   if(q.state)p.add('r.state=?',q.state);
-  if(q.q)p.add("concat_ws(' ',r.external_code,r.id) ILIKE ?",literal(q.q));
+  if(q.q)p.add("(concat_ws(' ',r.external_code,r.id) ILIKE ? OR EXISTS(SELECT 1 FROM m02.inspection_task qt JOIN m02.odm_order_binding qo ON qo.task_id=qt.id WHERE qt.factory_id=r.factory_id AND qt.work_order_id=r.id AND qo.line_id ILIKE ?))",literal(q.q));
   const scope=currentMetricScope(),taskScope=scope?p.term('AND t.metric_code=ANY(?::text[])',scope):'';
+  // TASKNO02: a task whose specification is still pending carries a stand-in specification only for
+  // structure. Name those so the list shows "pending" instead of a specification nobody chose.
+  const standIn=`COALESCE((SELECT array_agg(DISTINCT pt.specification_id) FROM m02.inspection_task pt
+   WHERE pt.factory_id=$1 AND pt.work_order_id=w.id AND ${pendingSpecSql('pt')}
+    AND ${standInAddedSql('w','pt.specification_id')}
+    AND NOT EXISTS(SELECT 1 FROM m02.inspection_task ct WHERE ct.factory_id=$1 AND ct.work_order_id=w.id AND ct.specification_id=pt.specification_id AND NOT ${pendingSpecSql('ct')})
+    AND NOT EXISTS(SELECT 1 FROM m02.cable_spool cs WHERE cs.factory_id=$1 AND cs.work_order_id=w.id AND cs.specification_id=pt.specification_id AND NOT EXISTS(SELECT 1 FROM m02.inspection_task st WHERE st.spool_id=cs.id AND ${pendingSpecSql('st')}))),'{}')`;
   const cte=`WITH counts AS (
    SELECT w.*, ${deletionFacts}, (SELECT count(*)::int FROM m02.cable_spool s WHERE s.factory_id=$1 AND s.work_order_id=w.id) AS registered_spools,
    (SELECT count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int FROM m02.cable_spool s WHERE s.factory_id=$1 AND s.work_order_id=w.id) AS physical_spools,
    count(t.id)::int AS task_count,count(t.id) FILTER(WHERE t.state='CREATED')::int AS waiting_count,
    count(t.id) FILTER(WHERE t.state='RUNNING')::int AS running_count,count(t.id) FILTER(WHERE t.state='ENDED')::int AS ended_count,
-   count(t.id) FILTER(WHERE t.state='CANCELLED')::int AS cancelled_count
+   count(t.id) FILTER(WHERE t.state='CANCELLED')::int AS cancelled_count,
+   count(t.id) FILTER(WHERE ${pendingSpecSql('t')})::int AS spec_pending_count,${standIn} AS placeholder_specification_ids
    FROM m02.work_order w LEFT JOIN m02.inspection_task t ON t.work_order_id=w.id AND t.factory_id=$1 ${taskScope}
    WHERE w.factory_id=$1 GROUP BY w.id
   ), states AS(SELECT counts.*,${spoolState} AS state FROM counts), filtered AS(SELECT r.* FROM states r WHERE ${p.where.join(' AND ')})`;

@@ -6,7 +6,9 @@ export function taskActivity(task:any,connection:any,latest:any,at=new Date().to
  if(latest){
   if(receivedAge===null||sampleAge===null||receivedAge<0||sampleAge < -windowMs)sampling='CLOCK_UNVERIFIED';
   else if(receivedAge>windowMs)sampling='NO_RECENT_DATA';
-  else if(sampleAge>windowMs)sampling='DELAYED_DATA';
+  // TASKNO02: "late" compares when a sample was taken with when it arrived, not with now. A sample
+  // that arrived on time must not become "late data" only because it was looked at 30 s later.
+  else if(sampleAge-receivedAge>windowMs)sampling='DELAYED_DATA';
   else sampling='RECENT_DATA';
  }
  return {as_of:at,observation_seconds:30,task_state:task.state,

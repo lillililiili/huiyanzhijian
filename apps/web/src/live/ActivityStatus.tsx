@@ -5,7 +5,7 @@ import {Badge} from '../ui/Badge';
 import {labelTime,quality,type ApiClient,type Task,type TaskActivity} from './api';
 
 export const communicationNames:Record<string,string>={ONLINE:'通信在线',OFFLINE:'通信离线',UNKNOWN:'未建立通信'};
-export const samplingNames:Record<string,string>={NO_DATA:'尚无采样',RECENT_DATA:'近期收到数据',NO_RECENT_DATA:'近期未更新',DELAYED_DATA:'收到迟到数据',CLOCK_UNVERIFIED:'来源时钟待核对'};
+export const samplingNames:Record<string,string>={NO_DATA:'尚无采样',RECENT_DATA:'近期收到数据',NO_RECENT_DATA:'近期未更新',DELAYED_DATA:'接收补传数据',CLOCK_UNVERIFIED:'来源时钟待核对'};
 
 function FormattedReceivedTime({iso}:{iso:string}){
   const full=labelTime(iso);
