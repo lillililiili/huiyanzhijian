@@ -53,7 +53,7 @@ export function SpecReevaluation({api,commands,task,data,write,refresh,prompt,on
  const unit=["WIRE_GAP","SHEATH_THICKNESS"].includes(task.metric_code)?'mm':'%';
  return <>
   {!confirmed.rule_available&&<Note tone="amber">规格 {spec?.code||task.specification_id} 还没有可用的检测标准，数据暂不算超限。先在“配方与判定规则”里启用，再回这里点“完善生产信息”保存一次。</Note>}
-  {done&&<Note tone={done.failed?'amber':'green'}><span role="status">已重算 {done.reevaluated} 条：符合 {done.passed} 条，超限 {done.failed} 条。{done.failed?(done.alarm_pending?'报警稍后生成。':'超限的已报警。'):''}</span></Note>}
+  {done&&<Note tone={done.failed?'amber':'green'}><span role="status">已重算 {done.reevaluated} 条：符合 {done.passed} 条，超限 {done.failed} 条。{done.failed?(done.alarm_pending?'报警没生成出来，请到“报警事件”页点“重新合并报警”。':'超限的已报警。'):''}</span></Note>}
   {confirmed.rule_available&&n>0&&<Note tone="amber">有 {n} 条数据是规格确认前收到的，还没算是否超限。{write&&<> <Button onClick={()=>setOpen(true)}>按现在的规格重算</Button></>}</Note>}
   {open&&confirmed.rule_available&&n>0&&<Modal title="重算规格确认前的数据" open onClose={()=>setOpen(false)} submitLabel="确认重算" onSubmit={async v=>{
    const result=await commands.run<Reevaluated>(`/tasks/${task.id}:reevaluate`,{reason:String(v.get('reason')||'').trim()});

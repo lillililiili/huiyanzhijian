@@ -2,7 +2,8 @@ import {createRoot,type Root} from 'react-dom/client';
 import {act,type ReactNode} from 'react';
 import {afterEach,describe,expect,test,vi} from 'vitest';
 import {ApiClient,type Task} from '../live/api';
-import {OrderSpecs,specPendingReason} from '../live/SpecPending';
+import {OrderSpecs,SpecReevaluation,specPendingReason} from '../live/SpecPending';
+import {Commands,emptyWorkspace,type Workspace} from '../live/api';
 import {TaskProcess} from '../live/ProductionPages';
 import {sourceLabel} from '../live/WorkOrders';
 import {queryErrorText} from '../live/reporting/ReportingPages';
@@ -168,5 +169,61 @@ describe('TASKNO02 重算后页面数字跟着变',()=>{
   await act(async()=>root.render(<TaskProcess api={api} task={task} revision={1}/>));
   await act(async()=>{await Promise.resolve();});
   expect(judged()).toContain('超限1');
+ });
+});
+
+describe('TASKNO02 规格确认后重算的提示',()=>{
+ const spec={id:'SP110-800',code:'SP110-800',name:'交联聚乙烯绝缘电缆',voltage_kv:'110',conductor_area_mm2:'800',core_count:1,shield_structure:'wire',enabled:true};
+ const data={...emptyWorkspace,catalog:{...emptyWorkspace.catalog,product_specification:[spec]}} as unknown as Workspace;
+ const confirmedTask=(rule_available:boolean)=>({id:'t5',task_code:'202612100022',state:'RUNNING',version:'4',metric_code:'WIRE_GAP',specification_id:'SP110-800',
+  rule_snapshot:{approval_state:'APPROVED',method_id:'test-jx',comparison:{operator:'LE',lower:null,upper:'3'}},context_snapshot:{},
+  specification_confirmation:{revision:1,specification_id:'SP110-800',rule_available,confirmed_at:'2026-12-10T11:00:00Z',actor_id:'u1'}}) as unknown as Task;
+ async function mount(task:Task,result:Record<string,unknown>,count=4,write=true){
+  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue({reevaluable_count:count} as never);
+  const commands=new Commands(api),run=vi.spyOn(commands,'run').mockResolvedValue(result as never),refresh=vi.fn().mockResolvedValue(undefined),onDone=vi.fn();
+  await render(<SpecReevaluation api={api} commands={commands} task={task} data={data} write={write} refresh={refresh} prompt={0} onDone={onDone}/>);
+  await act(async()=>{await Promise.resolve();});
+  return {run,refresh,onDone};
+ }
+ const text=()=>container.textContent?.replace(/\s+/g,' ').trim();
+
+ test('有没算过的数据：说清几条，确认后按规格重算，结果只说一次',async()=>{
+  const {run,refresh,onDone}=await mount(confirmedTask(true),{reevaluated:4,passed:3,failed:1,unchanged:0});
+  expect(text()).toBe('有 4 条数据是规格确认前收到的，还没算是否超限。 按现在的规格重算');
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='按现在的规格重算')!.click());
+  const dialog=document.querySelector('[role=dialog]')!;
+  expect(dialog.querySelector('h2')?.textContent).toBe('重算规格确认前的数据');
+  expect(dialog.querySelector('p')?.textContent).toBe('按规格 SP110-800 · 110kV · 800mm² · 1芯（≤ 3 mm）重算 4 条数据。超限的会报警。');
+  await act(async()=>{dialog.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));});
+  await act(async()=>{await Promise.resolve();});
+  expect(run).toHaveBeenCalledWith('/tasks/t5:reevaluate',{reason:'规格确认后重算'});
+  expect(refresh).toHaveBeenCalled();expect(onDone).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[role=status]')?.textContent).toBe('已重算 4 条：符合 3 条，超限 1 条。超限的已报警。');
+ });
+ test('全部符合时不提报警；报警没生成时说清去哪里补',async()=>{
+  let m=await mount(confirmedTask(true),{reevaluated:2,passed:2,failed:0,unchanged:0},2);
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='按现在的规格重算')!.click());
+  await act(async()=>{document.querySelector('[role=dialog] form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));});
+  await act(async()=>{await Promise.resolve();});
+  expect(container.querySelector('[role=status]')?.textContent).toBe('已重算 2 条：符合 2 条，超限 0 条。');
+  await act(async()=>root.unmount());container.remove();
+  m=await mount(confirmedTask(true),{reevaluated:2,passed:1,failed:1,unchanged:0,alarm_pending:true},2);
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='按现在的规格重算')!.click());
+  await act(async()=>{document.querySelector('[role=dialog] form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));});
+  await act(async()=>{await Promise.resolve();});
+  expect(container.querySelector('[role=status]')?.textContent).toBe('已重算 2 条：符合 1 条，超限 1 条。报警没生成出来，请到“报警事件”页点“重新合并报警”。');
+  expect(m.run).toHaveBeenCalledTimes(1);
+ });
+ test('规格还没有检测标准：只说这一件事，不给重算按钮；没有可重算的数据时不说话',async()=>{
+  await mount(confirmedTask(false),{},3);
+  expect(text()).toBe('规格 SP110-800 还没有可用的检测标准，数据暂不算超限。先在“配方与判定规则”里启用，再回这里点“完善生产信息”保存一次。');
+  expect(container.querySelector('button')).toBeNull();
+  await act(async()=>root.unmount());container.remove();
+  await mount(confirmedTask(true),{},0);
+  expect(text()).toBe('');
+  await act(async()=>root.unmount());container.remove();
+  // 只读账号看得到提示，但没有重算按钮
+  await mount(confirmedTask(true),{},4,false);
+  expect(text()).toBe('有 4 条数据是规格确认前收到的，还没算是否超限。');
  });
 });
