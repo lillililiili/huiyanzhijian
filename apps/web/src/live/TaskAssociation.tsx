@@ -5,8 +5,7 @@ import {Modal} from '../ui/Modal';
 import {Field,TextInput} from '../ui/Field';
 import {Note} from '../ui/Note';
 import {DataTable} from '../ui/DataTable';
-import {HashLink} from '../ui/HashLink';
-import {labelSecond,type ApiClient,type Commands,type Person,type Task,type Workspace,type Spool} from './api';
+import {taskOrderLabel,labelSecond,type ApiClient,type Commands,type Person,type Task,type Workspace,type Spool} from './api';
 import {formatAlarmActor} from './alarmTypes';
 import {ShortIdCopy} from './ShortIdCopy';
 import {isDualGaugeEnabled} from '../shared/metricScope';
@@ -21,7 +20,10 @@ export function TaskAssociation({api,commands,task,data,user,refresh}:{api:ApiCl
  const current=history?.task||task;
  const eligible=data.spools.filter(s=>s.id!==current.spool_id&&!s.canonical_spool_id&&s.specification_id===current.specification_id);
  const selected=editing?.targets.find(s=>s.id===target);
- const display=(c:ChangeContext)=><><HashLink route={`trace?spool=${c.spool_id}`}>{c.spool_code}</HashLink><div className="muted small">{c.external_code}</div></>;
+ const spool=data.spools.find(s=>s.id===current.spool_id)?.spool_code;
+ const order=data.orders.find(o=>o.id===current.work_order_id)?.external_code;
+ const primaryNo=taskOrderLabel({...current,odm_line_id:current.odm_line_id||task.odm_line_id},null,spool,order);
+ const display=(c:ChangeContext)=><><span>{c.spool_code}</span>{c.external_code!==c.spool_code&&<div className="muted small">{c.external_code}</div>}</>;
  return <Panel core title="盘号关联更正" tools={<>{user.permissions.includes('task:write')&&['CREATED','ENDED'].includes(current.state)&&<Button disabled={!history||!eligible.length} onClick={()=>{setEditing({task:current,targets:eligible.map(s=>({...s}))});setTarget('');}}>更正关联盘号</Button>}<Button onClick={()=>setReload(n=>n+1)}>刷新更正履历</Button></>}>
   <Note>{isDualGaugeEnabled()?'更正本任务归属（同次采集的不圆度与护套任务一起改）。检测中、已取消或未出料的任务不能更正。':'更正本任务归属。检测中、已取消或未出料的任务不能更正。'}</Note>
   {error?<Note><span role="alert">{error}</span></Note>:!history?<p>正在读取更正履历…</p>:history.changes?.length?<><p>关联版本：{current.association_version||'1'} · 创建时盘号：{current.context_snapshot.spool_code} · 创建时工单：{current.context_snapshot.external_code}</p>
@@ -32,7 +34,7 @@ export function TaskAssociation({api,commands,task,data,user,refresh}:{api:ApiCl
    await commands.run(`/tasks/${editing.task.id}:reassociate`,{target_spool_id:to.id,target_spool_version:String(to.version),reason},String(editing.task.version));
    setEditing(null);setReload(n=>n+1);try{await refresh();}catch{setError("已保存，刷新失败，请刷新页面。");}
   }}>
-   <p>任务：{editing.task.task_code} · 当前盘：{data.spools.find(s=>s.id===editing.task.spool_id)?.spool_code} · 当前工单：{data.orders.find(o=>o.id===editing.task.work_order_id)?.external_code}</p>
+   <p>任务单号：{primaryNo}{spool&&spool!==primaryNo&&' · 当前盘：'+spool}{order&&order!==primaryNo&&order!==spool&&' · 当前工单：'+order}</p>
    <Field label="目标盘号"><select name="target_spool_id" aria-label="目标盘号" required value={target} onChange={e=>setTarget(e.target.value)}><option value="">请选择同规格主盘</option>{editing.targets.map(s=><option key={s.id} value={s.id}>{s.spool_code} · {data.orders.find(o=>o.id===s.work_order_id)?.external_code}</option>)}</select></Field>
    {selected&&<Note>更正后：{selected.spool_code}；当前工单同步为 {data.orders.find(o=>o.id===selected.work_order_id)?.external_code}。仅此任务及其历史测量从原盘汇总移入目标盘；原计划申请、过料事件和物料识别映射保留。</Note>}
    <Field label="更正原因"><TextInput name="reason" aria-label="更正原因" required maxLength={1000}/></Field>

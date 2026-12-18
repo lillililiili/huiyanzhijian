@@ -1,4 +1,4 @@
-import {ExecutionSummary,taskDisplayLabel} from './ExecutionSummary';
+import {runningTaskIdentity} from './ExecutionSummary';
 import {useState} from 'react';
 import {PageTitle} from '../ui/PageTitle';
 import {Panel} from '../ui/Panel';
@@ -9,38 +9,55 @@ import {Button} from '../ui/Button';
 import {Field} from '../ui/Field';
 import {Modal} from '../ui/Modal';
 import {Badge} from '../ui/Badge';
+import {Kpi} from '../ui/Kpi';
 import {useActivityRead,type ActivityOverview} from './useActivityRead';
 import {ActivityStatus,communicationNames,TaskExecutionStatus} from './ActivityStatus';
-import {names,labelSecond,type Workspace,type ApiClient,type Commands,type Person,type Specification} from './api';
+import {names,shortCode,labelSecond,type Workspace,type ApiClient,type Commands,type Person,type Specification} from './api';
 import {trimNumber,deviceDisplayLabel} from '../shared/api';
 import {formatMeasuredValue} from './detectionDisplay';
 import {formatDisplayUnit,minDecimalsForUnit} from '../shared/numericFormat';
-import {enabledMetricNames,isDeviceMetricEnabled,isMetricEnabled,metricsPageTitle} from '../shared/metricScope';
-export function OperationsPage({api,data,compact=false}:{api:ApiClient;data:Workspace;compact?:boolean}){
+import {enabledMetricNames,isDeviceMetricEnabled,isMetricEnabled,isWireGapOnlyMode,metricsPageTitle} from '../shared/metricScope';
+export function OperationsPage({api,data,refresh,workspaceStatus}:{api:ApiClient;data:Workspace;refresh?:()=>Promise<void>;workspaceStatus?:"loading"|"ready"|"failed"}){
  const [tick,setTick]=useState(0);
  const {value,error}=useActivityRead<ActivityOverview>(api,'/operations/overview',true,tick);
+ const day=(v:string)=>new Date(v).toLocaleDateString("en-CA",{timeZone:"Asia/Shanghai"});
+ const today=day(new Date().toISOString());
  const scopedDevices=data.catalog.device.filter(d=>isDeviceMetricEnabled(d.metric_code));
+ const scopedDeviceIds=new Set(scopedDevices.map(d=>d.id));
  const scopedTasks=(value?.tasks||[]).filter(t=>isMetricEnabled(t.metric_code));
  const scopedLines=scopedDevices.length?data.catalog.production_line.filter(line=>scopedDevices.some(d=>d.line_id===line.id)):data.catalog.production_line;
 
- if(compact)return <Panel core title="当前执行摘要">
- {error?<Note>摘要读取失败：{error}</Note>:!value?<Note>加载中…</Note>:<>
- <ExecutionSummary tasks={scopedTasks} data={data} asOf={value.as_of}/>
- </>}
- </Panel>;
+ const tasksLoading=workspaceStatus==="loading";
+ const tasksFailed=workspaceStatus==="failed";
+ const createdToday:number|string=tasksLoading?"…":tasksFailed?"—":data.tasks.filter(t=>day(t.created_at)===today).length;
+ const endedToday:number|string=tasksLoading?"…":tasksFailed?"—":data.tasks.filter(t=>t.state==="ENDED"&&Boolean(t.ended_at)&&day(t.ended_at!)===today).length;
+ const runningCount:number|string=value&&!error?scopedTasks.length:tasksLoading?"…":tasksFailed?"—":data.tasks.filter(t=>t.state==="RUNNING").length;
+ const onlineDeviceIds=new Set<string>();
+ for(const d of data.devices)if(d.online&&(!scopedDeviceIds.size||scopedDeviceIds.has(d.device_id)))onlineDeviceIds.add(d.device_id);
+ if(value&&!error&&value.connections.length>0){
+  onlineDeviceIds.clear();
+  for(const c of value.connections)if(c.online&&(!scopedDeviceIds.size||scopedDeviceIds.has(c.device_id)))onlineDeviceIds.add(c.device_id);
+ }
+ const onlineCount:number|string=tasksLoading&&!value?"…":tasksFailed&&(!value||Boolean(error))?"—":onlineDeviceIds.size;
 
- return <>{!compact&&<PageTitle title="产线与采集监控" subtitle="任务、设备、采样状态" actions={<Button onClick={()=>setTick(n=>n+1)}>刷新监控</Button>}/>}
+ return <><PageTitle title="综合监控" subtitle="今日任务概况、产线设备与实时采集状态" actions={<Button onClick={()=>{setTick(n=>n+1);if(refresh)void refresh();}}>刷新监控</Button>}/>
+ <div className="grid cols-4"><Kpi label="今日创建任务" value={createdToday} note="当日新建检测任务" icon="clipboard"/><Kpi label="今日结束任务" value={endedToday} note="当日已完成检测任务" icon="task"/><Kpi label="运行任务" value={runningCount} note="当前运行中的任务" icon="activity"/><Kpi label="在线设备" value={onlineCount} note="通信正常连接的设备" icon="monitor"/></div>
+ {tasksFailed&&<Note><span role="alert">今日任务概况读取失败，请点击“刷新监控”重试。</span></Note>}
  {error&&<Note><span role="alert">监控读取失败：{error}</span></Note>}
  {!value&&!error&&<Note>正在读取监控…</Note>}
  {value&&<><Note>更新于{labelSecond(value.as_of)} · 每5秒刷新；30秒观察窗不代表生产报警限值。通信在线不等于采样有效，运行任务不会因离线自动结束。</Note>
- {scopedLines.map(line=><Panel core table key={line.id} title={line.name}><DataTable className="b3r4-status-table" headers={['设备 / 检测项','任务 / 盘号','当前采集','通信与采样','末次接收的值 / 来源时间','设备资料']} rows={scopedDevices.filter(d=>d.line_id===line.id).map(d=>{const t=scopedTasks.find(t=>t.device_id===d.id&&t.metric_code===d.metric_code),c=value.connections.find(c=>c.device_id===d.id),last=t?.activity?.latest;return [<>{d.name||d.id}<div className="muted small">{names[d.metric_code]}</div></>,t?<><HashLink route={'task?id='+t.id}>{taskDisplayLabel(data.tasks.find(task=>task.id===t.id)||t)}</HashLink><div>{t.current_spool_code}</div><HashLink route={"workorders?id="+t.work_order_id}>{t.current_order_code}</HashLink></>:<span className="muted">空闲待命</span>,t?<TaskExecutionStatus state={t.state} activity={t.activity} error={error}/>:<span className="muted">{error?'状态待确认':c?.online?'待分配任务':'—'}</span>,t?<ActivityStatus activity={t.activity} error={error}/>:<><Badge tone={c?.online?'green':'gray'}>{communicationNames[c?c.online?'ONLINE':'OFFLINE':'UNKNOWN']}</Badge><div className="muted small">{c?.last_heartbeat_at?`心跳：${labelSecond(c.last_heartbeat_at)}`:'尚无心跳上报'}</div></>,last?<>{last.value!=null?`${formatMeasuredValue(last.value,minDecimalsForUnit(last.unit))} ${formatDisplayUnit(last.unit)}`:'无有效数值'}<div className="muted small">{labelSecond(last.sample_time)}</div></>:<span className="muted">—</span>,<HashLink route={'devices?id='+d.id}>查看档案</HashLink>];})}/></Panel>)}
+ {scopedLines.length?scopedLines.map(line=><Panel core table key={line.id} title={line.name}><DataTable className="b3r4-status-table" headers={['设备 / 检测项','当前任务单','当前采集','通信与采样','末次接收的值 / 来源时间','操作']} rows={scopedDevices.filter(d=>d.line_id===line.id).map(d=>{const t=scopedTasks.find(t=>t.device_id===d.id&&t.metric_code===d.metric_code),c=value.connections.find(c=>c.device_id===d.id),last=t?.activity?.latest;
+   const {primaryNo,secondary}=t?runningTaskIdentity(t,data):{primaryNo:'',secondary:''};
+   const deviceTitle=d.name&&d.name!==d.id?`${d.name}（${d.id}）`:d.name||d.id;
+   return [<>{deviceTitle}<div className="muted small">{names[d.metric_code]}</div></>,t?<><HashLink route={'task?id='+t.id+'&back=monitor'}>{primaryNo}</HashLink>{secondary&&<div className="muted small">{secondary}</div>}</>:<span className="muted">空闲待命</span>,t?<TaskExecutionStatus state={t.state} activity={t.activity} error={error}/>:<span className="muted">{error?'状态待确认':c?.online?'待分配任务':'—'}</span>,t?<ActivityStatus activity={t.activity} error={error}/>:<><Badge tone={c?.online?'green':'gray'}>{communicationNames[c?c.online?'ONLINE':'OFFLINE':'UNKNOWN']}</Badge><div className="muted small">{c?.last_heartbeat_at?`心跳：${labelSecond(c.last_heartbeat_at)}`:'尚无心跳上报'}</div></>,last?<>{last.value!=null?`${formatMeasuredValue(last.value,minDecimalsForUnit(last.unit))} ${formatDisplayUnit(last.unit)}`:'无有效数值'}<div className="muted small">{labelSecond(last.sample_time)}</div></>:<span className="muted">—</span>,t?<div className="row" style={{gap:8,flexWrap:'nowrap',whiteSpace:'nowrap'}}><HashLink className="btn primary" route={`detection?metric=${shortCode(t.metric_code)}&task=${t.id}&back=monitor`}>查看检测</HashLink><HashLink route={'devices?id='+encodeURIComponent(d.id)+'&back=monitor'}>查看档案</HashLink></div>:<span style={{whiteSpace:'nowrap'}}><HashLink route={'devices?id='+encodeURIComponent(d.id)+'&back=monitor'}>查看档案</HashLink></span>];})}/></Panel>):<Panel core title="产线与设备状态"><Note>当前暂无已启用的检测设备。</Note></Panel>}
  </>}
  </>;
 }
-export function DeviceCatalog({data,id}:{data:Workspace;id?:string|null}){
+export function DeviceCatalog({data,id,back}:{data:Workspace;id?:string|null;back?:string|null}){
  const visibleDevices=data.catalog.device.filter(d=>isDeviceMetricEnabled(d.metric_code));
  const selected=id?visibleDevices.find(d=>d.id===id):undefined;
- return <><PageTitle title={id?'设备档案详情':'设备档案'} subtitle="通信和采样状态见综合监控" actions={<>{id&&<HashLink route="devices">返回设备档案</HashLink>}<HashLink route="devices?view=auto">自动发现配置</HashLink></>}/>
+ const backMonitor=back==='monitor'||back==='dashboard';
+ return <><PageTitle title={id?'设备档案详情':'设备档案'} subtitle="通信和采样状态见综合监控" actions={<>{id&&<HashLink route={backMonitor?'monitor':'devices'}>{backMonitor?'返回综合监控':'返回设备档案'}</HashLink>}{!isWireGapOnlyMode()&&<HashLink route="devices?view=auto">自动发现配置</HashLink>}</>}/>
  {id&&!selected?<Note>设备不存在或无权查看。</Note>:<Panel core table title="设备基础资料"><DataTable headers={['设备编号 / 名称','型号','检测项','产线 / 工序','启用状态',...(selected?[]:['操作'])]} rows={(selected?[selected]:visibleDevices).map(d=>{const lineName=data.catalog.production_line.find(l=>l.id===d.line_id)?.name||d.line_id,procName=data.catalog.inspection_process.find(p=>p.id===d.process_id)?.name||d.process_id;return [<>{d.id}<div>{d.name}</div></>,d.model,names[d.metric_code],<>{lineName}{procName&&procName!==lineName&&<div className="muted small">{procName}</div>}</>,<Badge tone={d.enabled?'ok':'neutral'}>{d.enabled?'启用':'停用'}</Badge>,...(selected?[]:[<HashLink route={'devices?id='+d.id}>设备详情</HashLink>])];})}/></Panel>}
  </>;
 }

@@ -235,7 +235,7 @@ test('audit view translates action/resource codes, resolves resource and factory
   expect(window.location.hash).toContain(encodeURIComponent('2026-11-30T14:30:00+08:00'));
 });
 
-test('UI10: deduplicates audit/log modals, filters unenabled device credentials, deduplicates resource_type options, and shows HTTP route on generic logs', async () => {
+test('LOG02: 审计与运行详情默认收起原文，慢请求列表只展示中文说明，保留设备范围和对象去重', async () => {
   const prevEnv = process.env.VITE_ENABLED_METRICS;
   delete process.env.VITE_ENABLED_METRICS; // default WIRE_GAP mode
   try {
@@ -247,9 +247,12 @@ test('UI10: deduplicates audit/log modals, filters unenabled device credentials,
             {
               id: 'log-1',
               service: 'platform-api',
-              level: 'INFO',
-              event_code: 'HTTP_REQUEST',
-              message: '请求处理完成',
+              level: 'WARN',
+              event: 'HTTP_SLOW',
+              message: '请求处理耗时较长',
+              duration_ms: 1200,
+              status: 200,
+              code: 'OK',
               request_id: 'abcd1234-5678-90ab-cdef-112233445566',
               context: { method: 'GET', route: '/api/v1/catalog' },
               occurred_at: '2026-11-30T06:00:00Z',
@@ -295,28 +298,104 @@ test('UI10: deduplicates audit/log modals, filters unenabled device credentials,
     expect(resOptions.filter(t => t === '产品规格档案')).toHaveLength(1);
     expect(resOptions).not.toContain('边缘初始化配置');
 
-    // Open audit detail with empty details -> auto-expands raw JSON and avoids repeating actor/result cards
+    // Even a login or audit entry without a field diff has a readable summary.
     await act(async () => {
       [...container.querySelectorAll('button')].find(b => b.textContent === '查看详情')!.click();
     });
     const auditModal = document.querySelector('.admin-read-modal')!;
-    expect(auditModal.querySelector('details.tech-raw-details')?.hasAttribute('open')).toBe(true);
+    expect(auditModal.querySelector('details.tech-raw-details')?.hasAttribute('open')).toBe(false);
+    expect(auditModal.querySelector('.admin-modal-subtitle')?.textContent).toContain('成功');
     expect(auditModal.textContent).not.toContain('执行结果');
 
-    // Switch to runtime logs view -> shows GET /api/v1/catalog under generic 请求处理完成 and deduplicates LogDetail
     await render(<AdminEvents {...props} params={new URLSearchParams('view=logs')} />);
-    expect(container.textContent).toContain('GET /api/v1/catalog');
+    expect(container.querySelector('tbody')?.textContent).toContain('耗时较长');
+    expect(container.querySelector('tbody')?.textContent).toContain('处理成功');
+    expect(container.textContent).not.toMatch(/GET |\/api\/|（200）|常规请求完成|不落库/);
+    expect(container.querySelector('select[name="event"] option[value="HTTP_REQUEST"]')).toBeNull();
     await act(async () => {
       [...container.querySelectorAll('button')].find(b => b.textContent === '查看详情')!.click();
     });
     const logModal = document.querySelector('.admin-read-modal')!;
-    expect(logModal.textContent).toContain('调用接口 / 事件源');
-    expect(logModal.textContent).toContain('GET /api/v1/catalog');
+    const raw = logModal.querySelector('details.tech-raw-details')!;
+    expect(raw.hasAttribute('open')).toBe(false);
+    expect(raw.textContent).toContain('GET /api/v1/catalog');
+    expect(raw.textContent).toContain('200');
+    expect(logModal.querySelector('.receipt-overview-card')?.textContent).not.toContain('/api/');
     expect(logModal.textContent).not.toContain('服务模块');
   } finally {
     if (prevEnv === undefined) delete process.env.VITE_ENABLED_METRICS;
     else process.env.VITE_ENABLED_METRICS = prevEnv;
   }
+});
+
+test('LOG02: 审计原文折叠时仍能读到处置意见、结论与状态变化', async () => {
+  const props = makeProps();
+  const base = { result: 'SUCCESS', occurred_at: '2026-12-14T01:02:03Z', request_id: 'r-1' };
+  vi.spyOn(props.api, 'request').mockResolvedValue({
+    items: [
+      { ...base, action: 'ALARM_VERIFIED_CLOSED', resource_type: 'ALARM',
+        details: { previous_state: 'PROCESSING', target_state: 'REVIEWED', disposition: 'REWORK', opinion: '已完成返工并复测' } },
+      { ...base, action: 'HISTORICAL_ASSIGNMENT_CORRECTED', resource_type: 'TASK', details: {} },
+    ], total: 2, page: 1, limit: 20,
+  });
+  await render(<AdminEvents {...props} params={new URLSearchParams()} />);
+  await act(async () => container.querySelector<HTMLButtonElement>('tbody tr td:last-child button')!.click());
+  const modal = document.querySelector('.admin-read-modal')!;
+  const overview = modal.querySelector('.receipt-overview-card')!.textContent!;
+  expect(overview).toContain('真实缺陷，已返工');
+  expect(overview).toContain('已完成返工并复测');
+  expect(overview).toMatch(/处理中.*已结案/);
+  expect(overview).not.toMatch(/PROCESSING|REVIEWED|REWORK/);
+  expect(modal.querySelector('details.tech-raw-details')?.hasAttribute('open')).toBe(false);
+  expect(container.querySelector('tbody')?.textContent).toContain('更正历史采样归属');
+});
+
+test('LOG02: 限流、服务失败和历史异常可读，排障字段只保留在原文', async () => {
+  const props = makeProps();
+  const base = {
+    level: 'WARN', module: 'M04', route: '/api/v1/measurements:ingest', method: 'POST',
+    duration_ms: 31, occurred_at: '2026-12-14T01:02:03Z', request_id: 'r-1',
+  };
+  vi.spyOn(props.api, 'request').mockResolvedValue({
+    items: [
+      { ...base, event: 'HTTP_REJECTED', status: 429, code: 'RATE_LIMITED' },
+      { ...base, event: 'HTTP_REQUEST', message: '历史请求记录', status: 503, code: 'SOME_UNKNOWN_ERROR',
+        module: 'M99', context: { task_ids: ['T01'], device_ids: ['HY-JX-01'], debug_field: 'INTERNAL_VALUE' },
+        error: { type: 'Error', code: 'EFAIL', frames: ['file.ts:8:1'] } },
+    ], total: 2, page: 1, limit: 20, devices: [{ id: 'HY-JX-01', name: '铜丝间隙检测设备' }],
+  });
+  await render(<AdminEvents {...props} params={new URLSearchParams('view=logs')} />);
+  const rows = container.querySelectorAll('tbody tr');
+  expect(rows[0].textContent).toContain('测量数据上报');
+  expect(rows[0].textContent).toContain('请求过于频繁');
+  expect(rows[1].textContent).toContain('失败');
+  expect(container.querySelector('tbody')?.textContent).not.toMatch(/POST|\/api\/|HTTP|M99|SOME_UNKNOWN_ERROR|429|503/);
+  await act(async () => rows[1].querySelector<HTMLButtonElement>('td:last-child button')!.click());
+  const modal = document.querySelector('.admin-read-modal')!;
+  const raw = modal.querySelector('details.tech-raw-details')!;
+  expect(raw.textContent).toContain('file.ts:8:1');
+  const visible = modal.cloneNode(true) as HTMLElement;
+  visible.querySelector('details')!.remove();
+  expect(visible.textContent).toContain('关联任务');
+  expect(visible.textContent).toContain('铜丝间隙检测设备（HY-JX-01）');
+  expect(visible.textContent).not.toMatch(/SOME_UNKNOWN_ERROR|task_ids|debug_field|EFAIL|file.ts|INTERNAL_VALUE/);
+});
+
+test('LOG02: 未识别的诊断状态和拒收原因不显示内部代码，也不误报正常', async () => {
+  const props = makeProps();
+  vi.spyOn(props.api, 'request').mockResolvedValue({
+    items: [{ id: 'batch-test', state: 'NEW_STATE', total: 1, stored: 0, duplicate: 0, rejected: 1,
+      quarantined: 0, received_at: '2026-12-14T01:02:03Z' }],
+    receipts: [{ input_index: 0, receipt_status: 'FUTURE_STATE', error_code: 'NEW_REASON' }],
+    total: 1, page: 1, limit: 20,
+  });
+  await render(<AdminEvents {...props} params={new URLSearchParams('view=diagnostics')} />);
+  expect(container.querySelector('tbody')?.textContent).not.toContain('NEW_STATE');
+  await act(async () => container.querySelector<HTMLButtonElement>('tbody td:last-child button')!.click());
+  const detail = document.querySelector('.admin-read-modal')!;
+  expect(detail.querySelector('tbody')?.textContent).not.toMatch(/NEW_REASON|FUTURE_STATE|正常/);
+  expect(detail.querySelector('tbody')?.textContent).toContain('待核实');
+  expect(detail.querySelector('details')?.textContent).toContain('NEW_REASON');
 });
 
 test('UI12: places .log-advanced before .filter-actions so action buttons stay grouped without order inversion', async () => {
@@ -450,6 +529,9 @@ test('audit list and detail dialog translate TASK_PRODUCTION_INFO_UPDATED, ODM_O
             work_order_id: '11112222-3333-4444-5555-666677778888',
             external_code: 'WO-20261202-01',
             specification_id: 'SP110-800',
+            extra_debug: { trace_type: 'DIAGNOSTIC' },
+            rule_snapshot: { method_version: 'TEST_METHOD' },
+            state: 'UNMAPPED_STATUS',
           },
         },
       },
@@ -492,4 +574,6 @@ test('audit list and detail dialog translate TASK_PRODUCTION_INFO_UPDATED, ODM_O
   expect(diffTable).not.toContain('spool_id');
   expect(diffTable).not.toContain('work_order_id');
   expect(diffTable).not.toContain('external_code');
+  expect(diffTable).not.toMatch(/extra_debug|trace_type|DIAGNOSTIC|method_version|TEST_METHOD|UNMAPPED_STATUS/);
+  expect(modal.querySelector('details:not([open])')?.textContent).toContain('TEST_METHOD');
 });

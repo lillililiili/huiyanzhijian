@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newLogContext,withLogContext,setLogActor,setLogInput,makeLog,requestLevel,safeError,inputSummary,enabled,logEvent,registerLogSink} from '../../apps/platform/infrastructure/structured-log';
+import {newLogContext,withLogContext,setLogActor,setLogInput,makeLog,requestEvent,requestLevel,safeError,inputSummary,enabled,logEvent,registerLogSink} from '../../apps/platform/infrastructure/structured-log';
 import {safeRoute,recordLog,queryLogs,logStoragePool} from '../../apps/platform/infrastructure/runtime-log';
 import {pool} from '../../apps/platform/infrastructure/db';
 import {IdentityApi} from '../../apps/platform/modules/m00-identity/api';
@@ -12,11 +12,78 @@ test('input summary excludes password/token/SQL, ignores invalid IDs, bounds mul
 test('extra event context also has a whitelist',()=>{const r=makeLog('HTTP_REQUEST','INFO',{context:{password:'SECRET',headers:{authorization:'SECRET'},report_id:'report1'}});assert.deepEqual(r.context,{report_id:'report1'});});
 test('exception preserves code and file/line, not message, SQL, path or multiline injection',()=>{const e:any=new Error('password=SECRET postgres://user:SECRET@host/db');e.code='23505';e.detail='SQL SECRET';e.stack='Error: SECRET\n    at save (C:/Users/SECRET/source.ts:12:3)\nINJECTED SECRET\n    at /app/main.js:55:6';e.cause={name:'Error',code:'ECONNRESET',message:'SECRET'};const r=safeError(e);assert.deepEqual(r?.frames,['source.ts:12:3','main.js:55:6']);assert.equal(r?.code,'23505');assert.ok(!JSON.stringify(r).includes('SECRET'));});
 test('routing removes dynamic IDs while keeping command semantics',()=>{assert.equal(safeRoute('/api/v1/admin/users/user-secret:reset'),'/api/v1/admin/users/_:reset');assert.equal(safeRoute('/api/v1/tasks/task123:end'),'/api/v1/tasks/_:end');});
-test('levels retain errors/denials/slow requests while reducing successful polling',()=>{assert.equal(requestLevel(503,'GET','/',1),'ERROR');assert.equal(requestLevel(403,'POST','/',1),'WARN');assert.equal(requestLevel(200,'GET','/',1200),'WARN');assert.equal(requestLevel(200,'GET','/admin/logs',1),'DEBUG');assert.equal(requestLevel(200,'POST',safeRoute('/api/v1/device-status:heartbeat'),1),'DEBUG');assert.equal(safeRoute('/api/v1/measurements:ingest'),'/api/v1/measurements:ingest');assert.equal(requestLevel(200,'POST','/admin/users',1),'INFO');});
-test('default INFO and opt-in DEBUG output only once per event',async()=>{const old=process.env.LOG_LEVEL;process.env.LOG_LEVEL='INFO';let outputs=0,writes=0;const save=console.log;console.log=()=>{outputs++;};registerLogSink(async()=>{writes++;});try{await withLogContext(newLogContext('r','POST','/'),async()=>{setLogActor(actor);await logEvent('HTTP_REQUEST','DEBUG');assert.equal(outputs,0);await logEvent('HTTP_REQUEST','INFO');assert.equal(outputs,1);assert.equal(writes,1);});process.env.LOG_LEVEL='DEBUG';assert.ok(enabled('DEBUG'));}finally{console.log=save;if(old===undefined)delete process.env.LOG_LEVEL;else process.env.LOG_LEVEL=old;registerLogSink(recordLog);}});
+test('ordinary HTTP traffic is debug-only, including fast device and simulator writes',()=>{
+ for(const route of ['/api/v1/measurements:ingest','/api/v1/devices/d1/odm-auto-bind','/api/v1/simulator/measurement-evaluations','/api/v1/device-status:heartbeat']){
+  assert.equal(requestEvent(200,'POST',safeRoute(route),999),'HTTP_REQUEST');
+  assert.equal(requestLevel(200,'POST',safeRoute(route),999),'DEBUG',route);
+ }
+ assert.equal(safeRoute('/api/v1/measurements:ingest'),'/api/v1/measurements:ingest');
+ assert.equal(requestLevel(200,'GET','/api/v1/admin/logs',1),'DEBUG');
+ assert.equal(requestLevel(302,'POST','/api/v1/tasks',1),'DEBUG');
+});
+test('login, admin changes, failures and slow requests retain their event and level',()=>{
+ for(const [status,route,ms,event,level] of [
+  [200,'/api/v1/auth/login',1,'LOGIN_SUCCEEDED','INFO'],
+  [200,'/api/v1/admin/users',1,'ADMIN_COMMAND_SUCCEEDED','INFO'],
+  [200,'/api/v1/measurements:ingest',1000,'HTTP_SLOW','WARN'],
+  [403,'/api/v1/measurements:ingest',1,'HTTP_REJECTED','WARN'],
+  [503,'/api/v1/measurements:ingest',1,'HTTP_FAILED','ERROR']
+ ] as const){
+  assert.equal(requestEvent(status,'POST',route,ms),event);
+  assert.equal(requestLevel(status,'POST',route,ms),level);
+ }
+ assert.equal(requestLevel(200,'GET','/',1200),'WARN');
+});
+test('debug mode emits ordinary calls to stdout only and keeps independent events',async t=>{
+ const old=process.env.LOG_LEVEL;
+ const output=t.mock.method(console,'log',()=>{});
+ const writes=t.mock.fn(async()=>{});
+ registerLogSink(writes);
+ try{
+  await withLogContext(newLogContext('r','POST','/api/v1/measurements:ingest'),async()=>{
+   setLogActor(actor);
+   process.env.LOG_LEVEL='INFO';
+   await logEvent('HTTP_REQUEST','DEBUG',{status:200,duration_ms:2});
+   assert.equal(output.mock.callCount(),0);
+   process.env.LOG_LEVEL='DEBUG';
+   assert.ok(enabled('DEBUG'));
+   await logEvent('HTTP_REQUEST','DEBUG',{status:200,duration_ms:2});
+   assert.equal(output.mock.callCount(),1);
+   assert.equal(writes.mock.callCount(),0);
+   await logEvent('AUTO_REPORT_SUCCEEDED','INFO');
+   assert.equal(output.mock.callCount(),2);
+   assert.equal(writes.mock.callCount(),1);
+  });
+ }finally{
+  if(old===undefined)delete process.env.LOG_LEVEL;else process.env.LOG_LEVEL=old;
+  registerLogSink(recordLog);
+ }
+});
 test('anonymous events never acquire a fabricated factory or DB row',async()=>{const original=logStoragePool.query;let queries=0;(logStoragePool as any).query=async()=>{queries++;};try{await recordLog(makeLog('LOGIN_FAILED','WARN'));assert.equal(queries,0);}finally{logStoragePool.query=original;}});
 test('log DB failures cannot escape into business flow and fallback is throttled',async()=>{const original=logStoragePool.query,warn=console.error;let fallback=0;(logStoragePool as any).query=async()=>{throw Error('PASSWORD SECRET');};console.error=(s:string)=>{assert.ok(!s.includes('SECRET'));fallback++;};try{await withLogContext(newLogContext('r','GET','/'),async()=>{setLogActor(actor);await recordLog(makeLog('HTTP_FAILED','ERROR'));await recordLog(makeLog('HTTP_FAILED','ERROR'));});assert.equal(fallback,1);}finally{logStoragePool.query=original;console.error=warn;}});
 test('log DB pending writes are bounded at 64 during a stall',async()=>{const original=logStoragePool.query;let queries=0;let release!:()=>void;const gate=new Promise<void>(r=>release=r);(logStoragePool as any).query=async()=>{queries++;await gate;return {rows:[]};};try{const writes=Array.from({length:80},(_,i)=>withLogContext(newLogContext('r'+i,'POST','/'),()=>{setLogActor(actor);return recordLog(makeLog('HTTP_REQUEST','INFO'));}));await new Promise(r=>setTimeout(r,5));assert.equal(queries,64);release();await Promise.all(writes);}finally{logStoragePool.query=original;}});
 test('runtime log query rejects unauthorized users before accessing DB',async()=>{await assert.rejects(()=>queryLogs({...actor,permissions:[]},{}),/权限/);await assert.rejects(()=>queryLogs({...actor,kind:'DEVICE'},{}),/权限/);});
+test('historical successful requests are excluded before counting, paging and computing availability',async t=>{
+ const selects:{sql:string;args:unknown[]}[]=[];
+ const connect=t.mock.method(pool,'connect',async()=>({
+  async query(sql:string,args:unknown[]){
+   if(sql.includes('FROM ops.runtime_log'))selects.push({sql,args});
+   return {rows:[{n:0}]};
+  },
+  release(){}
+ }));
+ await queryLogs(actor,{page:'2',limit:'20',event:'HTTP_REQUEST'});
+ assert.equal(connect.mock.callCount(),1);
+ assert.equal(selects.length,3);
+ for(const {sql,args} of selects){
+  const where=sql.split('WHERE ')[1].split(' ORDER BY')[0].replace(/\s+/g,' ');
+  assert.equal(args[0],actor.factory);
+  assert.match(where,/factory_id=\$1 AND occurred_at>=now\(\)-interval '7 days'/);
+  assert.ok(where.includes("NOT (event='HTTP_REQUEST' AND level IN ('DEBUG','INFO') AND status BETWEEN 200 AND 399 AND duration_ms<1000)"),where);
+ }
+ const page=selects.find(s=>s.sql.includes(' LIMIT '))!;
+ assert.deepEqual(page.args.slice(-2),[20,20]);
+ assert.ok(page.args.includes('HTTP_REQUEST'));
+});
 test('audit persistence redacts nested secret fields before writing',async()=>{let saved='';const db:any={query:async(_s:string,args:any[])=>{saved=args[9];}};await new IdentityApi().audit({actor,requestId:'r'},'TEST','USER','u',{before:{password:'SECRET',token:'SECRET'},reason:'test'},db);assert.ok(!saved.includes('SECRET'));assert.ok(saved.includes('[REDACTED]'));});
 test.after(async()=>{await pool.end();await logStoragePool.end();});

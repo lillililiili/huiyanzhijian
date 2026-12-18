@@ -1,6 +1,6 @@
 import {PeriodicReports} from '../modules/m06-quality/periodic-reports';
 import {parseMetricScope,withMetricScope,currentDeviceMetricScope,filterCatalogPayload} from '../infrastructure/metric-scope';
-import {deviceRateBucket} from '../infrastructure/device-rate';
+import {deviceRateBucket,ipRateBucket} from '../infrastructure/device-rate';
 import {newLogContext,withLogContext,currentLogContext,setLogActor,setLogInput,logEvent,requestLevel,requestEvent} from '../infrastructure/structured-log';
 import {assertDatabaseViews,DatabaseReadinessError} from '../infrastructure/database-readiness';
 import {ovalityTimeseries} from '../modules/m04-measurements/timeseries';
@@ -9,6 +9,7 @@ import {RuleManagement} from '../modules/m03-rules/management';
 import {SimulationQueries} from '../modules/m02-tasks/simulation';
 import 'reflect-metadata';
 import {AlarmService} from '../modules/m05-alarms/service';
+import {alarmMeasurementScope} from '../modules/m05-alarms/measurement-scope';
 import {MesService} from '../modules/m07-mes/service';
 import {QualityReportService} from '../modules/m06-quality/service';
 import {AdminApi} from '../modules/m00-identity/admin';
@@ -97,13 +98,16 @@ class ApiController{
    else if(method==='GET'&&path==='/api/v1/health/ready'){
     await pool.query('SELECT 1');const w=await pool.query("SELECT process_name,last_seen_at>now()-interval '15 seconds' AS healthy,capabilities FROM ops.process_heartbeat WHERE process_name='analysis-worker'");data={database:'UP',ovality_timeseries:await ovalityTimeseries.health(),analysis_worker:w.rows[0]||{healthy:false,capabilities:[]},implemented:['device-ingestion-1.0','task-binding','evidence'],not_implemented:['analysis','reports','MES','hardware','source-alarms','position-1.1']};
    }else{
-    requireValue(path.startsWith('/api/v1/'),'RESOURCE_NOT_FOUND','接口不存在',404);rate('ip:'+req.ip,600);
+    requireValue(path.startsWith('/api/v1/'),'RESOURCE_NOT_FOUND','接口不存在',404);
+    const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+    const deviceRequest=Boolean(bearer)&&path!=='/api/v1/auth/login'&&path!=='/api/v1/mes/mock-receiver';
+    rate(ipRateBucket(req.ip||'unknown',method,path,req.query.export,deviceRequest),600);
     if(path==='/api/v1/mes/mock-receiver'&&method==='POST'){
      data=mes.mockReceiver(await body(req),req.headers);
     }else if(path==='/api/v1/auth/login'&&method==='POST'){
      rate('login:'+req.ip,15);const b=await body(req);object(b,['username','password']);textField(b.username);textField(b.password,256);const login=await identity.login(b.username,b.password,requestId);res.cookie('hy_session',login.token,cookieOptions);res.cookie('hy_csrf',login.csrf,{...cookieOptions,httpOnly:false});data={user:login.user,csrf_token:login.csrf};setLogActor({id:login.user.id,kind:'USER',factory:login.user.factory_id});
     }else{
-     const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];const actor:Actor=bearer?await identity.device(bearer):await identity.person(cookie(req,'hy_session'));const ctx={actor,requestId};
+     const actor:Actor=bearer?await identity.device(bearer):await identity.person(cookie(req,'hy_session'));const ctx={actor,requestId};
      logActor=actor;setLogActor(actor);setLogInput(undefined,req.query,path);
      if(actor.kind==='USER'&& !['GET','HEAD'].includes(method))identity.csrf(actor,String(req.headers['x-csrf-token']||''));
      const isEvidenceUpload=(path==='/api/v1/evidence'||path==='/api/v1/device-evidence')&&method==='POST';const b=isEvidenceUpload?undefined:await body(req);if(actor.kind==='DEVICE'&&!isEvidenceUpload)rate(deviceRateBucket(actor.id,actor.devices,path,b),120);const key=String(req.headers['idempotency-key']||''),version=String(req.headers['if-match']||'');const p=page(req);if(!isEvidenceUpload)setLogInput(b,req.query,path);
@@ -118,6 +122,40 @@ class ApiController{
        const specs=new Map<string,string>();for(const id of new Set<string>(result.items.map((r:any)=>r.specification_id))){const spec=await catalog.getSpecification(actor.factory,id,db);specs.set(id,spec.code);}
        return {...result,items:result.items.map((r:any)=>({...r,specification_code:specs.get(r.specification_id)})),devices,factory_id:actor.factory};
       });
+     }
+     else if(path==='/api/v1/simulator/dispatch-orders'&&method==='GET'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此查询',403);
+      data=await transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+       const cat=await catalog.list(actor.factory,db);
+       const recs=await rules.list(actor.factory,db);
+       const ctxData=await new SimulationQueries().dispatchContext(actor,cat,recs,req.query as Record<string,string>,db);
+       const allTasks=[...ctxData.orders.flatMap((o:any)=>o.tasks),...ctxData.unbound_auto_tasks];
+       const taskIds=[...new Set<string>(allTasks.map((t:any)=>t.task_id))];
+       const summaries=taskIds.length?await measurements.simulationTaskSummaries(actor,taskIds,db):[];
+       const sumMap=new Map<string,any>(summaries.map((s:any)=>[s.task_id,s]));
+       const enrich=(t:any)=>({...t,summary:sumMap.get(t.task_id)||{total:0,valid:0,invalid:0,failed:0,unevaluated:0,quarantined:0}});
+       return {
+        ...ctxData,
+        orders:ctxData.orders.map((o:any)=>({...o,tasks:o.tasks.map(enrich)})),
+        unbound_auto_tasks:ctxData.unbound_auto_tasks.map(enrich),
+       };
+      });
+     }
+     else if(path==='/api/v1/simulator/dispatch-orders'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此操作',403);
+      data=await transaction(async db=>new SimulationQueries().upsertDispatchOrder(actor,b,db));
+     }
+     else if(path==='/api/v1/simulator/dispatch-orders:delete'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此操作',403);
+      data=await transaction(async db=>new SimulationQueries().deleteDispatchOrder(actor,b,db));
+     }
+     else if(path==='/api/v1/simulator/measurement-evaluations'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此查询',403);
+      data=await measurements.simulationEvaluations(actor,b);
+     }
+     else if(path==='/api/v1/measurements:evaluations'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');
+      data=await measurements.deviceEvaluations(actor,b);
      }
      else if(path==='/api/v1/device-sessions'&&method==='POST')data=await measurements.session(ctx,b);
      else if(path==='/api/v1/device-status:heartbeat'&&method==='POST')data=await measurements.heartbeat(ctx,b);
@@ -391,7 +429,7 @@ class ApiController{
       else if(/^\/api\/v1\/tasks\/[^/:]+$/.test(path)&&method==='GET')data=await tasks.get(actor,path.split('/')[4]);
       else if((path==='/api/v1/measurements/import:parse'||path==='/api/v1/measurements/import/parse')&&method==='POST')data=await measurementImport.parse(actor,b);
       else if((path==='/api/v1/measurements/import:submit'||path==='/api/v1/measurements/import/submit')&&method==='POST')data=await measurementImport.submit(ctx,b,alarms);
-      else if(path==='/api/v1/measurements'&&method==='GET')data=await measurements.query(actor,req.query as Record<string,string>);
+      else if(path==='/api/v1/measurements'&&method==='GET')data=await measurements.query(actor,req.query as Record<string,string>,alarmMeasurementScope);
       else if(/^\/api\/v1\/measurements\/[^/]+\/image$/.test(path)&&method==='GET'){const img=await measurements.image(actor,decodeURIComponent(path.split('/')[4]));res.setHeader('Content-Type',img.contentType);res.setHeader('Content-Length',String(img.buffer.length));res.setHeader('ETag',`"${img.sha256}"`);res.setHeader('Cache-Control','private, no-store');res.status(200).end(img.buffer);return BINARY_RESPONSE_SENT;}else if(/^\/api\/v1\/measurements\/[^/]+$/.test(path)&&method==='GET')data=await measurements.detail(actor,path.split('/')[4]);
       else if(path==='/api/v1/device-status'&&method==='GET'){const devScope=currentDeviceMetricScope(),rows=await measurements.status(actor);if(devScope){const allowed=new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id));data=rows.filter((r:any)=>allowed.has(r.device_id));}else data=rows;}
       else if(path==='/api/v1/audit-events'&&method==='GET')data=paged(await identity.audits(actor,p.limit+1,p.after),p.limit);

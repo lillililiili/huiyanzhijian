@@ -99,6 +99,9 @@ describe("CFG01 AdminApp initialization visibility", () => {
     expect(text).toContain("操作审计");
     expect(text).toContain("系统设置");
     expect(text).not.toContain("初始化配置");
+    expect(text).not.toContain("35–220kV 高压电缆");
+    expect(text).not.toContain("聚焦铜丝屏蔽间隙关键量测");
+    expect(host.querySelector(".sidebar-bottom strong")?.textContent).toBe("慧眼智检 · 质见未来");
     expect(text).not.toContain("页面加载失败");
   });
 

@@ -1,8 +1,10 @@
 import {labelSecond} from '../displayTime';
+import {taskOrderLabel,type Task} from '../../shared/api';
 import {isMetricEnabled} from '../../shared/metricScope';
 import {formatNominal,formatPassRate} from '../../shared/numericFormat';
 export const kinds={TASK_ORDER:'任务单报',DAILY:'日报',WEEKLY:'周报',MONTHLY:'月报',QUARTERLY:'季报',YEARLY:'年报',WORK_ORDER:'工单报'};
 export type Kind=keyof typeof kinds;
+export const workbenchKinds:readonly Kind[]=['TASK_ORDER','DAILY','WEEKLY','MONTHLY','QUARTERLY','YEARLY'];
 export const metrics:Record<string,string>={SHIELD_OVERLAP_RATE:'金属屏蔽搭盖率',WIRE_GAP:'铜丝屏蔽间隙',OVALITY:'电缆不圆度',SHEATH_THICKNESS:'护套厚度'};
 export const metricShortLabels:Record<string,string>={SHIELD_OVERLAP_RATE:'搭盖率',WIRE_GAP:'铜丝间隙',OVALITY:'不圆度',SHEATH_THICKNESS:'护套厚度'};
 export function activeReportMetrics(raw?:string):Record<string,string>{
@@ -12,6 +14,12 @@ export type ScopeInput={kind:Kind;anchor:string;order_id:string;line_id?:string;
 export type Stats={total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;quarantined:number;minimum?:number|null;maximum?:number|null;average?:number|null;sum?:number|null};
 export type MetricStats=Stats&{metric_code:string;unit:string;method_id:string;task_id?:string;bucket?:string};
 export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]};alarm_review?:AlarmReview};
+/** 旧任务单报可能只在报告层冻结单号。对外报告不以内部流水号或 ID 兜底。 */
+export function reportOrderLabel(s:Snapshot,task?:Partial<Task>,spoolCode?:string,orderCode?:string){
+ const {odm_line_id,context_snapshot,current_spool_code,current_order_code}=task||{};
+ return taskOrderLabel({odm_line_id,context_snapshot,current_spool_code,current_order_code},
+  {odm_line_id:s.task_order?.line_id},spoolCode,orderCode);
+}
 /** ALM02：超限记录按报警处理结论分类；旧报告没有此项。 */
 export type AlarmReview={failed:number;pending:number;by:Record<string,number>};
 const conclusionLabels:[string,string][]=[['FALSE_ALARM','误报'],['REWORK','已返工'],['CONCESSION','让步放行'],['OTHER','其他处理'],['UNSPECIFIED','已处理']];
@@ -24,6 +32,7 @@ export const time=(s:string)=>s?labelSecond(s):'—';
 export function methodDisplayLabel(id?:string|null):string{
  if(!id)return '标准量测方法';
  const map:Record<string,string>={
+ 'device-process-width':'按设备上报标准间隙判定',
   'test-jx':'铜丝间隙在线量测方法',
   'jx-v1':'铜丝间隙在线量测方法',
   'sim-wire-gap-direct.v1':'铜丝间隙直接量测法',
@@ -41,11 +50,47 @@ export function methodDisplayLabel(id?:string|null):string{
  return map[id]||id;
 }
 export const groupKey=(s:MetricStats)=>[s.metric_code,s.unit,s.method_id].join('|');
-export function ruleText(r:any,u=''):string{if(!r?.comparison)return '缺少判定规则';const b=r.comparison;const bounds=[b.lower!=null?`≥ ${formatNominal(String(b.lower))}`:'',b.upper!=null?`≤ ${formatNominal(String(b.upper))}`:''].filter(Boolean).join('，');return `${bounds} ${unit(u||r.unit||'')}`.trim();}
-export function matrix(s:Snapshot){const active=activeReportMetrics();return s.spools.map(sp=>({spool:sp,columns:Object.keys(active).map(metric=>{const tasks=s.tasks.filter(t=>t.spool_id===sp.id&&t.metric_code===metric);const stats=s.taskStats.filter(t=>tasks.some(x=>x.id===t.task_id));const total=stats.reduce((n,x)=>n+x.total,0),failed=stats.reduce((n,x)=>n+x.failed,0),other=stats.reduce((n,x)=>n+x.invalid+x.unevaluated,0);return {metric,total,failed,other,label:!total?'无记录':failed?`${num(failed,0)} 条超限`:other?'需核查':'记录符合'};})}));}
+export function ruleText(r:any,u=''):string{if(!r?.comparison)return r?.parameters?.source==='DEVICE_PROCESS_WIDTH'?'按设备标准间隙判定':'缺少判定规则';const b=r.comparison;const bounds=[b.lower!=null?`≥ ${formatNominal(String(b.lower))}`:'',b.upper!=null?`≤ ${formatNominal(String(b.upper))}`:''].filter(Boolean).join('，');return `${bounds} ${unit(u||r.unit||'')}`.trim();}
+/** 只读冻结快照。一个盘可覆盖多张任务单，统计必须按任务 ID 关联。 */
+export function reportOrderCount(s:Snapshot) {
+ const ids = new Set(s.tasks.map(task => task.odm_line_id?.trim() || task.context_snapshot?.odm_line_id?.trim()
+  || s.task_order?.line_id?.trim() || task.context_snapshot?.scan_execution?.source_task_id || task.id || task));
+ return ids.size;
+}
+export function reportTaskCountLabel(s:Snapshot) {
+ const count = reportOrderCount(s);
+ return count + ' 个任务单' + (count < s.tasks.length ? '，' + s.tasks.length + ' 次检测' : '');
+}
+export function reportTasks(s:Snapshot){
+ const repeated = new Set(s.tasks.map(t=>t.context_snapshot?.scan_execution?.source_task_id).filter(Boolean));
+ const spools=new Map(s.spools.map(sp=>[sp.id,sp])),orders=new Map(s.orders.map(o=>[o.id,o.external_code]));
+ const stats=new Map<string,MetricStats[]>();
+ for(const row of s.taskStats){
+  if(!row.task_id)continue;
+  if(!stats.has(row.task_id))stats.set(row.task_id,[]);
+  stats.get(row.task_id)!.push(row);
+ }
+ return s.tasks.map(task=>{
+  const spool=spools.get(task.spool_id);
+  const number=reportOrderLabel(s,task,spool?.spool_code,orders.get(task.work_order_id||spool?.work_order_id));
+  const round = task.context_snapshot?.scan_execution?.round ?? (repeated.has(task.id) ? 1 : undefined);
+  const label = Number.isSafeInteger(round) && round > 0 ? number + ' · 第 ' + round + ' 轮' : number;
+  return {task,label,stats:stats.get(task.id)||[]};
+ });
+}
+export function matrix(s:Snapshot){
+ const codes=Object.keys(activeReportMetrics());
+ return reportTasks(s).map(({task,label,stats})=>({
+  id:task.id,label,columns:codes.map(metric=>{
+   const rows=stats.filter(r=>r.metric_code===metric);
+   const total=rows.reduce((n,x)=>n+x.total,0),failed=rows.reduce((n,x)=>n+x.failed,0),other=rows.reduce((n,x)=>n+x.invalid+x.unevaluated,0);
+   return {metric,total,failed,other,label:!total?'无记录':failed?num(failed,0)+' 条超限':other?'需核查':'记录符合'};
+  })
+ }));
+}
 export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无检测记录。';const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
  // 说人话：短句、一事一说，只给数字和要做的事。
- const head=`共 ${num(t.total,0)} 条记录（${s.spools.length} 根线缆、${s.tasks.length} 个任务）。`;
+ const head=`共 ${num(t.total,0)} 条记录（${reportTaskCountLabel(s)}）。`;
  if(!judged)return head+'均未判定，不计算符合率。';
  const review_=alarmReviewText(s);
  return head+(t.failed?(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`):'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;

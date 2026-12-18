@@ -4,6 +4,31 @@ import {pool} from '../../infrastructure/db';
 import {ApiError} from '../../infrastructure/errors';
 export const units:Record<string,string>={SHIELD_OVERLAP_RATE:'%',WIRE_GAP:'mm',OVALITY:'%',SHEATH_THICKNESS:'mm'};
 export const unapproved={schema_version:'rule-snapshot.v1',method_id:null,method_version:null,approval_state:'UNAPPROVED',comparison:null,parameters:{}};
+export function normalizeWireGapProcessWidthMm(raw:unknown,gapUnit='mm'):string|null{
+ if(raw===null||raw===undefined||raw===''||gapUnit==='UNKNOWN')return null;
+ if(typeof raw==='number'&&!Number.isFinite(raw))return null;
+ try{
+  let d=new Decimal(String(raw).trim());
+  if(!d.isFinite()||d.lte(0))return null;
+  if(gapUnit==='cm')d=d.mul(10);
+  else if(gapUnit==='m')d=d.mul(1000);
+  else if(gapUnit!=='mm')return null;
+  const formatted=d.toFixed().replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
+  return /^(?:0|[1-9]\d{0,13})(?:\.\d{1,10})?$/.test(formatted)?formatted:null;
+ }catch{
+  return null;
+ }
+}
+export function buildWireGapDeviceRuleSnapshot(environment:string,processWidthMm:string|null=null){
+ return {
+  schema_version:'rule-snapshot.v1',
+  method_id:'device-process-width',
+  method_version:'1.0',
+  approval_state:environment==='REAL'?'APPROVED':'TEST_ONLY',
+  comparison:processWidthMm?{operator:'LE',lower:null,upper:processWidthMm}:null,
+  parameters:{unit:'mm',source:'DEVICE_PROCESS_WIDTH'},
+ };
+}
 // Historical versions stay immutable; presentation text is independent of frozen rules.
 export function recipePresentation<T extends {name?:string;standard_reference?:string}>(row:T):T {
  return {...row,name:row.name?.replaceAll('演示',''),standard_reference:row.standard_reference?.replaceAll('历史演示配置','初始配置')};

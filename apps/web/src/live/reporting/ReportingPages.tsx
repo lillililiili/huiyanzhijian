@@ -4,7 +4,7 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit,missingScope} from './model';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
@@ -14,24 +14,24 @@ const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
 function initial(params?:URLSearchParams):ScopeInput{
   const kind=params?.get('kind') as Kind;
   return {
-    kind:kind in kinds?kind:'DAILY',
+    kind:workbenchKinds.includes(kind)?kind:'DAILY',
     anchor:params?.get('anchor')||today(),
-    order_id:params?.get('order_id')||'',
-    line_id:params?.get('line_id')||'',
+    order_id:'',
+    line_id:kind==='TASK_ORDER'?params?.get('line_id')||'':'',
     environment:'',
     presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}
   };
 }
 
-function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;orders:any[];busy:boolean}){
+function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;busy:boolean}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
   const missingOrder=missingScope(value);
   const taskOrder=value.kind==='TASK_ORDER';
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
-        {Object.entries(kinds).map(([key,label])=>(
-          <button key={key} type="button" disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key as Kind})}>{label}</button>
+        {workbenchKinds.map(key=>(
+          <button key={key} type="button" disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key,line_id:key==='TASK_ORDER'?value.line_id:''})}>{kinds[key]}</button>
         ))}
       </div>
       <div className="rp-fields rp-filter-row">
@@ -41,19 +41,12 @@ function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChang
             <small>汇总该单号在各设备的检测</small>
           </label>
         )}
-        {value.kind!=='WORK_ORDER'&&!taskOrder&&(
+        {!taskOrder&&(
           <label>统计日期
             <input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/>
             <small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small>
           </label>
         )}
-        {!taskOrder&&<label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}
-          <select aria-label="工单范围" value={value.order_id} disabled={busy} onChange={e=>set({order_id:e.target.value})}>
-            <option value="">{value.kind==='WORK_ORDER'?'请选择工单':'全部工单'}</option>
-            {orders.map(o=><option key={o.id} value={o.id}>{o.external_code}</option>)}
-          </select>
-          <small>{value.kind==='WORK_ORDER'?'汇总该工单全部线缆':'可选'}</small>
-        </label>}
         <div className="rp-query-slot">
           <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
         </div>
@@ -71,7 +64,7 @@ function Summary({s}:{s:Snapshot}){
     <>
       <div className="rp-kpis">
         {[
-          ['检测记录',num(t.total,0),`${s.tasks.length} 个任务 · ${s.spools.length} 根线缆`],
+          ['检测记录',num(t.total,0),reportTaskCountLabel(s)],
           ['已判定符合率',rate(t),`符合 ${num(t.passed,0)} / 已判定 ${num(t.passed+t.failed,0)}`],
           ['超限记录',num(t.failed,0),''],
           ['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或未判定']
@@ -84,11 +77,8 @@ function Summary({s}:{s:Snapshot}){
         <p>{conclusion(s)}</p>
         <small>{s.scope.label} · 截止 {time(s.captured_at)} · 按采样时间统计</small>
       </div>
-      {s.task_order&&(
-        <div className="rp-conclusion">
-          <strong>任务单 {s.task_order.line_id}</strong>
-          <p>规格：{s.task_order.specifications.length?s.task_order.specifications.map(x=>x.name&&x.name!==x.code?`${x.code}（${x.name}）`:x.code).join('、'):'未匹配'}{s.task_order.specifications.length&&s.task_order.specification_pending_tasks.length?`；另有 ${s.task_order.specification_pending_tasks.length} 个任务未匹配。`:'。'}</p>
-        </div>
+      {s.task_order?.line_id&&!s.scope.label?.includes(`任务单 ${s.task_order.line_id}`)&&(
+        <div className="rp-conclusion"><strong>任务单 {s.task_order.line_id}</strong></div>
       )}
     </>
   );
@@ -101,19 +91,16 @@ function Tables({s}:{s:Snapshot}){
   return (
     <div className="rp-panel">
       <div className="rp-panel-head">
-        <h3>{cols.length===4?'线缆四项检测矩阵':'线缆检测结果矩阵'}</h3>
-        <small>{rows.length} 根线缆 · 每页 10 根</small>
+        <h3>任务单检测结果汇总</h3>
+        <small>{reportTaskCountLabel(s)} · 每页 10 项</small>
       </div>
       <div className="rp-scroll">
         <table>
-          <thead><tr><th>工单 / 盘号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead>
+          <thead><tr><th>任务单号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead>
           <tbody>
             {rows.slice((page-1)*10,page*10).map(r=>(
-              <tr key={r.spool.id}>
-                <td>
-                  <small>{s.orders.find(o=>o.id===r.spool.work_order_id)?.external_code}</small><br/>
-                  <a href={`#trace?spool=${encodeURIComponent(r.spool.id)}`}>{r.spool.spool_code}</a>
-                </td>
+              <tr key={r.id}>
+                <td><strong>{r.label}</strong></td>
                 {r.columns.map(c=>(
                   <td key={c.metric}>
                     <span className={c.failed?'rp-bad':c.other||!c.total?'rp-muted':'rp-good'}>{c.label}</span><br/>
@@ -125,7 +112,7 @@ function Tables({s}:{s:Snapshot}){
           </tbody>
         </table>
       </div>
-      {!rows.length&&<p>所选范围没有线缆记录。</p>}
+      {!rows.length&&<p>所选范围没有检测任务记录。</p>}
       <div className="rp-actions">
         <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
         <span>{page} / {Math.max(1,Math.ceil(rows.length/10))}</span>
@@ -188,16 +175,6 @@ function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number
   );
 }
 
-function useOrders(api:ApiClient){
-  const [orders,setOrders]=useState<any[]>([]),[error,setError]=useState('');
-  useEffect(()=>{
-    let live=true;
-    void api.all<any>('/work-orders').then(r=>{if(live)setOrders(r);}).catch(e=>{if(live)setError(e.message);});
-    return()=>{live=false;};
-  },[api]);
-  return {orders,error};
-}
-
 export function ReportingReports({api,user,params}:Props){
   const active=activeReportMetrics(),activeCodes=Object.keys(active);
   const write=!user||user.permissions.includes('reports:write');
@@ -222,7 +199,6 @@ export function ReportingReports({api,user,params}:Props){
 
   const key=useRef('');
   const autoQueried=useRef(false);
-  const {orders,error:orderError}=useOrders(api);
 
   useEffect(()=>{
     let live=true;
@@ -298,9 +274,7 @@ export function ReportingReports({api,user,params}:Props){
     }
   }
 
-  const subtitle=activeCodes.length===4
-    ?'按周期、工单或任务单统计，生成报告。'
-    :`${Object.values(active).join('、')}：按周期、工单或任务单统计，生成报告。`;
+  const subtitle='按任务单或周期统计，生成质量报告。';
 
   return (
     <div className="rp">
@@ -326,13 +300,13 @@ export function ReportingReports({api,user,params}:Props){
         </button>
       </div>
 
-      {(error||orderError)&&<div className="rp-error" role="alert">{error||orderError}</div>}
+      {error&&<div className="rp-error" role="alert">{error}</div>}
 
       {activeTab==='workbench'?(
         <>
-          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} orders={orders} busy={busy}/>
+          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy}/>
           {missingScope(input)&&!snapshot&&(
-            <p className="rp-notice">{input.kind==='TASK_ORDER'?'请填写任务单号。':'请选择工单。'}</p>
+            <p className="rp-notice">请填写任务单号。</p>
           )}
           {scopeDirty&&(
             <p className="rp-notice">范围已改，请点“查询统计”。</p>

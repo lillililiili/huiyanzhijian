@@ -1,6 +1,29 @@
 import type { Rule } from './api';
 import { formatDisplayUnit, formatMeasured, formatMeter, minDecimalsForUnit } from '../shared/numericFormat';
 
+export function extractMeasurementProcessWidth(rawPayload: unknown): string | null {
+  const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
+  if (!rawData || typeof rawData !== 'object') return null;
+  let candidate: unknown = rawData.process_width;
+  if ((candidate === undefined || candidate === null) && typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('processWidth')) {
+    try {
+      const parsed = JSON.parse(rawData.vendor_record_json) as Record<string, unknown>;
+      candidate = parsed?.processWidth;
+      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+        const unit = rawData.gap_unit === 'cm' ? 10 : rawData.gap_unit === 'm' ? 1000 : rawData.gap_unit === 'UNKNOWN' ? 0 : 1;
+        candidate = unit > 0 ? candidate * unit : null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (candidate === null || candidate === undefined || candidate === '') return null;
+  const text = String(candidate).trim();
+  if (!/^\d+(\.\d+)?$/.test(text) || Number(text) <= 0) return null;
+  const compact = compactDecimal(text);
+  return compact === '—' ? null : compact;
+}
+
 export function extractMeasurementCoreSpeed(rawPayload: unknown): string | null {
   const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
   if (!rawData || typeof rawData !== 'object') return null;
@@ -53,7 +76,7 @@ export function formatMeasuredWithUnit(value: string | null | undefined, unit?: 
 
 export function detectionLimit(rule: Rule | undefined, unit: string): string {
   const c = rule?.comparison;
-  if (!c) return '仅采集';
+  if (!c) return rule?.parameters?.source === 'DEVICE_PROCESS_WIDTH' ? '按设备标准间隙' : '仅采集';
   const u = formatDisplayUnit(unit);
   const suffix = u ? ` ${u}` : '';
   if (c.operator === 'GE' && c.lower != null) return `≥ ${compactDecimal(c.lower)}${suffix}`;

@@ -28,6 +28,32 @@ export class DeviceClient{
   if(!r.ok)throw new HttpFailure(r.status,0);const b=await r.json() as any;
   if(b.code!=='OK'||!b.data||!Array.isArray(b.data.items)||!Array.isArray(b.data.devices)||!Number.isInteger(b.data.total)||typeof b.data.factory_id!=='string')throw Error('Invalid simulator catalog response');return b.data;
  }
+ async dispatchOrders(params:Record<string,string>={}){
+  const qs=new URLSearchParams(Object.entries(params).filter(([,v])=>v!==undefined&&v!=='')).toString();
+  const r=await fetch(this.url+'/api/v1/simulator/dispatch-orders'+(qs?'?'+qs:''),{headers:{Authorization:'Bearer '+this.token},signal:AbortSignal.timeout(6000),redirect:'error'});
+  if(!r.ok)throw new HttpFailure(r.status,0);const b=await r.json() as any;
+  if(b.code!=='OK'||!b.data)throw Error('Invalid simulator dispatch-orders response');return b.data;
+ }
+ async measurementEvaluations(deviceId:string,sourceIds:string[]){
+  const r=await fetch(this.url+'/api/v1/simulator/measurement-evaluations',{method:'POST',headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json'},body:JSON.stringify({device_id:deviceId,source_ids:sourceIds}),signal:AbortSignal.timeout(6000),redirect:'error'});
+  if(!r.ok)throw new HttpFailure(r.status,0);const b=await r.json() as any;
+  if(b.code!=='OK'||!b.data||!Array.isArray(b.data.items))throw Error('Invalid simulator measurement-evaluations response');
+  return b.data;
+ }
+ async upsertDispatchOrder(payload:unknown){
+  const r=await fetch(this.url+'/api/v1/simulator/dispatch-orders',{method:'POST',headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(6000),redirect:'error'});
+  const b=await r.json() as any;
+  if(!r.ok)throw new ModelError(r.status,b.code||'DISPATCH_SAVE_FAILED',b.message||'保存模拟客户任务单失败');
+  if(b.code!=='OK'||!b.data)throw new ModelError(502,'DISPATCH_RESPONSE_INVALID','平台派工接口响应异常');
+  return b.data;
+ }
+ async deleteDispatchOrder(lineId:string){
+  const r=await fetch(this.url+'/api/v1/simulator/dispatch-orders:delete',{method:'POST',headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json'},body:JSON.stringify({line_id:lineId}),signal:AbortSignal.timeout(6000),redirect:'error'});
+  const b=await r.json() as any;
+  if(!r.ok)throw new ModelError(r.status,b.code||'DISPATCH_DELETE_FAILED',b.message||'删除模拟客户任务单失败');
+  if(b.code!=='OK'||!b.data)throw new ModelError(502,'DISPATCH_RESPONSE_INVALID','平台派工删除响应异常');
+  return b.data;
+ }
  async scanRequest(path:string,payload?:unknown){
   const r=await fetch(this.url+'/api/v1'+path,{method:payload===undefined?'GET':'POST',headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json'},body:payload===undefined?undefined:JSON.stringify(payload),signal:AbortSignal.timeout(8000),redirect:'error'});const b=await r.json() as any;
   if(!r.ok)throw new ModelError(r.status,b.code||'SCAN_FAILED',b.message||'扫码未被中心接受');

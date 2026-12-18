@@ -97,7 +97,7 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     vi.restoreAllMocks();
   });
 
-  it("TASKNO01 task-number report requires a task number, previews by line_id and shows the matched specification", async () => {
+  it("TASKNO01 task-number report requires a task number and previews by line_id without product details", async () => {
     const api = new ApiClient();
     vi.spyOn(api, "all").mockResolvedValue([]);
     const reqSpy = vi.spyOn(api, "request").mockImplementation(async (path, body) => {
@@ -131,8 +131,16 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect((call[1] as any).kind).toBe("TASK_ORDER");
     expect((call[1] as any).line_id).toBe("RW-0001");
     expect(host.textContent).toContain("任务单 RW-0001");
-    expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
-    expect(host.textContent).toContain("规格：SP110-1000（110kV 1×1000）；另有 1 个任务未匹配。");
+    expect(host.textContent).not.toMatch(/规格：|SP110-1000|110kV 1×1000/);
+    expect(host.querySelectorAll(".rp-conclusion")).toHaveLength(1);
+    const monthly = [...host.querySelectorAll("button")].find(b => b.textContent === "月报")!;
+    await act(async () => { monthly.click(); });
+    expect(host.querySelector('[aria-label="任务单号"]')).toBeNull();
+    expect(host.querySelector('[aria-label="工单范围"]')).toBeNull();
+    await act(async () => { queryBtn.click(); });
+    const monthRequest = reqSpy.mock.calls.filter(([path])=>path==="/reporting/preview").at(-1)!;
+    expect(monthRequest[1]).toMatchObject({kind:"MONTHLY", order_id:"", line_id:""});
+    expect(api.all).not.toHaveBeenCalled();
   });
 
   it("replaces two-item reports group in business sidebar with a single direct link while keeping prototype nav intact", () => {
@@ -198,7 +206,12 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect(host.textContent).toContain("统计分析与报告编制");
     expect(host.textContent).toContain("已归档报告（1）");
     expect(host.textContent).toContain("在线统计视图");
-    expect(host.textContent).toMatch(/线缆(四项检测|检测结果)矩阵/);
+    expect(host.textContent).toContain("任务单检测结果汇总");
+    expect(host.textContent).toContain("按任务单或周期统计，生成质量报告。");
+    expect([...host.querySelectorAll('.rp-tabs button')].map(b => b.textContent)).toEqual(["任务单报","日报","周报","月报","季报","年报"]);
+    expect(host.querySelector('.rp-filter-row select')).toBeNull();
+    expect(host.querySelector('.rp-filter-row input[type="date"]')).toBeTruthy();
+    expect(api.all).not.toHaveBeenCalled();
     expect(host.textContent).toContain("指标数值统计");
 
     // Mode bar keeps only the two-mode switcher without duplicate right-hand button

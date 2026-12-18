@@ -1,5 +1,17 @@
 import type {Measurement,Rule,Task} from './api';
 
+// A null center assignment is explicit. Only older responses omit this field.
+export function measurementTaskId(record:Measurement){
+ if(record.task_id!==undefined)return record.task_id;
+ const contextId=record.business_context?.task_id;
+ return contextId!==undefined?contextId:record.raw_payload.task_id;
+}
+
+export function measurementContext(record:Measurement){
+ const id=measurementTaskId(record),ctx=record.business_context;
+ return id&&ctx&&(ctx.task_id===undefined||ctx.task_id===id)?ctx:undefined;
+}
+
 export const metricIllustrations:Record<string,{name:string;direction:'LOW'|'HIGH';unit:string}>={
  SHIELD_OVERLAP_RATE:{name:'搭盖率偏低',direction:'LOW',unit:'%'},
  WIRE_GAP:{name:'铜丝间隙偏大',direction:'HIGH',unit:'mm'},
@@ -25,7 +37,7 @@ export function ruleDirection(value:string|null,rule?:Rule):'LOW'|'HIGH'|null {
 }
 export function matchDefect(record:Measurement,task?:Task):{name?:string;direction?:'LOW'|'HIGH';reason:string} {
  if(!task)return {reason:'缺少任务规则，无图。'};
- if(record.raw_payload.task_id!==task.id||record.metric_code!==task.metric_code)return {reason:'记录与任务不一致，无图。'};
+ if(measurementTaskId(record)!==task.id||record.metric_code!==task.metric_code)return {reason:'记录与任务不一致，无图。'};
  if(record.quality_result!=='FAIL'||record.raw_payload.data_status!=='VALID'||record.receipt_status!=='STORED')return {reason:'仅超限记录有图。'};
  const asset=metricIllustrations[record.metric_code];if(!asset)return {reason:'此检测项无图。'};
  if(record.unit!==asset.unit)return {reason:'单位不一致，无图。'};

@@ -8,6 +8,7 @@ import {DeviceClient, HttpFailure, verifyAssignment} from './client';
 import {edgeRequest} from './edge-client';
 import {OdmScanner} from './odm-scanner';
 import {EdgeDelivery} from './edge-delivery';
+import {WorkbenchManager} from './workbench';
 import {SpecificationStore,previewSpecification} from './specification';
 import {ModelStore,hashInput} from './model-store';
 import {insist,keys,fixed} from './cable-model';
@@ -19,7 +20,7 @@ export class WebError extends Error {
 export const requireWeb = (ok: unknown, status: number, code: string, message: string) => {
   if (!ok) throw new WebError(status, code, message);
 };
-export const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,89}$/.test(id);
+export const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id);
 const scenarios = ['mixed', 'normal', 'boundary', 'over', 'invalid', SCENARIO_PERFECT, SCENARIO_OVERLAP_DEFECT, SCENARIO_GAP_GLITCH, SCENARIO_OVALITY_OUT_OF_BOUNDS, SCENARIO_SENSOR_BLOCKED, 'perfect', 'overlap_defect', 'gap_glitch', 'ovality_out_of_bounds', 'sensor_blocked'];
 type Input = {request_id: string; device_id: string; scenario: string; count: number; interval_ms: number; seed: number};
 type Job = {id: string; run_id: string; device_id: string; command: string; status: string; input: string; request_hash: string; started_at: string; ended_at: string | null; exit_code: number | null; message: string | null};
@@ -31,6 +32,7 @@ export class WebManager {
   readonly specifications: SpecificationStore;
   readonly feed: FeedControl;
   readonly odmScanner: OdmScanner;
+  readonly workbench: WorkbenchManager;
   private modelBusy=new Set<string>();
   private children = new Map<string, ChildProcess>();
   private deviceCache: {expires: number; result: any} | null = null;
@@ -47,6 +49,7 @@ export class WebManager {
     this.specifications=new SpecificationStore(this.queue);
     this.feed=new FeedControl(this.queue);
     this.client = new DeviceClient(apiUrl, token, this.queue);
+    this.workbench = new WorkbenchManager(this.queue, this.client, databasePath, apiUrl, token);
     this.odmScanner=new OdmScanner(this.queue,this.client,async device=>{
       const jobs=this.queue.db.prepare("SELECT * FROM web_execution WHERE device_id=? AND status IN('STARTING','RUNNING','STOPPING')").all(device) as Job[];
       for(const job of jobs){const child=this.children.get(job.id);if(child){const ended=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new WebError(409,'CAPTURE_STOP_PENDING','采样进程尚未停止，请重试原扫码')),8000);child.once('close',()=>{clearTimeout(timer);resolve();});});this.control(job.run_id,'stop');await ended;}else this.control(job.run_id,'stop');}
@@ -579,6 +582,7 @@ export class WebManager {
     for(const child of this.children.values())child.kill('SIGKILL');
     for(let i=0;i<20 && this.children.size;i++)await new Promise(r=>setTimeout(r,100));
     if(this.receiptSync)await this.receiptSync;
+    await this.workbench.close();
     this.queue.db.close();
   }
 }

@@ -35,6 +35,13 @@ function isRecordRuleFailure(record, ruleSnapshot) {
   if (val === null || val === undefined || val === '') {
     return { isFail: false, reason: 'MISSING_VALUE_SKIPPED' };
   }
+  const srcRes = record.values?.[0]?.source_quality_result;
+  if (srcRes === 'FAIL') {
+    return { isFail: true, reason: null };
+  }
+  if (srcRes === 'PASS') {
+    return { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
+  }
   if (ruleSnapshot === undefined) {
     return { isFail: true, reason: null };
   }
@@ -254,6 +261,7 @@ async function syncRecordEvidence({
   timeoutMs = 8000,
   imageBaseUrl,
   allowedImageHosts,
+  beforePlatformUpload,
 }) {
   if (record && (record.data_status !== undefined || ruleSnapshot !== undefined)) {
     const evalCheck = isRecordRuleFailure(record, ruleSnapshot);
@@ -301,6 +309,9 @@ async function syncRecordEvidence({
   };
 
   const multipart = buildMultipartEvidenceBody(metadata, imageBytes, rawPicPath);
+  if (typeof beforePlatformUpload === 'function') {
+    await beforePlatformUpload();
+  }
   const resp = await fetch(platformUrl.replace(/\/$/, '') + '/api/v1/evidence', {
     method: 'POST',
     headers: {

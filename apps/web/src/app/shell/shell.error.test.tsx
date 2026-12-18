@@ -61,6 +61,7 @@ test("a thrown page shows the reload boundary instead of a blank screen", async 
     localRoot.render(<App store={store} />);
   });
   expect(document.querySelector("#main-content h1")?.textContent).toBe("页面加载失败");
-  expect(document.querySelector("#main-content p")?.textContent).toBe("占位失败");
+  expect(document.querySelector("#main-content p")?.textContent).toBe("请重新加载页面。若仍无法打开，请联系管理员。");
+  expect(document.querySelector("#main-content")?.textContent).not.toContain("占位失败");
   expect([...document.querySelectorAll("#main-content button")].some(button => button.textContent === "重新加载")).toBe(true);
 });

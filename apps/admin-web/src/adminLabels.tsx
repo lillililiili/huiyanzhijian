@@ -31,7 +31,8 @@ export function formatAdminActor(
       });
     return devices.length ? `设备凭据（${devices.join('、')}）` : '设备凭据';
   }
-  return raw || (actorType ? actorTypeNames[actorType] || actorType : '') || actorId || '—';
+  if (raw && (raw !== actorId || !isLongIdentifier(raw))) return raw;
+  return (actorType && actorTypeNames[actorType]) || '未记录操作人';
 }
 
 export const roleNames: Record<string, string> = {
@@ -93,7 +94,6 @@ export const levelNames: Record<string, string> = {
 };
 
 export const logEventNames: Record<string, string> = {
-  HTTP_REQUEST: '常规请求完成',
   HTTP_REJECTED: '请求被拒绝',
   HTTP_FAILED: '请求处理失败',
   HTTP_SLOW: '请求耗时较长',
@@ -130,6 +130,7 @@ export const apiCodeNames: Record<string, string> = {
   PASSWORD_POLICY: '密码不符合安全长度或复杂度要求',
   LAST_ADMIN: '每个工厂须至少保留一名有效管理员',
   RATE_LIMITED: '请求过于频繁',
+  DISPATCH_ALREADY_EXISTS: '任务单已存在',
   DEPENDENCY_UNAVAILABLE: '依赖服务暂不可用',
   PROJECTION_NOT_READY: '统计投影尚未准备就绪',
   TASK_STATE_CONFLICT: '当前任务状态不允许此操作',
@@ -180,6 +181,7 @@ export const auditActionNames: Record<string, string> = {
   ALARM_DISPOSITION_SUBMITTED: '提交报警处置结果',
   ALARM_VERIFIED_CLOSED: '复核结案报警',
   ALARM_REVIEW_REJECTED: '驳回报警重新处置',
+  HISTORICAL_ASSIGNMENT_CORRECTED: '更正历史采样归属',
   QUALITY_REPORT_GENERATE: '生成质量报告',
   MANUAL_IMPORT_SUBMITTED: '提交人工导入数据',
   DEVICE_SESSION_OPEN: '建立设备通信连接',
@@ -233,14 +235,52 @@ export function formatAuditResource(code?: string | null): string {
 export function ingestionReasonLabel(code?: string | null): string {
   if (!code || code === 'NONE') return '正常';
   const mapped = reasonDisplayLabel(code);
-  return mapped !== code ? mapped : `校验异常（代码：${code}）`;
+  return mapped !== code ? mapped : apiCodeNames[code] || '原因待核实';
+}
+
+const requestSubjects: Record<string, string> = {
+  '/api/v1/measurements:ingest': '测量数据上报',
+  '/api/v1/devices/_/odm-auto-bind': '设备自动绑定',
+  '/api/v1/devices/_/odm-auto-finish': '设备任务自动结束',
+  '/api/v1/device-status:heartbeat': '设备心跳上报',
+  '/api/v1/evidence': '检测凭证传输',
+  '/api/v1/simulator/measurement-evaluations': '测量结果查询',
+  '/api/v1/simulator/dispatch-orders': '任务单请求',
+  '/api/v1/ingestion/profile': '采集配置查询',
+  '/api/v1/alarms': '报警事件查询',
+  '/api/v1/catalog': '基础档案查询',
+};
+
+export function logEventTitle(record: {
+  event?: string; message?: string; status?: number; duration_ms?: number;
+  route?: string; context?: { route?: string };
+}) {
+  const event = record.event || '';
+  if (event.startsWith('HTTP_')) {
+    const subject = requestSubjects[record.route || record.context?.route || ''] || '请求';
+    // Older rows used HTTP_REQUEST even for failures and slow calls.
+    if (event === 'HTTP_FAILED' || Number(record.status) >= 500) return subject + '处理失败';
+    if (event === 'HTTP_REJECTED' || Number(record.status) >= 400) return subject + '被拒绝';
+    if (event === 'HTTP_SLOW' || Number(record.duration_ms) >= 1000) return subject + '耗时较长';
+    return subject + '异常';
+  }
+  if (event === 'LOGIN_SUCCEEDED' || event === 'LOGIN_FAILED') return '账号登录';
+  if (record.message && /[\u4e00-\u9fff]/.test(record.message) && !record.message.includes('/api/')) {
+    return record.message.replace(/：(成功|已拒绝|失败)$/, '');
+  }
+  return logEventNames[event] || '平台运行事件';
 }
 
 export function formatHttpOutcome(status?: number | null, code?: string | null): string {
-  const codeText = code ? apiCodeNames[code] || ingestionReasonLabel(code) : '';
-  if (!status) return codeText || '内部运行事件';
-  if (status >= 200 && status < 300) return code && code !== 'OK' ? `${codeText}（${status}）` : `处理成功（${status}）`;
-  return codeText ? `${codeText}（HTTP ${status}）` : `请求异常（HTTP ${status}）`;
+  if (code && code !== 'OK') {
+    const reason = apiCodeNames[code] || reasonDisplayLabel(code);
+    if (reason && reason !== code && reason !== '—') return reason;
+  }
+  if (!status) return '内部事件';
+  if (status >= 500) return '服务处理失败';
+  if (status >= 400) return '请求未通过';
+  if (status >= 300) return '请求已转向';
+  return status >= 200 && (!code || code === 'OK') ? '处理成功' : '结果待核实';
 }
 
 export function isLongIdentifier(value?: string | null): boolean {

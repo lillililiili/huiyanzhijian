@@ -7,14 +7,17 @@ export async function reportContext(db:PoolClient,factory:string,orderId:string,
  const orders=(await db.query('SELECT id,external_code,specification_ids FROM m02.work_order WHERE factory_id=$1 AND ($2=\'\' OR id=$2) ORDER BY external_code',[factory,orderId])).rows;
  if(orderId)requireValue(orders.length,'NOT_FOUND','工单不存在或不可访问',404);
  const spools=(await db.query('SELECT id,work_order_id,spool_code,specification_id FROM m02.cable_spool WHERE factory_id=$1 AND ($2=\'\' OR work_order_id=$2) ORDER BY spool_code LIMIT 5001',[factory,orderId])).rows;
- const tasks=(await db.query(`SELECT id,task_code,work_order_id,spool_id,device_id,metric_code,data_environment,state,rule_snapshot,context_snapshot,started_at,ended_at FROM m02.inspection_task WHERE factory_id=$1 AND ($2='' OR work_order_id=$2) AND ($3='' OR data_environment=$3) AND ($4::text[] IS NULL OR metric_code=ANY($4::text[])) ORDER BY task_code LIMIT 5001`,[factory,orderId,environment,scope])).rows;
+ const tasks=(await db.query(`SELECT t.id,t.task_code,o.line_id AS odm_line_id,t.work_order_id,t.spool_id,t.device_id,t.metric_code,t.data_environment,t.state,t.rule_snapshot,t.context_snapshot,t.started_at,t.ended_at
+  FROM m02.inspection_task t LEFT JOIN m02.odm_order_binding o ON o.factory_id=t.factory_id AND o.task_id=t.id
+  WHERE t.factory_id=$1 AND ($2='' OR t.work_order_id=$2) AND ($3='' OR t.data_environment=$3) AND ($4::text[] IS NULL OR t.metric_code=ANY($4::text[]))
+  ORDER BY t.task_code LIMIT 5001`,[factory,orderId,environment,scope])).rows;
  requireValue(tasks.length<=5000&&spools.length<=5000,'REPORT_SCOPE_TOO_LARGE','范围超过5000项，请按工单缩小范围',422);
  return {orders,spools,tasks};
 }
 /** TASKNO01: read-only report context for one customer task number (device lineId) across devices. */
 export async function taskOrderReportContext(db:PoolClient,factory:string,lineId:string,environment:string){
  const scope=currentMetricScope();
- const tasks=(await db.query(`SELECT t.id,t.task_code,t.work_order_id,t.spool_id,t.device_id,t.metric_code,t.data_environment,t.state,t.rule_snapshot,t.context_snapshot,t.started_at,t.ended_at
+ const tasks=(await db.query(`SELECT t.id,t.task_code,o.line_id AS odm_line_id,t.work_order_id,t.spool_id,t.device_id,t.metric_code,t.data_environment,t.state,t.rule_snapshot,t.context_snapshot,t.started_at,t.ended_at
   FROM m02.odm_order_binding o JOIN m02.inspection_task t ON t.id=o.task_id AND t.factory_id=o.factory_id
   WHERE o.factory_id=$1 AND o.line_id=$2 AND ($3='' OR t.data_environment=$3) AND ($4::text[] IS NULL OR t.metric_code=ANY($4::text[]))
   ORDER BY t.task_code LIMIT 5001`,[factory,lineId,environment,scope])).rows;

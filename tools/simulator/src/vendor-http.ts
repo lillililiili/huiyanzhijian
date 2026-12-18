@@ -176,7 +176,7 @@ export function prepareVendorSample(db:DatabaseSync,record:any){
  x1:null,y1:null,x2:null,y2:null,x0:null,y0:null,horspace:null,toleranceTop:null,toleranceBottom:null,
  dataCreateTime:String(ms),coreSpeed:0};
  if(metric===OVERLAP)Object.assign(wire,{copperStripSpecs:null,processCappingWidth:null,stripWidth:number(observed.tape_width_mm??20),buildPercent:number(record.values[0].value),angle:0,coreDiameter:0,controlStatus:0});
- else Object.assign(wire,{dataType:'GAP',processWidth:null});
+ else Object.assign(wire,{dataType:'GAP',processWidth:number(observed.process_width_mm??3.0)});
  // Scalar diagnostic fixtures use an explicit TEST_ONLY 20 mm virtual tape; faults remain null.
  const context={lineId:wire.lineId,metric,record_id:record.record_id,device_id:record.device_id,capture_session_id:record.capture_session_id,capture_sequence:record.capture_sequence,task_id:record.task_id,binding_id:record.binding_id,binding_version:record.binding_version,recipe_version_id:record.recipe_version_id,position_segment_id:record.position_segment_id,method_id:record.values[0].method_id,window:record.values[0].window};
  const normalized=mapRecord(wire,context,testConfig(metric));
@@ -186,16 +186,19 @@ export function prepareVendorSample(db:DatabaseSync,record:any){
  return normalized;
 }
 
-export function vendorQuery(db:DatabaseSync,metric:string,device:string,input:any){
+export function vendorQuery(db:DatabaseSync,metric:string,device:string,input:any,poolOnly=false){
  validateQuery(input,metric,480,{allowWildcardLine:true});
  // End is inclusive to the last millisecond of the protocol's second-resolution query.
  const hasLine=typeof input.lineId==='string'&&input.lineId.length>0;
  const params=hasLine
   ?[device,metric,input.lineId,dateMillis(input.startTime,480),dateMillis(input.endTime,480)+999]
   :[device,metric,dateMillis(input.startTime,480),dateMillis(input.endTime,480)+999];
- const where=hasLine
+ const poolClause=poolOnly
+  ?" AND json_extract(context_json,'$.source_mode')='WORKBENCH_POOL'"
+  :" AND COALESCE(json_extract(context_json,'$.source_mode'),'')<>'WORKBENCH_POOL'";
+ const where=(hasLine
   ?'device_id=? AND metric=? AND line_id=? AND sample_ms BETWEEN ? AND ?'
-  :'device_id=? AND metric=? AND sample_ms BETWEEN ? AND ?';
+  :'device_id=? AND metric=? AND sample_ms BETWEEN ? AND ?')+poolClause;
  const count=input.dataType==='PITCH'?0:Number(db.prepare('SELECT count(*) AS n FROM vendor_http_sample WHERE '+where).get(...params)?.n||0);
  const rows=count?db.prepare('SELECT wire_json FROM vendor_http_sample WHERE '+where+' ORDER BY sample_ms,record_id LIMIT ? OFFSET ?').all(...params,input.limit,(input.page-1)*input.limit):[];
  return {code:200,msg:'操作成功',data:rows.map((r:any)=>JSON.parse(r.wire_json)),success:true,timestamp:String(Date.now()),count};

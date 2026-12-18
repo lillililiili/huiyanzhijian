@@ -14,7 +14,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-035-400",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     },
     {
       "id": "SP035-300",
@@ -29,7 +29,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-035-300",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     },
     {
       "id": "SP066-630",
@@ -44,7 +44,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-066-630",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     },
     {
       "id": "SP110-800",
@@ -59,7 +59,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-110-800",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     },
     {
       "id": "SP110-1000",
@@ -74,7 +74,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-110-1000",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     },
     {
       "id": "SP220-1200",
@@ -89,7 +89,7 @@
       "enabled": true,
       "productType": "交联聚乙烯绝缘电缆",
       "customerCode": "HV-220-1200",
-      "description": "35–220 kV 高压电缆规格，适用范围应结合设备量程与工艺确认"
+      "description": "电缆产品规格，适用范围应结合设备量程与工艺确认"
     }
   ],
   "devices": [

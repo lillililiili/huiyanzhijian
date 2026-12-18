@@ -43,6 +43,7 @@ export interface MesInspectionPayload {
 export interface MesDeliveryResult {
   success: boolean;
   httpStatus?: number;
+  rejected?: boolean;
   ackCode?: string;
   errorCode?: string;
   errorMessage?: string;
@@ -84,42 +85,41 @@ export class MesClient {
     try {
       const response = await fetchFn(this.config.endpointUrl, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: rawBody,
         signal: AbortSignal.timeout(this.config.timeoutMs || 5000),
       });
 
-      const durationMs = Date.now() - startTime;
       const text = await response.text();
-      let resJson: any = null;
-      try {
-        resJson = JSON.parse(text);
-      } catch {
-        // Not a JSON response
+      const durationMs = Date.now() - startTime;
+      const httpStatus = response.status;
+      let body: any;
+      try { body = JSON.parse(text); } catch { /* Transport success alone cannot confirm receipt. */ }
+
+      // The receiver may reply directly or through our API's {code: "OK", data: ...} envelope.
+      const layers = [body, body?.data, body?.data?.data].filter(x => x && typeof x === 'object' && !Array.isArray(x));
+      const receipt = layers.at(-1);
+      const explicitError = layers.find(x => x.error_code || x.success === false ||
+        (x.code !== undefined && x.code !== 0 && x.code !== 'OK') ||
+        ['REJECTED', 'FAILED', 'DENIED'].includes(x.status));
+      const rejected = (httpStatus >= 400 && httpStatus < 500 && ![408, 425, 429].includes(httpStatus))
+        || (response.ok && !!explicitError);
+      const ack = receipt?.ack_code;
+      if (httpStatus === 200 && !explicitError && typeof ack === 'string' && ack.trim() &&
+          ['ACCEPTED', 'RECEIVED'].includes(receipt.status) &&
+          layers.every(x => (x.delivery_id === undefined || x.delivery_id === payload.delivery_id) &&
+            (x.status === undefined || ['ACCEPTED', 'RECEIVED'].includes(x.status)))) {
+        return {success: true, httpStatus, ackCode: ack, durationMs};
       }
 
-      const isSuccess = response.ok &&
-        (!resJson?.code || resJson?.code === 0 || resJson?.code === 'OK') &&
-        (!resJson?.data?.code || resJson?.data?.code === 0) &&
-        !resJson?.error_code && !resJson?.data?.error_code;
-
-      if (isSuccess) {
-        return {
-          success: true,
-          httpStatus: response.status,
-          ackCode: resJson?.data?.data?.ack_code || resJson?.data?.ack_code || resJson?.ack_code || `MES-ACK-${idempotencyKey.slice(0, 8).toUpperCase()}`,
-          durationMs,
-        };
-      }
-
-      const errCode = resJson?.data?.error_code || resJson?.error_code || 'HTTP_ERROR';
-      const errMsg = resJson?.data?.message || resJson?.message || text.slice(0, 200);
-
+      const errorCode = rejected
+        ? (typeof explicitError?.error_code === 'string' ? explicitError.error_code : 'MES_REJECTED')
+        : response.ok ? 'MES_ACK_UNCONFIRMED' : 'HTTP_ERROR';
+      const detail = explicitError?.message ?? receipt?.message ?? body?.message;
       return {
-        success: false,
-        httpStatus: response.status === 200 ? 400 : response.status,
-        errorCode: errCode,
-        errorMessage: errMsg,
+        success: false, httpStatus, rejected, errorCode,
+        errorMessage: typeof detail === 'string' ? detail.slice(0, 200) : errorCode,
         durationMs,
       };
     } catch (err: any) {

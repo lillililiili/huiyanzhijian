@@ -115,8 +115,9 @@ export class ProductionQueries {
  }
  async runningTasks(actor:Actor,db:PoolClient){
   const scope=currentMetricScope();
-  return (await db.query(`SELECT t.*,s.spool_code AS current_spool_code,w.external_code AS current_order_code
+  return (await db.query(`SELECT t.*,ob.line_id AS odm_line_id,s.spool_code AS current_spool_code,w.external_code AS current_order_code
    FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id
+   LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id
    WHERE t.factory_id=$1 AND t.state='RUNNING' AND ($2::text[] IS NULL OR t.metric_code=ANY($2::text[])) ORDER BY t.device_id`,[actor.factory,scope])).rows;
  }
  private async page(db:PoolClient,cte:string,values:any[],page:number,limit:number,summary:string){

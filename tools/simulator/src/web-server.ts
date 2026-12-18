@@ -18,7 +18,7 @@ const webRoot=resolve(process.env.SIM_WEB_ROOT||'web');
 const allowedHosts=new Set((process.env.SIM_ALLOWED_HOSTS||'127.0.0.1,localhost').split(','));
 const sessions=new Map<string,{csrf:string;expires:number}>(),attempts=new Map<string,{count:number;expires:number}>();
 const assets:Record<string,[string,string]>={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/random-defects.js':['random-defects.js','text/javascript; charset=utf-8'],'/models.js':['models.js','text/javascript; charset=utf-8'],'/device-status.js':['device-status.js','application/javascript; charset=utf-8'],'/catalog.js':['catalog.js','text/javascript; charset=utf-8'],'/live.js':['live.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/logo.png':['logo.png','image/png']};
-for(const file of ['parallel-feed.js','preset-bundle.js','specifications.js','scanner.js','vendor/JsBarcode.code128.min.js','vendor/zxing.min.js'])assets['/'+file]=[file,'text/javascript; charset=utf-8'];
+for(const file of ['workbench.js','parallel-feed.js','preset-bundle.js','specifications.js','scanner.js','vendor/JsBarcode.code128.min.js','vendor/zxing.min.js'])assets['/'+file]=[file,'text/javascript; charset=utf-8'];
 
 function json(res:ServerResponse,status:number,data:unknown){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
 async function body(req:IncomingMessage){
@@ -56,7 +56,8 @@ const server=createServer(async(req,res)=>{
       requireWeb(req.method==='POST',405,'METHOD_NOT_ALLOWED','模拟接口约定使用POST；真机方式待确认');
       requireWeb(req.headers.authorization==='Bearer '+process.env.SIM_VENDOR_TOKEN,401,'VENDOR_AUTH_REQUIRED','设备查询鉴权失败');
       const device=req.headers['x-sim-device-id'];requireWeb(typeof device==='string'&&validId(device),400,'DEVICE_REQUIRED','模拟器多设备查询必须明确设备');
-      try{json(res,200,vendorQuery(manager.queue.db,metric,device as string,await body(req)));}catch{json(res,400,{code:400,msg:'查询参数不正确',data:[],success:false,timestamp:String(Date.now()),count:0});}return;
+      const poolOnly=req.headers['x-sim-vendor-source']==='pool';
+      try{json(res,200,vendorQuery(manager.queue.db,metric,device as string,await body(req),poolOnly));}catch{json(res,400,{code:400,msg:'查询参数不正确',data:[],success:false,timestamp:String(Date.now()),count:0});}return;
     }
     if(req.method==='GET'&&assets[url.pathname]){const [file,type]=assets[url.pathname];res.writeHead(200,{'Content-Type':type});res.end(readFileSync(resolve(webRoot,file)));return;}
     requireWeb(url.pathname.startsWith('/api/'),404,'NOT_FOUND','页面不存在');
@@ -73,6 +74,16 @@ const server=createServer(async(req,res)=>{
     }
     const current=session(req);
     if(req.method==='GET'&&url.pathname==='/api/session'){json(res,200,{csrf:current.csrf,username:'admin',api_url:apiUrl,platform_url:process.env.SIM_PLATFORM_URL||''});return;}
+    if(req.method==='GET'&&url.pathname==='/api/workbench/dispatch-orders'){json(res,200,await manager.workbench.dispatchOverview(Object.fromEntries(url.searchParams)));return;}
+    if(req.method==='GET'&&url.pathname==='/api/workbench/state'){json(res,200,await manager.workbench.workbenchState(Object.fromEntries(url.searchParams)));return;}
+    const wbSampleMatch=url.pathname.match(/^\/api\/workbench\/samples\/([^/]+)$/);
+    if(req.method==='GET'&&wbSampleMatch){json(res,200,await manager.workbench.sampleDetail(decodeURIComponent(wbSampleMatch[1])));return;}
+    const wbPicMatch=url.pathname.match(/^\/api\/workbench\/pic\/([^/]+)$/);
+    if(req.method==='GET'&&wbPicMatch){
+      const png=await manager.workbench.readAuthorizedPicture(decodeURIComponent(wbPicMatch[1]));
+      requireWeb(Boolean(png),404,'PICTURE_NOT_FOUND','该记录没有模拟抓拍图像');
+      res.writeHead(200,{'Content-Type':'image/png','Content-Length':String(png!.length)});res.end(png);return;
+    }
     if(req.method==='GET'&&url.pathname==='/api/production-events'){json(res,200,manager.productionHistory());return;}
     if(req.method==='GET'&&url.pathname==='/api/feed-options'){json(res,200,await feedOptions(manager));return;}
     if(req.method==='GET'&&url.pathname==='/api/scanner/states'){json(res,200,await scannerStates(manager));return;}
@@ -99,6 +110,13 @@ const server=createServer(async(req,res)=>{
       requireWeb(req.headers['x-sim-csrf']===current.csrf,403,'CSRF_DENIED','操作校验失败，请刷新页面重新登录');
       const input=await body(req);
       if(url.pathname==='/api/logout'){sessions.delete(cookie(req));res.setHeader('Set-Cookie','sim_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{logged_out:true});return;}
+      if(url.pathname==='/api/workbench/dispatch-orders'){json(res,200,await manager.workbench.saveDispatchOrder(input));return;}
+      if(url.pathname==='/api/workbench/dispatch-orders/delete'){json(res,200,await manager.workbench.removeDispatchOrder(input));return;}
+      if(url.pathname==='/api/workbench/emit'){json(res,200,await manager.workbench.emitSingle(input));return;}
+      if(url.pathname==='/api/workbench/emit-physics'){json(res,200,await manager.workbench.emitPhysicsBatch(input));return;}
+      if(url.pathname==='/api/workbench/stream'){json(res,200,await manager.workbench.controlStream(input));return;}
+      if(url.pathname==='/api/workbench/poll'){json(res,200,await manager.workbench.pollNow(input?.device_id,input?.metric,{requireAuth:true}));return;}
+      if(url.pathname==='/api/workbench/collector-control'){json(res,200,manager.workbench.setCollectorControl(input));return;}
       if(url.pathname==='/api/production-events'){json(res,200,await manager.production(input));return;}
       if(url.pathname==='/api/barcodes'){json(res,200,await manager.barcode(input));return;}
       if(url.pathname==='/api/barcodes/resolve'){json(res,200,await manager.resolveBarcode(input));return;}

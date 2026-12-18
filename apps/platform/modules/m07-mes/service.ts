@@ -1,12 +1,14 @@
 import {assertDatabaseViews} from '../../infrastructure/database-readiness';
-import {ovalityTaskStats} from '../m04-measurements/storage-api';
+import {completedTaskContext} from '../m02-tasks/completion-api';
+import {taskFinalReport} from '../m06-quality/completion-api';
+import {inspectionPayload} from './report-payload';
 import type { PoolClient } from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
 import { pool, transaction } from '../../infrastructure/db';
-import { ApiError, requireValue } from '../../infrastructure/errors';
+import { requireValue } from '../../infrastructure/errors';
 import type { Actor } from '../m00-identity/api';
 import { allow } from '../m00-identity/api';
-import { MesClient, type MesInspectionPayload } from './client';
+import { MesClient } from './client';
 
 export type MesDeliveryStatus = 'PENDING' | 'SENDING' | 'SENT' | 'ACKNOWLEDGED' | 'REJECTED' | 'RETRYING' | 'FAILED';
 
@@ -26,7 +28,7 @@ export function computeDeliveryStatus(row: any): MesDeliveryStatus {
   if (row.state === 'PENDING') return 'PENDING';
   if (row.state === 'FAILED') {
     const err = String(row.last_error || '');
-    if (err.includes('INVALID_') || err.includes('REJECTED') || err.includes('400') || err.includes('BAD_REQUEST')) {
+    if (/^(MES_REJECTED:|INVALID_|REJECTED|400\b|BAD_REQUEST)/.test(err)) {
       return 'REJECTED';
     }
     if (Number(row.attempt_count) < Number(row.max_attempts) && row.next_attempt_at) {
@@ -143,323 +145,152 @@ export class MesService {
     };
   }
 
-  /**
-   * 将任务完工报告打包推入出站队列（Outbox）
-   */
+  /** Freeze only the first valid report. Replaying completion must not alter its key, payload or receipt. */
   async enqueueTask(actor: Actor, taskId: string, db: Pick<PoolClient, 'query'> = pool) {
     allow(actor, 'task:write', 'USER');
+    const enqueue = async (tx: Pick<PoolClient, 'query'>) => {
+      const businessKey = 'TASK-QC:' + taskId;
+      const existing = await tx.query(
+        'SELECT id,state,attempt_count,max_attempts,next_attempt_at,business_ack,last_error,payload ' +
+        'FROM m07.mes_delivery WHERE factory_id=$1 AND business_key=$2', [actor.factory, businessKey]);
+      if (existing.rows.length) return this.deliveryInfo(existing.rows[0]);
 
-    return transaction(async (tx) => {
-      // 获取任务、工单、盘号及规格信息
-      const taskRes = await tx.query(
-        `SELECT t.*, s.spool_code, w.external_code AS work_order_code, spec.code AS spec_code, spec.name AS spec_name
-         FROM m02.inspection_task t
-         JOIN m02.cable_spool s ON s.id = t.spool_id
-         JOIN m02.work_order w ON w.id = t.work_order_id
-         JOIN m01.product_specification spec ON spec.id = t.specification_id
-         WHERE t.factory_id = $1 AND t.id = $2`,
-        [actor.factory, taskId]
-      );
-
-      if (taskRes.rowCount === 0) {
-        throw new ApiError(404, 'RESOURCE_NOT_FOUND', '检测任务不存在');
-      }
-
-      const task = taskRes.rows[0];
-
-      // 统计该任务的测点和质量结论
-      const statRes = await tx.query(
-        `SELECT v.metric_code,
-                count(*)::int AS sample_count,
-                count(*) FILTER(WHERE e.quality_result = 'FAIL')::int AS failed_count,
-                avg(v.value)::numeric(10,2)::float AS mean_value,
-                min(v.value)::numeric(10,2)::float AS min_value,
-                max(v.value)::numeric(10,2)::float AS max_value,
-                min(v.unit) AS unit
-         FROM m04.measurement_record r
-         JOIN m04.measurement_value v ON v.record_id = r.id
-         JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
-         WHERE r.factory_id = $1 AND r.task_id = $2
-         GROUP BY v.metric_code`,
-        [actor.factory, taskId]
-      );
-
-      if(statRes.rows.some(r=>r.metric_code==='OVALITY')){const g=(await ovalityTaskStats(actor.factory,[taskId],tx,true)).get(taskId);for(const row of statRes.rows)if(row.metric_code==='OVALITY'){row.mean_value=g?.n?Number(g.sum.div(g.n).toFixed(2)):null;row.min_value=g?.min?Number(g.min.toFixed(2)):null;row.max_value=g?.max?Number(g.max.toFixed(2)):null;}}
-      const metricResults = statRes.rows.map((row: any) => ({
-        metric_code: row.metric_code as 'SHIELD_OVERLAP_RATE' | 'WIRE_GAP' | 'OVALITY',
-        metric_name: row.metric_code === 'SHIELD_OVERLAP_RATE' ? '金属屏蔽铜带搭盖率' : row.metric_code === 'WIRE_GAP' ? '铜丝屏蔽相邻间隙' : '电缆不圆度',
-        unit: row.unit || '%',
-        sample_count: row.sample_count,
-        failed_count: row.failed_count,
-        rule_expression: row.metric_code === 'SHIELD_OVERLAP_RATE' ? '>= 10.0%' : row.metric_code === 'WIRE_GAP' ? '<= 3.0mm' : '<= 8.0%',
-        mean_value: row.mean_value,
-        min_value: row.min_value,
-        max_value: row.max_value,
-        verdict: (row.failed_count === 0 ? 'PASS' : 'FAIL') as 'PASS' | 'FAIL',
-      }));
-
-      const overallVerdict = metricResults.some((m: any) => m.verdict === 'FAIL') ? 'FAIL' : 'PASS';
-      const deliveryId = randomUUID();
-      const now = new Date().toISOString();
-
-      const payload: MesInspectionPayload = {
-        delivery_id: deliveryId,
-        send_time: now,
-        factory_code: actor.factory,
-        work_order_code: task.work_order_code,
-        spool_code: task.spool_code,
-        specification_code: task.spec_code,
-        product_name: task.spec_name,
-        inspection_scope: {
-          total_length_m: Number(task.planned_length_m || 1000),
-          effective_coverage_m: Number(task.planned_length_m || 1000),
-          start_time: task.started_at,
-          end_time: task.ended_at || now,
-        },
-        overall_verdict: overallVerdict as 'PASS' | 'FAIL',
-        metric_results: metricResults,
-        inspector: {
-          operator_id: actor.id,
-          operator_name: (actor as any).name || actor.id,
-        },
-      };
-
-      const businessKey = `TASK-QC:${task.id}`;
-      const payloadHash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-
-      // 获取端点配置
-      const epRes = await tx.query(
-        'SELECT * FROM m07.mes_endpoint WHERE factory_id = $1 AND enabled = true LIMIT 1',
-        [actor.factory]
-      );
-      const endpoint = epRes.rows[0];
-      const endpointId = endpoint?.id || null;
-
-      const insRes = await tx.query(
+      const task = await completedTaskContext(tx, actor.factory, taskId);
+      requireValue(task, 'RESOURCE_NOT_FOUND', '检测任务不存在', 404);
+      requireValue(task.state === 'ENDED' && task.ended_at, 'MES_TASK_NOT_ENDED', '检测任务尚未完工，未发送', 422);
+      const report = await taskFinalReport(tx, actor.factory, task);
+      const payload = inspectionPayload(actor, task, report);
+      const { rows } = await tx.query(
         `INSERT INTO m07.mes_delivery(
-          id, factory_id, endpoint_id, task_id, spool_id, work_order_id,
-          business_key, message_type, state, attempt_count, max_attempts,
-          payload, payload_hash, next_attempt_at
+          id,factory_id,endpoint_id,task_id,spool_id,work_order_id,business_key,
+          message_type,state,attempt_count,max_attempts,payload,payload_hash,next_attempt_at
         ) VALUES(
-          $1, $2, $3, $4, $5, $6,
-          $7, 'INSPECTION_REPORT', 'PENDING', 0, 5,
-          $8, $9, now()
-        ) ON CONFLICT(factory_id, business_key) DO UPDATE
-          SET payload = EXCLUDED.payload,
-              payload_hash = EXCLUDED.payload_hash,
-              state = 'PENDING',
-              attempt_count = 0,
-              next_attempt_at = now(),
-              updated_at = now()
-        RETURNING id`,
-        [
-          deliveryId,
-          actor.factory,
-          endpointId,
-          task.id,
-          task.spool_id,
-          task.work_order_id,
-          businessKey,
-          JSON.stringify(payload),
-          payloadHash,
-        ]
+          $1,$2,(SELECT id FROM m07.mes_endpoint WHERE factory_id=$2 AND enabled ORDER BY id LIMIT 1),
+          $3,$4,$5,$6,'INSPECTION_REPORT','PENDING',0,5,$7,$8,now()
+        ) ON CONFLICT(factory_id,business_key) DO NOTHING
+        RETURNING id,state,payload`,
+        [payload.delivery_id, actor.factory, task.id, task.spool_id, task.work_order_id, businessKey,
+          JSON.stringify(payload), createHash('sha256').update(JSON.stringify(payload)).digest('hex')],
       );
-
-      const actualId = insRes.rows[0].id;
-      return { delivery_id: actualId, state: 'PENDING', status: 'PENDING', verdict: overallVerdict };
-    });
+      // If a concurrent writer won the unique key, fetch its committed snapshot, never overwrite it.
+      const row = rows[0] ?? (await tx.query(
+        'SELECT id,state,attempt_count,max_attempts,next_attempt_at,business_ack,last_error,payload ' +
+        'FROM m07.mes_delivery WHERE factory_id=$1 AND business_key=$2', [actor.factory, businessKey])).rows[0];
+      return this.deliveryInfo(row);
+    };
+    return db === pool ? transaction(enqueue) : enqueue(db);
   }
 
-  /**
-   * 将任务打包入队并立即执行一次投递
-   */
-  async enqueueAndDeliver(actor: Actor, taskId: string, db: Pick<PoolClient, 'query'> = pool) {
-    const enq = await this.enqueueTask(actor, taskId, db);
-    const retryRes = await this.retry(actor, enq.delivery_id);
+  private deliveryInfo(row: any) {
     return {
-      delivery_id: enq.delivery_id,
-      state: retryRes.state,
-      status: retryRes.status,
-      ack_code: retryRes.ack_code,
-      verdict: enq.verdict,
-      error: (retryRes as any).error,
+      delivery_id: row.id, state: row.state, status: computeDeliveryStatus(row),
+      verdict: row.payload?.overall_verdict, ack_code: row.business_ack || undefined,
+      error: row.last_error || undefined,
     };
   }
 
-  /**
-   * 出站 Worker 批量处理轮询队列：消费 PENDING / FAILED (待重试) 记录，执行 HMAC 签名推送与业务 ACK 闭环
+  async enqueueAndDeliver(actor: Actor, taskId: string) {
+    const enq = await this.enqueueTask(actor, taskId);
+    if (enq.state !== 'PENDING') return enq;
+    const {item} = await this.deliver(pool, actor.factory, enq.delivery_id, false);
+    return item;
+  }
+
+  /** A single conditional UPDATE claims a row across workers and manual requests.
+   * No open transaction or pool connection is held while waiting for the receiver.
    */
-  async processOutboxBatch(batchSize = 10, db: Pick<PoolClient, 'query'> = pool, factoryId?: string) {
-    if (this.isProcessing) return { processed: 0, success: 0, failed: 0 };
-    this.isProcessing = true;
+  private async deliver(db: Pick<PoolClient, 'query'>, factory: string, id: string, manual: boolean) {
+    const claim = await db.query(
+      `WITH claimed AS (
+        UPDATE m07.mes_delivery d SET state='SENDING', updated_at=now()
+        WHERE d.factory_id=$1 AND d.id=$2 AND d.business_ack IS NULL AND d.state IN ('PENDING','FAILED')
+          AND ($3::boolean OR (d.attempt_count < d.max_attempts AND
+            ((d.state='PENDING' AND d.next_attempt_at IS NULL) OR d.next_attempt_at <= now())))
+        RETURNING d.*
+      )
+      SELECT c.*,ep.base_url,ep.api_token,ep.secret_key,ep.timeout_ms FROM claimed c
+      LEFT JOIN m07.mes_endpoint ep ON ep.factory_id=c.factory_id AND ep.id=c.endpoint_id AND ep.enabled`,
+      [factory, id, manual],
+    );
+    const row = claim.rows[0];
+    if (!row) {
+      const current = (await db.query('SELECT * FROM m07.mes_delivery WHERE factory_id=$1 AND id=$2', [factory,id])).rows[0];
+      requireValue(current, 'RESOURCE_NOT_FOUND', '投递记录不存在', 404);
+      return {processed: false, item: this.deliveryInfo(current)};
+    }
 
-    try {
-      const params: any[] = [batchSize];
-      const factoryClause = factoryId ? `AND d.factory_id = $${params.push(factoryId)}` : '';
-      const candidates = await db.query(
-        `SELECT d.*, ep.base_url, ep.api_token, ep.secret_key, ep.timeout_ms
-         FROM m07.mes_delivery d
-         LEFT JOIN m07.mes_endpoint ep ON ep.id = d.endpoint_id
-         WHERE d.state IN ('PENDING', 'FAILED')
-           AND d.attempt_count < d.max_attempts
-           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= now())
-           ${factoryClause}
-         ORDER BY d.created_at ASC
-         LIMIT $1`,
-        params
-      );
-
-      let successCount = 0;
-      let failedCount = 0;
-
-      for (const row of candidates.rows) {
-        if (!row.base_url) {
-          await db.query(
-            `UPDATE m07.mes_delivery
-             SET state = 'FAILED', last_error = 'ENDPOINT_NOT_CONFIGURED', updated_at = now()
-             WHERE id = $1`,
-            [row.id]
-          );
-          failedCount++;
-          continue;
-        }
-
-        // 标记为 SENDING
-        await db.query("UPDATE m07.mes_delivery SET state = 'SENDING', updated_at = now() WHERE id = $1", [row.id]);
-
-        const client = new MesClient({
-          endpointUrl: row.base_url,
-          apiToken: row.api_token,
-          secretKey: row.secret_key,
-          timeoutMs: row.timeout_ms || 5000,
-        });
-
-        const res = await client.deliverReport(row.payload, row.id);
-        const attempt = row.attempt_count + 1;
-
-        if (res.success && res.httpStatus === 200) {
-          // 成功收到 ACK
-          await db.query(
-            `UPDATE m07.mes_delivery
-             SET state = 'SENT',
-                 business_ack = $1,
-                 acked_at = now(),
-                 attempt_count = $2,
-                 last_error = NULL,
-                 next_attempt_at = NULL,
-                 updated_at = now()
-             WHERE id = $3`,
-            [res.ackCode, attempt, row.id]
-          );
-          successCount++;
-        } else {
-          // 失败分支：区分业务拒绝与退避重试
-          const isBusinessReject = res.httpStatus === 400 || res.errorCode?.startsWith('INVALID_');
-          if (isBusinessReject || attempt >= row.max_attempts) {
-            // 不再重试，标记为 FAILED (REJECTED)
-            await db.query(
-              `UPDATE m07.mes_delivery
-               SET state = 'FAILED',
-                   last_error = $1,
-                   attempt_count = $2,
-                   next_attempt_at = NULL,
-                   updated_at = now()
-               WHERE id = $3`,
-              [res.errorMessage || res.errorCode || 'REJECTED_BY_MES', attempt, row.id]
-            );
-          } else {
-            // 指数退避重试：间隔 10s * 2^(attempt - 1)
-            const backoffSec = Math.min(600, 10 * Math.pow(2, attempt - 1));
-            await db.query(
-              `UPDATE m07.mes_delivery
-               SET state = 'FAILED',
-                   last_error = $1,
-                   attempt_count = $2,
-                   next_attempt_at = now() + ($3 || ' seconds')::interval,
-                   updated_at = now()
-               WHERE id = $4`,
-              [res.errorMessage || res.errorCode || 'NETWORK_RETRYABLE_ERROR', attempt, backoffSec, row.id]
-            );
-          }
-          failedCount++;
+    let ack: string | null = null;
+    let error: string | null = null;
+    let backoff: number | null = null;
+    let attempt = row.attempt_count;
+    if (!row.base_url) {
+      error = 'ENDPOINT_NOT_CONFIGURED';
+    } else if (row.payload?.delivery_id !== row.id) {
+      // Old conflicting records are retained for manual reconciliation, never signed under a different ID.
+      error = 'MES_PAYLOAD_ID_MISMATCH';
+    } else {
+      const client = new MesClient({
+        endpointUrl: row.base_url, apiToken: row.api_token, secretKey: row.secret_key,
+        timeoutMs: row.timeout_ms || 5000,
+      });
+      const result = await client.deliverReport(row.payload, row.id);
+      attempt++;
+      if (result.success && result.ackCode) {
+        ack = result.ackCode;
+      } else {
+        const code = /^[A-Z0-9_]{1,64}$/.test(result.errorCode || '') ? result.errorCode : 'HTTP_ERROR';
+        error = result.rejected ? 'MES_REJECTED:' + code : code || 'HTTP_ERROR';
+        if (!result.rejected && attempt < row.max_attempts) {
+          const delays = [10,30,60,300,900];
+          backoff = delays[Math.min(attempt - 1, delays.length - 1)];
         }
       }
+    }
 
-      return {
-        processed: candidates.rowCount || 0,
-        success: successCount,
-        failed: failedCount,
-      };
+    const {rows} = await db.query(
+      `UPDATE m07.mes_delivery SET state=$3,attempt_count=$4,business_ack=$5,
+       acked_at=CASE WHEN $5::text IS NULL THEN NULL ELSE now() END,last_error=$6,
+       next_attempt_at=CASE WHEN $7::integer IS NULL THEN NULL ELSE now() + $7 * interval '1 second' END,
+       updated_at=now()
+       WHERE factory_id=$1 AND id=$2 AND state='SENDING' AND business_ack IS NULL
+       RETURNING id,state,attempt_count,max_attempts,next_attempt_at,business_ack,last_error,payload`,
+      [factory,id,ack ? 'SENT' : 'FAILED',attempt,ack,error,backoff],
+    );
+    requireValue(rows[0], 'MES_DELIVERY_CHANGED', '投递状态已变化，请刷新后核对', 409);
+    return {processed: true, item: this.deliveryInfo(rows[0])};
+  }
+
+  async processOutboxBatch(batchSize = 10, db: Pick<PoolClient, 'query'> = pool, factoryId?: string) {
+    const counts = {processed: 0, success: 0, failed: 0};
+    if (this.isProcessing) return counts;
+    this.isProcessing = true;
+    try {
+      const limit = Math.min(100, Math.max(1, Math.trunc(batchSize) || 10));
+      const {rows} = await db.query(
+        `SELECT id,factory_id FROM m07.mes_delivery
+         WHERE state IN ('PENDING','FAILED') AND business_ack IS NULL AND attempt_count < max_attempts
+           AND ((state='PENDING' AND next_attempt_at IS NULL) OR next_attempt_at <= now())
+           AND ($2::text IS NULL OR factory_id=$2)
+         ORDER BY created_at,id LIMIT $1`,
+        [limit, factoryId ?? null],
+      );
+      for (const candidate of rows) {
+        const result = await this.deliver(db, candidate.factory_id, candidate.id, false);
+        if (!result.processed) continue;
+        counts.processed++;
+        if (result.item.status === 'ACKNOWLEDGED') counts.success++;
+        else counts.failed++;
+      }
+      return counts;
     } finally {
       this.isProcessing = false;
     }
   }
 
-  /**
-   * 手动触发单条出站记录重试（管理员控制通道）
-   */
   async retry(actor: Actor, deliveryId: string) {
     allow(actor, 'task:write', 'USER');
-
-    const dRes = await pool.query(
-      `SELECT d.*, ep.base_url, ep.api_token, ep.secret_key, ep.timeout_ms
-       FROM m07.mes_delivery d
-       LEFT JOIN m07.mes_endpoint ep ON ep.id = d.endpoint_id
-       WHERE d.factory_id = $1 AND d.id = $2`,
-      [actor.factory, deliveryId]
-    );
-
-    if (dRes.rowCount === 0) {
-      throw new ApiError(404, 'RESOURCE_NOT_FOUND', '投递记录不存在');
-    }
-
-    const d = dRes.rows[0];
-    if (!d.base_url) {
-      throw new ApiError(400, 'ENDPOINT_NOT_CONFIGURED', '未配置有效的 MES 目标端点');
-    }
-
-    const client = new MesClient({
-      endpointUrl: d.base_url,
-      apiToken: d.api_token,
-      secretKey: d.secret_key,
-      timeoutMs: d.timeout_ms || 5000,
-    });
-
-    const res = await client.deliverReport(d.payload, d.id);
-    const newAttempt = (d.attempt_count || 0) + 1;
-
-    if (res.success && res.httpStatus === 200) {
-      await pool.query(
-        `UPDATE m07.mes_delivery
-         SET state = 'SENT',
-             business_ack = $1,
-             acked_at = now(),
-             attempt_count = $2,
-             last_error = NULL,
-             next_attempt_at = NULL,
-             updated_at = now()
-         WHERE id = $3`,
-        [res.ackCode, newAttempt, d.id]
-      );
-      return { id: d.id, state: 'SENT', status: 'ACKNOWLEDGED', ack_code: res.ackCode };
-    } else {
-      const isBusinessReject = res.httpStatus === 400 || res.errorCode?.startsWith('INVALID_');
-      const backoffSec = Math.min(600, 10 * Math.pow(2, newAttempt - 1));
-
-      await pool.query(
-        `UPDATE m07.mes_delivery
-         SET state = 'FAILED',
-             last_error = $1,
-             attempt_count = $2,
-             next_attempt_at = CASE WHEN $3 = true THEN NULL ELSE now() + ($4 || ' seconds')::interval END,
-             updated_at = now()
-         WHERE id = $5`,
-        [res.errorMessage || res.errorCode || 'RETRY_FAILED', newAttempt, isBusinessReject, backoffSec, d.id]
-      );
-
-      const status = isBusinessReject ? 'REJECTED' : 'RETRYING';
-      return { id: d.id, state: 'FAILED', status, error: res.errorMessage || res.errorCode };
-    }
+    const {item} = await this.deliver(pool, actor.factory, deliveryId, true);
+    return {id: item.delivery_id, state: item.state, status: item.status, ack_code: item.ack_code, error: item.error};
   }
 
   /**

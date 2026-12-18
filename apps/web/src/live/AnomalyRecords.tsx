@@ -13,6 +13,7 @@ import { Note } from "../ui/Note";
 import { PageTitle } from "../ui/PageTitle";
 import { Panel } from "../ui/Panel";
 import { DefectExamples } from "./DefectExamples";
+import { measurementContext, measurementTaskId as taskIdOf } from "./defectMatch";
 import { extractMeasurementCoreSpeed, formatMeasuredValue } from "./detectionDisplay";
 import { formatDisplayUnit, formatMeter, minDecimalsForUnit, precisionHoverTitle } from "../shared/numericFormat";
 import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
@@ -24,6 +25,8 @@ import {
   names,
   reasonDisplayLabel,
   ruleText,
+  taskOrderLabel,
+  taskOrderOptions,
   type ApiClient,
   type Measurement,
   type Page,
@@ -54,8 +57,30 @@ import "./alarms.css";
 
 const FILTERS = ["metric_code", "task_id", "spool_id", "device_id", "from", "to"] as const;
 
-function taskIdOf(record: Measurement) {
-  return record.raw_payload.task_id || record.task_id || record.business_context?.task_id || "";
+function receiptLabel(status: string) {
+  return status === "STORED" ? "已存储" : status === "QUARANTINED" ? "隔离" : "接收状态待确认";
+}
+
+function TaskOrderReference({ data, back, alarm, record, compact }: {
+  data: Workspace;
+  back: string;
+  compact?: boolean;
+} & ({ alarm: AlarmItem; record?: never } | { alarm?: never; record: Measurement })) {
+  const id = alarm ? alarm.task_id : taskIdOf(record);
+  const taskId = id && id !== "UNKNOWN" ? id : null;
+  const task = taskId ? data.tasks.find(t => t.id === taskId) : undefined;
+  const ctx = record && measurementContext(record);
+  const spoolCode = (alarm ? data.spools.find(s => s.id === alarm.spool_id)?.spool_code : ctx?.spool_code)?.trim()
+    || task?.current_spool_code?.trim() || task?.context_snapshot?.spool_code?.trim();
+  const orderCode = (alarm ? data.orders.find(o => o.id === alarm.work_order_id)?.external_code : ctx?.external_code)?.trim()
+    || task?.current_order_code?.trim() || task?.context_snapshot?.external_code?.trim();
+  const primaryNo = taskOrderLabel(task || (taskId ? { id: taskId } : null), ctx, spoolCode, orderCode);
+  return <>
+    {taskId ? <HashLink route={`task?id=${encodeURIComponent(taskId)}&back=${encodeURIComponent(back)}`}>{primaryNo}</HashLink>
+      : primaryNo && primaryNo !== "—" ? primaryNo : "未关联任务"}
+    {!compact && spoolCode && spoolCode !== "—" && spoolCode !== primaryNo && <div className="small muted">盘号：{spoolCode}</div>}
+    {!compact && orderCode && orderCode !== "—" && orderCode !== primaryNo && orderCode !== spoolCode && <div className="small muted">工单：{orderCode}</div>}
+  </>;
 }
 
 function measurementUrl(params: URLSearchParams, limit: number) {
@@ -420,7 +445,6 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             <Kpi
               label="待确认响应"
               value={alarmKpis.pending}
-              note="待确认"
               icon="alert-triangle"
               tone={alarmKpis.pending > 0 ? "red" : "neutral"}
             />
@@ -434,7 +458,6 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             <Kpi
               label="已结案"
               value={alarmKpis.reviewed}
-              note="已结案"
               icon="check"
               tone="green"
             />
@@ -515,7 +538,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             core
             table
             title="报警事件列表"
-            tools={<span className="muted small">{autoRefresh ? "每5秒后台轮询" : "自动刷新已暂停"}</span>}
+            tools={<span className="muted small">{autoRefresh ? "每 5 秒自动刷新" : "自动刷新已暂停"}</span>}
           >
             {alarmLoading && !alarms.length && <Note>正在加载报警事件…</Note>}
             {!alarmLoading && !alarms.length && !alarmError && (
@@ -524,18 +547,10 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             {alarms.length > 0 && (
               <DataTable
                 className="alarm-workbench-table"
-                headers={["报警编号 / 级别", "检测项目 / 监控设备", "缺陷区段 / 超限峰值", "工单 / 盘号 / 任务", "处理状态 / 生命周期", "触发时间 / 确认人", "闭环操作"]}
+                headers={["报警编号 / 级别", "检测项目 / 监控设备", "缺陷区段 / 超限峰值", "任务单号", "处理状态 / 生命周期", "触发时间 / 确认人", "闭环操作"]}
                 rows={alarms.map(alarm => {
                   const sMeta = severityMeta[alarm.severity] || { label: alarm.severity, tone: "neutral" };
                   const hMeta = handlingStateMeta[alarm.handling_state] || { label: alarm.handling_state, tone: "neutral", desc: "" };
-                  const validTaskId = alarm.task_id && alarm.task_id !== "UNKNOWN" ? alarm.task_id : null;
-                  const task = validTaskId ? data.tasks.find(t => t.id === validTaskId) : undefined;
-                  const spool = data.spools.find(s => s.id === alarm.spool_id);
-                  const order = data.orders.find(o => o.id === alarm.work_order_id);
-
-                  const spoolCode = spool?.spool_code || task?.context_snapshot?.spool_code || "—";
-                  const orderCode = order?.external_code || task?.context_snapshot?.external_code || "—";
-                  const taskCode = task?.task_code || (validTaskId ? validTaskId.slice(0, 8) : "未关联");
 
                   return [
                     <div key="id">
@@ -559,17 +574,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         峰值: {formatMeasuredValue(alarm.peak_value, minDecimalsForUnit(alarm.unit))} {formatDisplayUnit(alarm.unit)}
                       </div>
                     </div>,
-                    <div key="context">
-                      <div>盘: {spoolCode}</div>
-                      <div className="small muted">单: {orderCode}</div>
-                      <div className="small">
-                        {validTaskId ? (
-                          <HashLink route={`task?id=${encodeURIComponent(validTaskId)}&back=${encodeURIComponent(currentRoute)}`}>
-                            {taskCode}
-                          </HashLink>
-                        ) : "—"}
-                      </div>
-                    </div>,
+                    <TaskOrderReference key="context" data={data} back={currentRoute} alarm={alarm} />,
                     <div key="state">
                       <Badge tone={hMeta.tone}>{hMeta.label}</Badge>
                       {alarm.disposition && <div className="small muted" style={{ marginTop: "4px" }}>{dispositionLabel(alarm.disposition)}</div>}
@@ -610,12 +615,6 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
           {(() => {
             const activeAlarm = alarmDetail && selectedAlarm && alarmDetail.id === selectedAlarm.id ? alarmDetail : selectedAlarm;
             const activeTaskId = activeAlarm?.task_id && activeAlarm.task_id !== "UNKNOWN" ? activeAlarm.task_id : null;
-            const activeTask = activeTaskId ? data.tasks.find(t => t.id === activeTaskId) : undefined;
-            const activeSpool = activeAlarm ? data.spools.find(s => s.id === activeAlarm.spool_id) : undefined;
-            const activeOrder = activeAlarm ? data.orders.find(o => o.id === activeAlarm.work_order_id) : undefined;
-            const activeSpoolCode = activeSpool?.spool_code || activeTask?.context_snapshot?.spool_code || "—";
-            const activeOrderCode = activeOrder?.external_code || activeTask?.context_snapshot?.external_code || "—";
-            const activeTaskCode = activeTask?.task_code || (activeTaskId ? activeTaskId.slice(0, 8) : null);
             const doneSteps = activeAlarm ? completedStageCount(activeAlarm.handling_state) : 0;
             const pendingStages = activeAlarm ? getPendingLifecycleStages(activeAlarm.handling_state) : [];
             const occurredActions = alarmDetail && activeAlarm && alarmDetail.id === activeAlarm.id ? (alarmDetail.actions || []) : [];
@@ -668,11 +667,11 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                       <div className="meta-item">
                         <span className="muted small">关联追溯</span>
                         <div>
-                          {activeSpoolCode}{activeOrderCode !== "—" ? ` · ${activeOrderCode}` : ""} · {activeTaskId ? <HashLink route={`task?id=${encodeURIComponent(activeTaskId)}&back=${encodeURIComponent(currentRoute)}`}>{activeTaskCode}</HashLink> : "未关联任务"}
+                          <TaskOrderReference data={data} back={currentRoute} alarm={activeAlarm} compact />
                           {activeTaskId && (
                             <>
                               {" · "}
-                              <HashLink route={`history?task_id=${encodeURIComponent(activeTaskId)}&quality=FAIL&return_to=${encodeURIComponent(currentRoute)}`}>
+                              <HashLink route={`history?task_id=${encodeURIComponent(activeTaskId)}&quality=FAIL&alarm_id=${encodeURIComponent(activeAlarm.id)}&return_to=${encodeURIComponent(currentRoute)}`}>
                                 查看超限测点
                               </HashLink>
                             </>
@@ -861,6 +860,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
           {(() => {
             const rawMetricOptions = Object.entries(enabledMetricNames());
+            const taskOptions = taskOrderOptions(data.tasks.filter(task => isMetricEnabled(task.metric_code)), data, rawMetricOptions.length === 1);
             const rawDeviceOptions = data.catalog.device.filter(device => isDeviceMetricEnabled(device.metric_code)).map(device => ({ id: device.id, label: `${deviceDisplayLabel(data, device.id)} · ${names[device.metric_code] || device.metric_code}` }));
             const showRawMetric = isAllMetricsEnabled() || rawMetricOptions.length > 1 || Boolean(params.get("metric_code"));
             const showRawDevice = isAllMetricsEnabled() || rawDeviceOptions.length > 1 || Boolean(params.get("device_id"));
@@ -874,17 +874,13 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     </select>
                   </Field>
                 )}
-                <Field label="任务">
+                <Field label="任务单号">
                   <select name="task_id" defaultValue={params.get("task_id") || ""}>
-                    <option value="">全部任务</option>
-                    {params.get("task_id") && !data.tasks.some(task => task.id === params.get("task_id") && isMetricEnabled(task.metric_code)) && (
-                      <option value={params.get("task_id")!}>{params.get("task_id")}（当前目录不可见）</option>
+                    <option value="">全部任务单</option>
+                    {params.get("task_id") && !taskOptions.some(task => task.id === params.get("task_id")) && (
+                      <option value={params.get("task_id")!}>当前任务单（目录不可见）</option>
                     )}
-                    {data.tasks.filter(task => isMetricEnabled(task.metric_code)).map(task => (
-                      <option key={task.id} value={task.id}>
-                        {task.context_snapshot?.spool_code} · {names[task.metric_code] || task.metric_code} · {task.task_code || task.id}
-                      </option>
-                    ))}
+                    {taskOptions.map(task => <option key={task.id} value={task.id}>{task.label}</option>)}
                   </select>
                 </Field>
                 <Field label="每页条数">
@@ -895,19 +891,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                 <details className="ux-advanced">
                   <summary>更多筛选{FILTERS.filter(key => ["spool_id", "device_id", "from", "to"].includes(key) && params.has(key)).length ? "（已应用）" : ""}</summary>
                   <div className="filters">
-                    <Field label="线缆盘号">
-                      <select name="spool_id" defaultValue={params.get("spool_id") || ""}>
-                        <option value="">全部线缆</option>
-                        {params.get("spool_id") && !data.spools.some(spool => spool.id === params.get("spool_id")) && (
-                          <option value={params.get("spool_id")!}>{params.get("spool_id")}（当前目录不可见）</option>
-                        )}
-                        {data.spools.map(spool => (
-                          <option key={spool.id} value={spool.id}>
-                            {spool.spool_code} · {data.orders.find(order => order.id === spool.work_order_id)?.external_code || "无工单"}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
+                    {params.get("spool_id") && <input type="hidden" name="spool_id" value={params.get("spool_id")!} />}
                     {showRawDevice && (
                       <Field label="检测设备">
                         <select name="device_id" defaultValue={params.get("device_id") || ""}>
@@ -940,32 +924,18 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             {page && (
               <DataTable
                 emptyText={total === 0 ? "无超限记录。" : "本页无记录。"}
-                headers={["采样时间 / 接收时间", "线缆 / 工单 / 任务", "检测项目 / 设备", "实测值 / 规则", "来源米数", "判定 / 接收状态", "操作"]}
+                headers={["采样时间 / 接收时间", "任务单号", "检测项目 / 设备", "实测值 / 规则", "来源米数", "判定 / 接收状态", "操作"]}
                 rows={rows.map(record => {
                   const taskId = taskIdOf(record);
                   const task = taskId ? data.tasks.find(item => item.id === taskId) : undefined;
-                  const spoolCode = record.business_context?.spool_code || task?.current_spool_code || task?.context_snapshot?.spool_code || "盘号未关联";
-                  const orderCode = record.business_context?.external_code || task?.current_order_code || task?.context_snapshot?.external_code || "工单未关联";
                   return [
                     <div key="time">
                       <span style={{ whiteSpace: "nowrap" }}>{labelTime(record.raw_payload.sample_time)}</span>
                       <div className="small muted" title={labelTime(record.received_at)}>接收：{labelSecond(record.received_at)}</div>
                     </div>,
-                    <div key="context">
-                      {record.business_context?.spool_id ? (
-                        <HashLink route={`trace?spool=${encodeURIComponent(record.business_context.spool_id)}`}>{spoolCode}</HashLink>
-                      ) : spoolCode}
-                      <div>{orderCode}</div>
-                      <div className="small">
-                        {taskId ? (
-                          <HashLink route={`task?id=${encodeURIComponent(taskId)}&back=${encodeURIComponent(currentRoute)}`}>
-                            {record.business_context?.task_code || task?.task_code || shortIdText(taskId)}
-                          </HashLink>
-                        ) : "未关联任务"}
-                      </div>
-                    </div>,
+                    <TaskOrderReference key="context" data={data} back={currentRoute} record={record} />,
                     <div key="metric">
-                      {names[record.metric_code] || record.metric_code}
+                      {names[record.metric_code] || "检测项待确认"}
                       <div className="small muted">{deviceDisplayLabel(data, record.raw_payload.device_id)}</div>
                     </div>,
                     <div key="value">
@@ -978,7 +948,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     <div key="status">
                       <Badge tone="red">超限</Badge>
                       <div className="small muted">
-                        {record.receipt_status === "STORED" ? "已存储" : record.receipt_status === "QUARANTINED" ? "隔离" : record.receipt_status}
+                        {receiptLabel(record.receipt_status)}
                       </div>
                     </div>,
                     <Button key="btn" onClick={() => setSelected(record)}>记录详情</Button>
@@ -996,9 +966,10 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
           <Drawer title="超限测量记录" open={!!selected} onClose={() => setSelected(null)}>
             {selected && (() => {
-              const curSpool = selected.business_context?.spool_code || selectedTask?.current_spool_code || selectedTask?.context_snapshot?.spool_code || "";
-              const origSpool = selected.business_context?.original_spool_code || selectedTask?.context_snapshot?.spool_code || "";
-              const assocVer = selected.business_context?.association_version;
+              const ctx = measurementContext(selected);
+              const curSpool = ctx?.spool_code || selectedTask?.current_spool_code || selectedTask?.context_snapshot?.spool_code || "";
+              const origSpool = ctx?.original_spool_code || selectedTask?.context_snapshot?.spool_code || "";
+              const assocVer = ctx?.association_version;
               const spoolChanged = Boolean((origSpool && curSpool && origSpool !== curSpool) || (assocVer && String(assocVer) !== "1"));
               const selectedSpeed = extractMeasurementCoreSpeed(selected.raw_payload);
               const showSelectedSpeed = selectedSpeed !== null || ["WIRE_GAP", "SHIELD_OVERLAP_RATE"].includes(selected.metric_code);
@@ -1039,7 +1010,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                     </div>
                     <div className="meta-item">
                       <span className="muted small">接收状态</span>
-                      <div>{selected.receipt_status === "STORED" ? "已存储" : selected.receipt_status === "QUARANTINED" ? "隔离" : selected.receipt_status}</div>
+                      <div>{receiptLabel(selected.receipt_status)}</div>
                     </div>
                     <div className="meta-item">
                       <span className="muted small">记录编号</span>

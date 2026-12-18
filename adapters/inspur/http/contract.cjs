@@ -51,6 +51,25 @@ function validateConfig(c){
   return c;
 }
 function stableId(device,id){return 'odm-'+createHash('sha256').update(JSON.stringify([device,id])).digest('hex');}
+function compareExactDecimalStr(a,b){
+  if(a===null||a===undefined||b===null||b===undefined)return null;
+  const ma=String(a).trim().match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  const mb=String(b).trim().match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if(!ma||!mb)return null;
+  const scale=Math.max((ma[3]||'').length,(mb[3]||'').length);
+  const toBig=m=>{const raw=BigInt(m[2]+(m[3]||'').padEnd(scale,'0'));return m[1]==='-'&&raw!==0n?-raw:raw;};
+  const va=toBig(ma),vb=toBig(mb);
+  return va<vb?-1:va>vb?1:0;
+}
+function extractGapProcessWidthMm(row,gapUnit){
+  if(!row||typeof row!=='object'||gapUnit==='UNKNOWN')return null;
+  if(typeof row.processWidth!=='number'||!Number.isFinite(row.processWidth)||row.processWidth<=0)return null;
+  try{
+    return decimal(row.processWidth,gapUnit==='cm'?1:gapUnit==='m'?3:0);
+  }catch{
+    return null;
+  }
+}
 function mapRecord(row,context,c){
   validateConfig(c);
   insist(row&&typeof row==='object'&&!Array.isArray(row)&&typeof row.id==='string'&&row.id.length>0&&row.id.length<=128,'VENDOR_ID_INVALID');
@@ -72,14 +91,22 @@ function mapRecord(row,context,c){
   else if(typeof scalar!=='number'||!Number.isFinite(scalar)){status='INVALID';reason='VENDOR_VALUE_INVALID';}
   else if(c.metric===OVERLAP&&c.percentScale==='UNKNOWN'||c.metric===GAP&&c.gapUnit==='UNKNOWN'){status='INVALID';reason='VENDOR_UNIT_UNCONFIRMED';}
   else {try{value=decimal(scalar,c.metric===OVERLAP?(c.percentScale==='FRACTION'?2:0):c.gapUnit==='cm'?1:c.gapUnit==='m'?3:0);}catch{status='INVALID';reason='VENDOR_NUMBER_PRECISION_UNSUPPORTED';}}
+  let processWidthMm=null,sourceQualityResult='NOT_EVALUATED';
+  if(c.metric===GAP){
+    processWidthMm=extractGapProcessWidthMm(row,c.gapUnit);
+    if(status==='VALID'&&value!==null&&processWidthMm!==null){
+      const cmp=compareExactDecimalStr(value,processWidthMm);
+      if(cmp!==null)sourceQualityResult=cmp<=0?'PASS':'FAIL';
+    }
+  }
   let position=null;try{if(typeof row.seat==='number'&&Number.isFinite(row.seat)&&row.seat>=0)position=decimal(row.seat);}catch{}
   const issues=[];
   for(const k of ['workTableTeam','customerNames','dataDate','dataTime','createTime','buildPicPath'])if(typeof row[k]!=='string')issues.push(k);
   for(const k of ['seat','buildWidth','coreSpeed',...(c.metric===OVERLAP?['angle','coreDiameter','controlStatus']:[])])if(typeof row[k]!=='number'||!Number.isFinite(row[k]))issues.push(k);
   // Auxiliary field gaps remain recorded in raw.data.field_issues without invalidating a valid measured scalar.
   // Supplier dates are retained verbatim even when clocks disagree. No synthetic image evidence.
-  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues}};
-  return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:'NOT_EVALUATED',method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};
+  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(c.metric===GAP?{process_width:processWidthMm}:{})}};
+  return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:sourceQualityResult,method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};
 }
 function testConfig(metric){return {metric,environment:'SIMULATED',method:'POST',path:paths[metric],timezoneOffsetMinutes:480,percentScale:'PERCENT',gapUnit:'mm',sampleTimeField:'dataCreateTime',confirmed:false};}
-module.exports={OVERLAP,GAP,paths,schemas,decimal,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist};
+module.exports={OVERLAP,GAP,paths,schemas,decimal,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist,compareExactDecimalStr,extractGapProcessWidthMm};

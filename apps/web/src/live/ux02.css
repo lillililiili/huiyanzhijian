@@ -35,13 +35,15 @@
 .execution-empty { display:flex; align-items:center; flex-direction:column; gap:12px; padding:25px 16px; color:var(--muted); }
 .execution-empty strong { color:var(--navy); }
 .live-page-content .b3r4-status-table { min-width:0; width:100%; table-layout:fixed; }
-.b3r4-status-table th:nth-child(1) { width:20%; }
-.b3r4-status-table th:nth-child(2) { width:23%; }
-.b3r4-status-table th:nth-child(3) { width:10%; }
-.b3r4-status-table th:nth-child(4) { width:21%; }
-.b3r4-status-table th:nth-child(5) { width:18%; }
-.b3r4-status-table th:last-child { width:8%; }
+.b3r4-status-table th:nth-child(1) { width:18%; }
+.b3r4-status-table th:nth-child(2) { width:auto; }
+.b3r4-status-table th:nth-child(3) { width:12%; }
+.b3r4-status-table th:nth-child(4) { width:19%; }
+.b3r4-status-table th:nth-child(5) { width:17%; }
+.b3r4-status-table th:last-child { width:176px; }
 .live-page-content .b3r4-status-table :is(th,td) { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
+.live-page-content .b3r4-status-table td:last-child :is(.btn,a) { flex-shrink:0; white-space:nowrap; overflow-wrap:normal; }
+.live-page-content .b3r4-status-table td:last-child .btn.primary { height:29px; padding:0 11px; }
 .b3r4-status-table .b3r4-activity { min-width:0; }
 .b3r4-status-table td > div,.b3r4-status-table .b3r4-activity > div + div { margin-top:5px; }
 .process-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }

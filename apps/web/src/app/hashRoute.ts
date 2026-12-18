@@ -95,6 +95,8 @@ export function breadcrumbTitle(route: string, params: URLSearchParams) {
 }
 
 export function businessBreadcrumbTitle(route: string, params: URLSearchParams) {
+  if (route === "monitor" || route === "dashboard") return "综合监控";
+  if (route === "specs") return "产品规格档案";
   if (route === "metrics") return metricsPageTitle();
   if (route === "reports" || route === "analytics") return "统计与质量报告";
   if (route === "detection") {
@@ -118,6 +120,8 @@ export function documentTitle(route: string) {
 }
 
 export function businessDocumentTitle(route: string) {
+  if (route === "monitor" || route === "dashboard") return "综合监控 · 慧眼智检";
+  if (route === "specs") return "产品规格档案 · 慧眼智检";
   if (route === "reports" || route === "analytics") return "统计与质量报告 · 慧眼智检";
   return documentTitle(route);
 }

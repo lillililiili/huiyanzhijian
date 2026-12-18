@@ -7,7 +7,7 @@ import { Button } from "../../ui/Button";
 import { Icon } from "../../ui/Icon";
 import { Modal } from "../../ui/Modal";
 import { Note } from "../../ui/Note";
-import { isAllMetricsEnabled, isMetricEnabled, sidebarMetricTagline } from "../../shared/metricScope";
+import { isAllMetricsEnabled, isMetricEnabled } from "../../shared/metricScope";
 
 const products = [
   ["dg", "SHIELD_OVERLAP_RATE", "金属屏蔽搭盖率", "≥ 10%"],
@@ -69,7 +69,7 @@ export function LoginPage({ store, users = [], authenticate, applicationName = "
     <div className="login-page">
       <header className="login-top">
         <img src="assets/images/logo.png" alt="慧眼智检 AI线缆智能检测装备" />
-        <span>35–220kV 高压电缆　 |　 {authenticate && !isAllMetricsEnabled() ? sidebarMetricTagline() : "四项关键指标量测"}</span>
+        {!authenticate && <span>35–220kV 高压电缆　 |　 四项关键指标量测</span>}
       </header>
       <div className="login-stage">
         <section className="login-brand">

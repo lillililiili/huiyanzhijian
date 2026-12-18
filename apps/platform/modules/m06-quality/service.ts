@@ -131,7 +131,7 @@ export class QualityReportService {
         id: null,
         template_code: 'DEFAULT_STANDARD',
         revision: 1,
-        title: '高压电缆质量检验与追溯报告',
+        title: '线缆质量检验与追溯报告',
         signatory_label: '质检员 / 质检主管',
         footer: '慧眼智检自动生成 · 数据快照防篡改',
         sections: { summary: true, metrics: true, defects: true, signatures: true },
@@ -141,7 +141,7 @@ export class QualityReportService {
       // 4. 读取该批任务的所有测点数据与判定结果
       const queryCutoff = new Date();
       const recordsRes = await tx.query(
-        `SELECT r.id AS record_id, r.task_id, r.device_id, r.position_m, r.receipt_status, r.sample_time, r.raw_payload,
+        `SELECT r.id AS record_id, r.task_id, r.device_id, r.position_m, r.position_quality, r.receipt_status, r.sample_time, r.raw_payload,
                 v.metric_code, v.value, v.unit, v.data_status, e.quality_result
          FROM m04.measurement_record r
          JOIN m04.measurement_value v ON v.record_id = r.id
@@ -332,6 +332,10 @@ export class QualityReportService {
         end_position_m: endMeters.toFixed(3),
         total_covered_meters: totalCoveredMeters.toFixed(3),
         total_records: distinctRecords.size,
+        // New snapshots distinguish measured zero distance from absent or unreliable positions.
+        positioned_records: new Set(rows.filter(r => r.receipt_status === 'STORED' &&
+          r.data_status === 'VALID' && ['KNOWN', 'VERIFIED'].includes(r.position_quality) &&
+          r.position_m != null && Number.isFinite(Number(r.position_m))).map(r => r.record_id)).size,
         quarantined_records: quarantinedCount,
         valid_records: new Set(rows.filter(r=>r.data_status==='VALID'&&r.receipt_status==='STORED').map(r=>r.record_id)).size,
         defective_meters_total: Number(totalDefectiveMetersAcrossMetrics.toFixed(3)),
@@ -619,7 +623,7 @@ export class QualityReportService {
     const coverage = report.coverage_snapshot || {};
 
     return {
-      certificate_title: template.title || '高压电缆质量检验与追溯报告',
+      certificate_title: template.title || '线缆质量检验与追溯报告',
       report_code: report.report_code,
       revision: report.revision,
       spool_id: report.spool_id,

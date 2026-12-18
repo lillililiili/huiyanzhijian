@@ -176,9 +176,9 @@ describe("UI06 audit of redundant navigation, no-op buttons, modals, and drawers
       return { items: [], total: 0, page: 1, limit: 20 };
     });
 
-    // Dashboard: has 刷新概况, omits 4 sidebar duplicate links and 查看完整采集监控
+    // Consolidated monitor / legacy dashboard: has 刷新监控, omits 4 sidebar duplicate links and 查看完整采集监控
     await render(<LivePages workspaceStatus="ready" route="dashboard" params={new URLSearchParams()} api={api} commands={new Commands(api)} data={workspace} user={user} refresh={refresh} />);
-    expect(host.textContent).toContain("刷新概况");
+    expect(host.textContent).toContain("刷新监控");
     expect(host.textContent).not.toContain("登记 / 查找线缆");
     expect(host.textContent).not.toContain("查询 / 导出数据");
     expect(host.textContent).not.toContain("查看完整采集监控");

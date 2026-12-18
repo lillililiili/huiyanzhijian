@@ -190,6 +190,7 @@ test('reports list page renders seeded reports and KPIs', async () => {
 
 test('opening create modal and generating report appends to report list', async () => {
   const data = structuredClone(emptyWorkspace);
+  data.spools = [{ id: 'spool-01', spool_code: 'P2026102801', work_order_id: 'wo-01', created_at: mockTask.created_at }];
   data.tasks = [mockTask];
   const api = createMockReportApi();
 
@@ -209,6 +210,8 @@ test('opening create modal and generating report appends to report list', async 
   await act(async () => createBtn.click());
 
   expect(document.body.textContent).toContain('出厂最终质量检验报告');
+  expect(document.querySelector('.modal option')?.textContent).toBe('P2026102801（关联 1 个任务）');
+  expect(document.querySelector<HTMLInputElement>('.modal input[name="tpl"]')?.value).toBe('线缆质量检测报告标准模板 · V1.0');
 
   const submitBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b =>
     b.textContent === '确认生成并归档'
@@ -236,7 +239,18 @@ test('report detail preview renders paper layout, header, and metadata', async (
 
   expect(container.textContent).toContain('报告预览与导出');
   expect(container.textContent).toContain('RP-20261028-001');
-  expect(container.textContent).toContain('高压电缆出厂质量检测报告');
+  expect(container.querySelector('.report-main-title')?.textContent).toBe('线缆出厂质量检测报告');
   expect(container.textContent).toContain('慧眼智检 · 质见未来');
   expect(container.textContent).toContain('打印 / 保存 PDF');
+});
+
+test('report preview preserves the archived template title when provided', async () => {
+  const api = new ApiClient();
+  const title = '高压电缆出厂质量检测报告';
+  vi.spyOn(api, 'request').mockResolvedValue({ ...seededReport, template_snapshot: { title } });
+  await render(
+    <ReportLiveView api={api} data={emptyWorkspace} user={user}
+      params={new URLSearchParams('id=RP-20261028-001')} refresh={vi.fn(async () => {})} />
+  );
+  expect(container.querySelector('.report-main-title')?.textContent).toBe(title);
 });

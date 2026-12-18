@@ -70,7 +70,7 @@ function SpecEditor({props,initial,onClose,onSaved}:{props:Props;initial:Spec|nu
  <div className="form-grid">
  <Field label="规格编号"><TextInput aria-label="规格编号" name="code" required maxLength={64} value={initial?.code||''}/></Field>
  <Field label="规格名称"><TextInput aria-label="规格名称" name="name" required maxLength={128} value={initial?.name||''}/></Field>
- <Field label="电压 kV"><TextInput aria-label="电压 kV" name="voltage_kv" required inputMode="decimal" value={initial?trimNumber(initial.voltage_kv):'35'}/></Field>
+ <Field label="电压 kV"><TextInput aria-label="电压 kV" name="voltage_kv" required inputMode="decimal" placeholder="例如：10、35、110" value={initial?trimNumber(initial.voltage_kv):''}/></Field>
  <Field label="导体截面积 mm²"><TextInput aria-label="导体截面积 mm²" name="conductor_area_mm2" required inputMode="decimal" value={initial?trimNumber(initial.conductor_area_mm2):''}/></Field>
  <Field label="芯数"><TextInput aria-label="芯数" name="core_count" type="number" required min="1" max="1000" step="1" value={initial?.core_count||1}/></Field>
  <Field label="屏蔽结构"><select value={structure} onChange={e=>setStructure(e.target.value)}>{Object.entries(structureNames).map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></Field>
@@ -108,7 +108,7 @@ export function Specifications(props:Props){
 
 export function ManagedDevices(props:Props){
  const id=props.params.get('id'),device=props.data.catalog.device.find(d=>d.id===id&&isDeviceMetricEnabled(d.metric_code)) as any,[editing,setEditing]=useState(false),[tick,setTick]=useState(0);
- return <><DeviceCatalog data={props.data} id={id}/>{device&&<>
+ return <><DeviceCatalog data={props.data} id={id} back={props.params.get('back')}/>{device&&<>
  <Panel core title="维护资料" tools={props.user.permissions.includes('catalog:write')?<Button primary onClick={()=>setEditing(true)}>编辑基础资料</Button>:undefined}>
  <div className="detail-grid">{[['厂商',device.manufacturer],['序列号',device.serial_number],['固件',device.firmware],['备注',device.notes],['档案版本',device.version]].map(([k,v])=><div className="meta-item" key={k}><span className="muted small">{k}</span><div>{v||'未填写'}</div></div>)}</div><Note>仅维护资料说明；协议、量程、校准等不在此修改。</Note>
  </Panel><Revisions key={id} api={props.api} kind="devices" id={id!} tick={tick} processes={props.data.catalog.inspection_process}/>

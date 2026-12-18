@@ -2,36 +2,39 @@ import { labelTime } from '../../web/src/shared/api';
 import { labelSecond } from '../../web/src/live/displayTime';
 import { Badge } from '../../web/src/ui/Badge';
 import { HashLink } from '../../web/src/ui/HashLink';
-import { Note } from '../../web/src/ui/Note';
 import {
   actorTypeNames,
   AdminReadDialog,
   formatAdminActor,
   formatHttpOutcome,
   levelNames,
-  logEventNames,
+  logEventTitle,
   moduleNames,
   ShortIdCopy,
 } from './adminLabels';
 import './logs.css';
 
-export function LogDialog({ record, onClose }: { record: any; onClose: () => void }) {
-  const eventTitle = record.message || logEventNames[record.event] || '请求记录';
+type LogDetailProps = { record: any; devices?: { id: string; name: string }[] };
+
+export function LogDialog({ record, devices, onClose }: LogDetailProps & { onClose: () => void }) {
+  const eventTitle = logEventTitle(record);
   const showDuration = record.duration_ms != null && (Boolean(record.status) || Number(record.duration_ms) > 0);
   return (
     <AdminReadDialog
       title="运行日志详情"
-      subtitle={`${eventTitle} · ${labelSecond(record.occurred_at)} · ${formatHttpOutcome(record.status, record.code)}${showDuration ? ` (${record.duration_ms} ms)` : ''}`}
+      subtitle={`${eventTitle} · ${formatHttpOutcome(record.status, record.code)}${showDuration ? ` · 耗时 ${record.duration_ms} ms` : ''}`}
       onClose={onClose}
     >
-      <LogDetail record={record} />
+      <LogDetail record={record} devices={devices} />
     </AdminReadDialog>
   );
 }
 
 const contextKeyNames: Record<string, string> = {
   task_id: '关联任务',
+  task_ids: '关联任务',
   device_id: '关联设备',
+  device_ids: '关联设备',
   batch_id: '上报批次号',
   spool_id: '线缆盘',
   work_order_id: '工单',
@@ -42,22 +45,24 @@ const contextKeyNames: Record<string, string> = {
   record_id: '测量记录',
   report_id: '质量报告',
   delivery_id: 'MES 投递单',
-  process_name: '后台进程',
   record_count: '本批条数',
   failed_count: '失败次数',
-  exit_code: '退出码',
   page: '查询页码',
   limit: '每页条数',
 };
 
-export function LogDetail({ record: r }: { record: any }) {
+export function LogDetail({ record: r, devices = [] }: LogDetailProps) {
+  function contextValue(key: string, value: string) {
+    const device = key === 'device_ids' || key === 'device_id' ? devices.find(d => d.id === value) : undefined;
+    return device?.name ? `${device.name}（${device.id}）` : <ShortIdCopy value={value} />;
+  }
   const logMethod = r.method || r.context?.method;
   const logRoute = r.route || r.context?.route;
   const endpoint = logMethod || logRoute ? `${logMethod || ''} ${logRoute || ''}`.trim() : '后台内部事件';
   const contextEntries = Object.entries(r.context || {}).filter(
-    ([k]) => !['task_ids_truncated', 'device_ids_truncated', 'data_environment', 'method', 'route'].includes(k)
+    ([k, value]) => Object.hasOwn(contextKeyNames, k) && value != null && (!Array.isArray(value) || value.length > 0)
   );
-  const actorKindLabel = r.actor_kind ? actorTypeNames[r.actor_kind] || r.actor_kind : '';
+  const actorKindLabel = actorTypeNames[r.actor_kind];
   const actorDisplay =
     r.actor_name || r.actor_id
       ? formatAdminActor(r.actor_name, r.actor_kind, r.actor_id)
@@ -69,31 +74,22 @@ export function LogDetail({ record: r }: { record: any }) {
       <div className="receipt-overview-card">
         <div className="meta-item">
           <span className="muted small">发生时间</span>
-          <div>
-            <strong>{labelSecond(r.occurred_at)}</strong>
-            <div className="muted small">精确至微秒：{labelTime(r.occurred_at)}</div>
-          </div>
-        </div>
-        <div className="meta-item">
-          <span className="muted small">调用接口 / 事件源</span>
-          <div>
-            <code>{endpoint}</code>
-          </div>
+          <strong>{labelSecond(r.occurred_at)}</strong>
         </div>
         <div className="meta-item">
           <span className="muted small">日志级别 / 功能模块</span>
           <div className="receipt-stat-strip">
             <Badge tone={r.level === 'ERROR' ? 'danger' : r.level === 'WARN' ? 'warn' : 'info'}>
-              {levelNames[r.level] || r.level}
+              {levelNames[r.level] || '级别待核实'}
             </Badge>
-            <span>{moduleNames[r.module] || r.module || '—'}</span>
+            <span>{moduleNames[r.module] || '其他模块'}</span>
           </div>
         </div>
         <div className="meta-item">
           <span className="muted small">操作人</span>
           <div>
             {actorDisplay}
-            {actorKindLabel ? <span className="muted small">（{actorKindLabel}）</span> : null}
+            {actorKindLabel && !actorDisplay.startsWith(actorKindLabel) && <span className="muted small">（{actorKindLabel}）</span>}
           </div>
         </div>
         <div className="meta-item">
@@ -124,18 +120,18 @@ export function LogDetail({ record: r }: { record: any }) {
               const resolved = r.context_labels?.[k];
               return (
                 <div key={k} className="meta-item">
-                  <span className="muted small">{contextKeyNames[k] || k}</span>
+                  <span className="muted small">{contextKeyNames[k]}</span>
                   <div>
                     {resolved ? (
                       <strong>{resolved}</strong>
                     ) : Array.isArray(v) ? (
                       v.map((item, idx) => (
                         <span key={idx} style={{ marginRight: 6 }}>
-                          <ShortIdCopy value={String(item)} />
+                          {contextValue(k, String(item))}
                         </span>
                       ))
                     ) : typeof v === 'string' ? (
-                      <ShortIdCopy value={v} />
+                      contextValue(k, v)
                     ) : (
                       String(v)
                     )}
@@ -144,27 +140,22 @@ export function LogDetail({ record: r }: { record: any }) {
               );
             })}
           </div>
-          <Note>被拦截的请求未入库。不记录口令和原始采样。</Note>
-        </>
-      )}
-
-      {r.error && (
-        <>
-          <h3>异常类型与代码位置</h3>
-          <p>
-            {r.error.type} · {r.error.code ? `错误代码 ${r.error.code}` : '无底层错误代码'}
-          </p>
-          <pre className="admin-json">
-            {r.error.frames?.length ? r.error.frames.join('\n') : '无代码位置'}
-            {r.error.cause ? '\n上级原因：' + JSON.stringify(r.error.cause) : ''}
-          </pre>
-          <Note>已隐去敏感内容，仅保留文件名和行号。</Note>
         </>
       )}
 
       <details className="tech-raw-details">
         <summary>原始记录（运维用）</summary>
         <div className="detail-grid" style={{ marginTop: 12 }}>
+          <div className="meta-item">
+            <span className="muted small">调用接口 / 事件源</span>
+            <code>{endpoint}</code>
+          </div>
+          {Boolean(r.status) && (
+            <div className="meta-item">
+              <span className="muted small">响应状态码</span>
+              <div>{r.status}</div>
+            </div>
+          )}
           <div className="meta-item">
             <span className="muted small">精确时间</span>
             <div>{labelTime(r.occurred_at)}</div>

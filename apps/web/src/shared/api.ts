@@ -1,9 +1,25 @@
+import { labelSecond } from "../live/displayTime";
 import { enabledMetrics, isAllMetricsEnabled } from "./metricScope";
 import { formatDisplayUnit, formatNominal, roundDecimalString } from "./numericFormat";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string, readonly requestId = "") { super(message); }
+  constructor(message: string, readonly status: number, readonly code: string, readonly requestId = "", readonly retryAfterMs?: number) { super(message); }
 }
+
+function retryAfterMs(header?: string | null): number | undefined {
+  const raw = header?.trim();
+  if (!raw) return undefined;
+  if (/^[0-9]+$/.test(raw)) return Number(raw) * 1000;
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+function errorMessage(message: unknown, fallback: string) {
+  return typeof message === "string" && message.trim()
+    ? message.replace("请凭请求号核查", "请联系管理员核查")
+    : fallback;
+}
+
 export class ApiClient {
   csrf = "";
   guardSession = false;
@@ -37,7 +53,8 @@ export class ApiClient {
     const value = await response.json().catch(() => null);
     if (!response.ok || !value || value.code !== "OK") {
       if (response.status === 401 && path !== "/auth/login") this.onExpired();
-      throw new ApiError(`${value?.message || "服务响应异常"}${value?.request_id ? `（请求 ${value.request_id}）` : ""}`, response.status, value?.code || "INVALID_RESPONSE", value?.request_id);
+      throw new ApiError(errorMessage(value?.message, "服务响应异常"), response.status, value?.code || "INVALID_RESPONSE", value?.request_id,
+        response.status === 429 ? retryAfterMs(response.headers?.get?.("Retry-After")) : undefined);
     }
     if(path === '/auth/me' || path === '/auth/login') {
       const {user,csrf_token}=value.data;
@@ -73,7 +90,7 @@ export class ApiClient {
     if (!response.ok) {
       const value = await response.json().catch(() => null);
       if (response.status === 401) this.onExpired();
-      throw new ApiError(value?.message || "抓拍图像暂不可读", response.status, value?.code || "EVIDENCE_NOT_FOUND", value?.request_id);
+      throw new ApiError(errorMessage(value?.message, "抓拍图像暂不可读"), response.status, value?.code || "EVIDENCE_NOT_FOUND", value?.request_id);
     }
     return response.blob();
   }
@@ -95,10 +112,10 @@ export interface Device { id: string; name: string; model: string; metric_code: 
 export interface Rule { parameters?:Record<string,unknown>; approval_state: string; method_id: string | null; method_version: string | null; comparison: { operator: string; lower: string | null; upper: string | null } | null }
 export interface Recipe { code?:string; name?:string; group_id?:string; version_number?:number; unit?:string; specification_ids?:string[]; standard_reference?:string; reason?:string; actor_id?:string; created_at?:string; enabled?:boolean; version?:string; id: string; revision: string; metric_code: string; approval_state: string; rule_snapshot: Rule }
 export interface SampleSummary {task_id:string;total:number;valid:number;invalid:number;passed:number;failed:number;unevaluated:number;quarantined:number;first_sample_at:string|null;latest_sample_at:string|null;minimum:string|null;maximum:string|null;mean:string|null;unit:string|null}
-export interface Task { acquisition_source_task_id?:string|null; simultaneous_tasks?:Task[]; activity?:TaskActivity; measurements?:SampleSummary; current_order_code?:string; original_spool_id?: string; original_work_order_id?: string; association_version?: string; current_spool_code?: string; canonical_spool_id?: string; creation_source?: string; reported_length_m?: string | null; length_status?: string; plan_id?: string; plan_name?: string; id: string; task_code: string; work_order_id: string; spool_id: string; specification_id: string; process_id: string; device_id: string; metric_code: string; recipe_version_id: string | null; planned_length_m: string | null; state: string; version: string; rule_snapshot: Rule; data_environment: string; created_at: string; started_at: string | null; ended_at: string | null; end_reason?: string; context_snapshot: { scan_execution?: {source_task_id:string;source_task_code:string;previous_task_id:string;round:number}; specification: Specification; device: Device; spool_code: string; external_code: string; specification_pending?: { reason_code: string; message: string } | null } }
+export interface Task { odm_line_id?: string | null; acquisition_source_task_id?:string|null; simultaneous_tasks?:Task[]; activity?:TaskActivity; measurements?:SampleSummary; current_order_code?:string; original_spool_id?: string; original_work_order_id?: string; association_version?: string; current_spool_code?: string; canonical_spool_id?: string; creation_source?: string; reported_length_m?: string | null; length_status?: string; plan_id?: string; plan_name?: string; id: string; task_code: string; work_order_id: string; spool_id: string; specification_id: string; process_id: string; device_id: string; metric_code: string; recipe_version_id: string | null; planned_length_m: string | null; state: string; version: string; rule_snapshot: Rule; data_environment: string; created_at: string; started_at: string | null; ended_at: string | null; end_reason?: string; context_snapshot: { odm_line_id?: string | null; scan_execution?: {source_task_id:string;source_task_code:string;previous_task_id:string;round:number}; specification: Specification; device: Device; spool_code: string; external_code: string; specification_pending?: { reason_code: string; message: string } | null } }
 export interface Catalog { product_specification: Specification[]; device: Device[]; recipes: Recipe[]; inspection_process: { id: string; name: string }[]; production_line: { id: string; name: string }[]; specification_applicability: { specification_id: string; process_id: string; metric_code: string }[] }
 export interface RawRecord { task_id: string | null; device_id: string; record_id: string; sample_time: string; position_m: string | null; position_quality: string; data_status: string; data_environment: string; capture_sequence: string; recipe_version_id: string | null; values: { metric_code: string; value: string | null; unit: string; data_status: string; reason_code: string | null }[] }
-export interface BusinessContext { task_id:string; task_code:string; spool_id:string; spool_code:string; work_order_id:string; external_code:string; original_spool_id:string; original_work_order_id:string; original_spool_code:string; association_version:string }
+export interface BusinessContext { odm_line_id?: string | null; task_id:string; task_code:string; spool_id:string; spool_code:string; work_order_id:string; external_code:string; original_spool_id:string; original_work_order_id:string; original_spool_code:string; association_version:string }
 export interface Measurement { sheath_result?: {status:string;value:string|null;unit:string;method:string;validation_version:string;reason:string;pair:Record<string,unknown>|null}; task_id?:string|null; business_context?:BusinessContext|null; has_image?:boolean; vendor_pic_path?:string|null; id: string; ingest_order: string; raw_payload: RawRecord; value: string | null; unit: string; metric_code: string; quality_result: string; evaluation_reason: string | null; receipt_status: string; eligibility: string; position_eligibility: string; received_at: string }
 export interface DeviceStatus { device_id: string; online: boolean; last_heartbeat_at: string; heartbeat_payload: { last_sample_time?: string | null; acquisition_state?: string } }
 export interface Workspace { catalog: Catalog; tasks: Task[]; spools: Spool[]; orders: WorkOrder[]; devices: DeviceStatus[] }
@@ -107,6 +124,48 @@ export const names: Record<string, string> = { SHIELD_OVERLAP_RATE: "金属屏�
 export const codes: Record<string, string> = { dg: "SHIELD_OVERLAP_RATE", jx: "WIRE_GAP", by: "OVALITY", ht: "SHEATH_THICKNESS" };
 export const shortCode = (code: string) => Object.keys(codes).find(key => codes[key] === code) || "dg";
 export { labelTime, labelSecond } from "../live/displayTime";
+
+// 先用客户任务单号，再用现场盘号、工单，旧任务缺少业务标识时才回退。
+export function taskOrderLabel(task?: Partial<Task> | null, ctx?: Partial<BusinessContext> | null, fallbackSpool?: string | null, fallbackOrder?: string | null): string {
+  const snapshot = task?.context_snapshot;
+  const number = [
+    task?.odm_line_id, snapshot?.odm_line_id, ctx?.odm_line_id,
+    ctx?.spool_code, task?.current_spool_code, fallbackSpool, snapshot?.spool_code,
+    ctx?.external_code, task?.current_order_code, fallbackOrder, snapshot?.external_code
+  ].map(value => value?.trim()).find(value => value && value !== '—');
+  if (number) return number;
+  const id = task?.id || ctx?.task_id;
+  const code = task?.task_code?.trim() || ctx?.task_code?.trim();
+  if (code && code !== id && !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(code)) return code;
+  return id || code ? '#' + (id || code)!.slice(0, 8) + '…' : '—';
+}
+
+export function taskOrderOptions(tasks: Task[], data: Workspace, singleMetric: boolean) {
+  const spools = new Map(data.spools.map(s => [s.id, s.spool_code]));
+  const orders = new Map(data.orders.map(w => [w.id, w.external_code]));
+  const repeated = new Set(tasks.map(t => t.context_snapshot?.scan_execution?.source_task_id).filter(Boolean));
+  const counts = new Map<string, number>();
+  const labels = tasks.map(t => {
+    const number = taskOrderLabel(t, null, spools.get(t.spool_id), orders.get(t.work_order_id));
+    const label = singleMetric ? number : number + ' · ' + names[t.metric_code];
+    counts.set(label, (counts.get(label) || 0) + 1);
+    return label;
+  });
+  const seen = new Map<string, number>();
+  return tasks.map((t, i) => {
+    let label = labels[i];
+    if (counts.get(label)! > 1) {
+      const round = t.context_snapshot?.scan_execution?.round ?? (repeated.has(t.id) ? 1 : undefined);
+      if (round) label += ' · 第 ' + round + ' 轮';
+      label += ' · ' + labelSecond(round && t.started_at ? t.started_at : t.created_at);
+      const index = (seen.get(label) || 0) + 1;
+      seen.set(label, index);
+      if (index > 1) label += ' · 第' + index + '条';
+    }
+    return { id: t.id, label };
+  });
+}
+
 export const taskState: Record<string, string> = { CREATED: "待开始", RUNNING: "任务运行中", ENDED: "已结束", CANCELLED: "已取消" };
 export const quality: Record<string, string> = { PASS: "符合", FAIL: "超限", NOT_EVALUATED: "未判定" };
 const ruleNumber=(v:string|null)=>v===null?'—':formatNominal(v);
@@ -150,6 +209,7 @@ export function reasonDisplayLabel(code?: string | null): string {
     ABOVE_UPPER: "超出配方上限",
     WITHIN_TOLERANCE: "符合允许界限",
     RULE_MISSING: "任务未配置判定标准",
+    DEVICE_PROCESS_WIDTH_MISSING: "设备未上报标准间隙",
     METHOD_NOT_APPROVED: "历史规则或测量方法待核对",
     METHOD_MISMATCH: "测量方法与任务规则不一致",
     UNIT_MISMATCH: "测量单位与规则不一致",
@@ -194,7 +254,10 @@ export function deviceDisplayLabel(data: Workspace, id?: string | null): string 
 }
 export function ruleText(rule: Rule, unit?: string | null) {
   const c = rule.comparison;
-  if (!c) return "仅采集";
+  if (!c) {
+    if (rule?.parameters?.source === "DEVICE_PROCESS_WIDTH") return "按设备标准间隙判定";
+    return "仅采集";
+  }
   const base = c.operator === "GE" ? `≥ ${ruleNumber(c.lower)}` : c.operator === "LE" ? `≤ ${ruleNumber(c.upper)}` : `${ruleNumber(c.lower)} ～ ${ruleNumber(c.upper)}`;
   const u = formatDisplayUnit(unit);
   return u ? `${base} ${u}` : base;
@@ -218,10 +281,10 @@ export const spoolMembers = (data: Workspace, id: string) => { const root = data
 export interface TaskActivity {as_of:string;observation_seconds:number;task_state:string;communication:string;last_heartbeat_at:string|null;sampling:string;received_age_seconds:number|null;sample_age_seconds:number|null;latest:{record_id:string;received_at:string;sample_time:string;value:string|null;unit:string;data_status:string;receipt_status:string;quality_result:string}|null}
 export const environmentLabel=(v:string)=>v==='SIMULATED'?'外部输入':v==='REAL'?'设备采集':v;
 
-export function measurementJudgment(row: Pick<Measurement,'quality_result'|'evaluation_reason'|'receipt_status'|'raw_payload'>){
+export function measurementJudgment(row: Pick<Measurement,'quality_result'|'evaluation_reason'|'receipt_status'> & {raw_payload:Pick<RawRecord,'data_status'>}){
  if(row.receipt_status!=='STORED')return '隔离记录';
  if(row.raw_payload.data_status!=='VALID')return row.raw_payload.data_status==='MISSING'?'缺测':'无效数据';
  if(row.quality_result==='PASS'||row.quality_result==='FAIL')return quality[row.quality_result];
- const reasons:Record<string,string>={RULE_MISSING:'任务未配置判定标准',METHOD_NOT_APPROVED:'规则未审批',METHOD_MISMATCH:'测量方法与任务规则不一致',UNIT_MISMATCH:'单位与规则不一致',SHEATH_NOT_PROVIDED:'未携带护套配对',SHEATH_INVALID:'护套配对校验失败',SHEATH_UNAVAILABLE:'未完成护套配对'};
+ const reasons:Record<string,string>={RULE_MISSING:'任务未配置判定标准',DEVICE_PROCESS_WIDTH_MISSING:'设备未上报标准间隙',METHOD_NOT_APPROVED:'规则未审批',METHOD_MISMATCH:'测量方法与任务规则不一致',UNIT_MISMATCH:'单位与规则不一致',SHEATH_NOT_PROVIDED:'未携带护套配对',SHEATH_INVALID:'护套配对校验失败',SHEATH_UNAVAILABLE:'未完成护套配对'};
  return reasons[row.evaluation_reason||'']||'未判定，见详情';
 }

@@ -35,7 +35,7 @@ test('history sends server spool scope even before workspace loads, preserving v
 test('scope conflict aborts complete export without producing a partial file',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockImplementation(async path=>{if(path.includes('cursor='))throw new Error('查询范围已变化');return {items:[row('one')],has_more:true,next_cursor:'old-scope',as_of:'cutoff'};});
  await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams('spool=main')}/>);await click('导出原始JSON');
- expect(downloadFile).not.toHaveBeenCalled();expect(container.textContent).toContain('查询范围已变化');expect([...container.querySelectorAll('button')].find(b=>b.textContent==='导出原始JSON')!.disabled).toBe(true);
+ expect(downloadFile).not.toHaveBeenCalled();expect(container.textContent).toContain('查询范围已变化');expect(container.querySelector('table')).toBeTruthy();expect([...container.querySelectorAll('button')].find(b=>b.textContent==='导出原始JSON')!.disabled).toBe(false);
 });
 test('switching cable clears drawer and ignores a delayed old next-page result',async()=>{
  let resolveNext:(v:unknown)=>void=()=>{};const api=new ApiClient();vi.spyOn(api,'request').mockImplementation(async path=>path.includes('cursor=')?new Promise(r=>{resolveNext=r;}):{items:[row(path.includes('spool_id=second')?'second-record':'first-record')],has_more:true,next_cursor:'cursor'});

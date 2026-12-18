@@ -1,14 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { planPages, renderPage } from "../live/reporting/render";
-import type { Snapshot, MetricStats } from "../live/reporting/model";
+import { conclusion, type Snapshot, type MetricStats } from "../live/reporting/model";
 
 describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summary layout", () => {
+  const dots: number[][] = [];
   const drawnTexts: string[] = [];
 
   const originalEnv = process.env.VITE_ENABLED_METRICS;
 
   beforeEach(() => {
     process.env.VITE_ENABLED_METRICS = "WIRE_GAP";
+    dots.length = 0;
     drawnTexts.length = 0;
     HTMLCanvasElement.prototype.getContext = (() => ({
       scale: () => {},
@@ -18,7 +20,7 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
       stroke: () => {},
       moveTo: () => {},
       lineTo: () => {},
-      arc: () => {},
+      arc: (x:number,y:number,r:number) => dots.push([x,y,r]),
       setLineDash: () => {},
       drawImage: () => {},
       measureText: (txt: string) => ({ width: String(txt).length * 7 }),
@@ -147,7 +149,7 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
 
     // Compact executive report instead of 40+ per-spool pages
     expect(pages.length).toBeLessThanOrEqual(7);
-    expect(pages.map(p => p.title)).toContain("工单 / 检测结果总览");
+    expect(pages.map(p => p.title)).toContain("任务单 / 检测结果总览");
     expect(pages.map(p => p.title)).toContain("铜丝屏蔽间隙 / 检测结果分析");
 
     pages.forEach((p, idx) => {
@@ -160,10 +162,63 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
     expect(allText).toContain("01月");
     expect(allText).toContain("12月");
     expect(allText).toContain("2026年11月");
-    expect(allText).toContain("其余 23 个全符合工单");
-    expect(allText).toContain("超限线缆曲线复核");
-    expect(allText).toContain("共 2 根超限线缆");
-    expect(allText).not.toContain("分线缆统计");
+    expect(allText).toContain("其余 113 个全符合任务单");
+    expect(allText).toContain("超限任务单曲线复核");
+    expect(allText).toContain("共 2 个超限任务单");
+    expect(allText).not.toContain("分任务单统计");
+  });
+
+  it("labels repeated order rounds from frozen execution data, even when rows are reversed", () => {
+    const snap = makeYearlySnapshot(2);
+    snap.scope.kind = "TASK_ORDER";
+    snap.tasks.forEach(t => { t.odm_line_id = "A-01"; });
+    snap.tasks[1].context_snapshot = {scan_execution:{source_task_id:snap.tasks[0].id,round:2}};
+    snap.tasks.reverse();
+    snap.taskStats.forEach(t=>{t.failed=3;t.passed=97;});
+    expect(conclusion(snap)).toContain("1 个任务单，2 次检测");
+    const pages = planPages(snap);
+    const labels = ["A-01 · 第 2 轮", "A-01 · 第 1 轮"];
+    expect(pages.find(p=>p.type==="matrix")!.rows!.map(r=>r[0])).toEqual(labels);
+    expect(pages.find(p=>p.type==="tasks")!.rows!.map(r=>r[0])).toEqual(labels);
+    pages.forEach((p,i)=>renderPage(snap,p,i,pages.length));
+    labels.forEach(label=>expect(drawnTexts).toContain(label));
+    expect(drawnTexts.join('')).toContain('共 2 次检测超限');
+    expect(drawnTexts.join('')).not.toContain('2 个超限任务单');
+  });
+
+  it("marks isolated measured values including unjudged points, without drawing missing samples", () => {
+    const snap = makeYearlySnapshot(3);
+    snap.scope.kind = "TASK_ORDER";
+    snap.taskSeries = snap.tasks.map((t,i)=>({
+      task_id:t.id,metric_code:"WIRE_GAP",unit:"mm",method_id:"jx-v1",
+      points:[{id:t.id,at:"2026-11-30T00:00:00Z",value:i===2?null:1.5,result:i===0?"PASS":"NOT_EVALUATED"}],
+    }));
+    const pages=planPages(snap);
+    pages.forEach((p,i)=>{ if(p.type==="metric")renderPage(snap,p,i,pages.length); });
+    expect(dots).toHaveLength(2);
+    dots.forEach(dot=>expect(dot.every(v=>Number.isFinite(v)&&v>0)).toBe(true));
+  });
+
+  it("keeps separate task orders and unmatched results on a shared spool without product details", () => {
+    const snap = makeYearlySnapshot(3);
+    snap.scope.kind = "DAILY";
+    snap.tasks.forEach((t, index) => {
+      t.spool_id = snap.spools[0].id;
+      t.odm_line_id = "RW-20261213-0" + (index + 1);
+      t.context_snapshot = { specification: {code: "SP110-800"}, specification_pending: index === 2 };
+    });
+    snap.taskStats.pop();
+    const pages = planPages(snap);
+    const rows = pages.find(p => p.type === "matrix")!.rows!;
+    expect(rows.map(r=>r[0])).toEqual(snap.tasks.map(t=>t.odm_line_id));
+    expect(rows[2][1].text).toBe("无记录");
+    const list=pages.find(p=>p.type==="tasks")!.rows!;
+    expect(list.map(row=>row[1])).toEqual(Array(3).fill("铜丝屏蔽间隙"));
+    pages.forEach((p, i) => renderPage(snap, p, i, pages.length));
+    const rendered = drawnTexts.join("");
+    for (const label of ["检测任务单","记录符合率","任务单检测结果总览","分任务单统计","共 3 个任务单"]) expect(rendered).toContain(label);
+    expect(rendered).not.toMatch(/产品规格|规格待确认|SP110-800/);
+    expect(rendered).not.toMatch(/根线缆|个工单|规格 \/ 盘号|LP-2026|2026000001/);
   });
 
   it("renders MONTHLY / WEEKLY reports with daily trend chart and daily summary table", () => {
@@ -192,7 +247,7 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
     expect(allText).toContain("2026-11-28");
   });
 
-  it("preserves per-spool curves and per-spool table for WORK_ORDER reports", () => {
+  it("retains historical WORK_ORDER reports with task order labels on charts and tables", () => {
     const snap = makeYearlySnapshot(2);
     snap.scope = {
       ...snap.scope,
@@ -204,12 +259,13 @@ describe("Periodic report (WEEKLY / MONTHLY / QUARTERLY / YEARLY) trend & summar
       bucket: "interval",
     };
     const pages = planPages(snap);
-    expect(pages.map(p => p.title)).toContain("线缆 / 检测结果总览");
+    expect(pages.map(p => p.title)).toContain("任务单 / 检测结果总览");
     pages.forEach((p, idx) => {
       expect(() => renderPage(snap, p, idx, pages.length)).not.toThrow();
     });
     const allText = drawnTexts.join(" ");
-    expect(allText).toContain("分线缆统计");
+    expect(allText).toContain("分任务单统计");
+    expect(allText).toContain("工单报");
     expect(allText).not.toContain("按月均值与极值");
   });
 });

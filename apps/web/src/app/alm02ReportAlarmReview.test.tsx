@@ -34,7 +34,7 @@ describe("ALM02 report shows alarm conclusions", () => {
   it("lists how over-limit records were handled", () => {
     const s = { ...base, alarm_review: { failed: 4, pending: 1, by: { FALSE_ALARM: 3 } } };
     expect(alarmReviewText(s)).toBe("误报 3 条，待处理 1 条");
-    expect(conclusion(s)).toBe("共 50 条记录（1 根线缆、1 个任务）。超限 4 条：误报 3 条，待处理 1 条。符合率 92.00%（按已判定 50 条计）。");
+    expect(conclusion(s)).toBe("共 50 条记录（1 个任务单）。超限 4 条：误报 3 条，待处理 1 条。符合率 92.00%（按已判定 50 条计）。");
   });
 
   it("all handled: no 需复核 wording", () => {
