@@ -5,11 +5,12 @@ import { Panel } from '../../web/src/ui/Panel';
 import { DataTable } from '../../web/src/ui/DataTable';
 import { Button } from '../../web/src/ui/Button';
 import { Field } from '../../web/src/ui/Field';
+import { HashLink } from '../../web/src/ui/HashLink';
 import { Note } from '../../web/src/ui/Note';
 import { Modal } from '../../web/src/ui/Modal';
 import { Badge } from '../../web/src/ui/Badge';
 import { useRead } from '../../web/src/shared/useRead';
-import { navigate } from '../../web/src/app/hashRoute';
+import { adminEventMode, navigate } from '../../web/src/app/hashRoute';
 import { labelTime, names, shieldStructureLabel, trimNumber, type ApiClient, type Commands, type Person } from '../../web/src/shared/api';
 import { labelSecond } from '../../web/src/live/displayTime';
 import { dispositionLabel } from '../../web/src/live/alarmTypes';
@@ -990,12 +991,7 @@ export function AdminSettings({ api, commands, user }: Props) {
 }
 
 export function AdminEvents({ api, user, params }: Props) {
-  const mode =
-      params.get('view') === 'logs'
-        ? 'logs'
-        : params.get('view') === 'diagnostics'
-          ? 'diagnostics'
-          : 'audits',
+  const mode = adminEventMode(params),
     logs = mode === 'logs',
     diag = mode === 'diagnostics';
   const allowed = user.permissions.includes(mode === 'audits' ? 'audit:read' : 'logs:read');
@@ -1125,7 +1121,7 @@ export function AdminEvents({ api, user, params }: Props) {
   return (
     <>
       <PageTitle
-        title={logs ? '运行日志' : diag ? '采集诊断' : '操作审计'}
+        title={mode === 'audits' ? '操作审计' : '运行日志'}
         subtitle={
           logs
             ? '异常、慢请求、登录和管理变更等 · 保留 7 天'
@@ -1139,6 +1135,16 @@ export function AdminEvents({ api, user, params }: Props) {
         <Note>无权查看。</Note>
       ) : (
         <>
+          {mode !== 'audits' && (
+            <nav aria-label="日志分类" className="row b3-tabs admin-log-tabs">
+              <HashLink route={logs ? `audit?${params}` : 'audit?view=logs'} aria-current={logs ? 'page' : undefined}>
+                系统运行日志
+              </HashLink>
+              <HashLink route={diag ? `audit?${params}` : 'audit?view=diagnostics'} aria-current={diag ? 'page' : undefined}>
+                数据接收记录
+              </HashLink>
+            </nav>
+          )}
           <form
             className="filters"
             onSubmit={e => {

@@ -10,7 +10,7 @@ import { HashLink } from "../../ui/HashLink";
 import { Icon } from "../../ui/Icon";
 import { Note } from "../../ui/Note";
 import { trapFocus, visibleFocusables } from "../../ui/focusTrap";
-import { breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
+import { adminEventMode, breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
 import { businessGroupByKey, businessLinkActive, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, visibleBusinessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
 import { isDualGaugeEnabled } from "../../shared/metricScope";
 
@@ -207,6 +207,9 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
   const [roleLabel, roleTone] = roleBadge(session.role);
   const organization = state.settings.organization || state.settings.company || "山东沉积岩信息科技有限公司";
   const navOpen = mobile && mobileOpen;
+  const adminActiveRoute = parsed.route === "audit" && adminEventMode(parsed.params) !== "audits"
+    ? "audit?view=logs"
+    : parsed.route;
 
   return (
     <div className="app">
@@ -221,7 +224,17 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         <div className="sidebar-platform">{state.settings.platformName || "线缆质量管控平台"}</div>
         <nav className="nav-scroll">
           {application === "admin" && <>
-            {([["users","用户角色与权限","user"],["audit","操作审计","clipboard"],["audit?view=logs","运行日志","history"],["audit?view=diagnostics","采集诊断","connect"],...(isDualGaugeEnabled()?[["initialization","初始化配置","adjustments"]]:[]),["settings","系统设置","settings"]] as string[][]).map(([route,label,icon])=><HashLink key={route} route={route} className={parsed.route+(parsed.params.get('view')?'?view='+parsed.params.get('view'):'')===route?'nav-item active':'nav-item'}><Icon name={icon}/><span>{label}</span></HashLink>)}
+            {[
+              ["users", "用户角色与权限", "user"],
+              ["audit", "操作审计", "clipboard"],
+              ["audit?view=logs", "运行日志", "history"],
+              ...(isDualGaugeEnabled() ? [["initialization", "初始化配置", "adjustments"]] : []),
+              ["settings", "系统设置", "settings"]
+            ].map(([route, label, icon]) => (
+              <HashLink key={route} route={route} className={adminActiveRoute === route ? "nav-item active" : "nav-item"}>
+                <Icon name={icon}/><span>{label}</span>
+              </HashLink>
+            ))}
             <a className="nav-item" href={applicationUrl('business','monitor')}><Icon name="home"/><span>返回业务平台</span></a>
           </>}
           {(application === "admin" ? [] : application === "business" ? visibleBusinessNavEntries() : navEntries).map(entry => {
@@ -237,9 +250,9 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
               );
             }
             const group = application === "business" ? businessGroupByKey(entry.key) : groupByKey(entry.key);
-            if (application === "business" && group.key === "detection" && group.items.length === 1) {
+            if (application === "business" && group.items.length === 1) {
               const [singleRoute, singleLabel] = group.items[0];
-              const singleActive = parsed.route === "detection";
+              const singleActive = groupActive(group, parsed.route);
               return (
                 <HashLink key={singleRoute} route={singleRoute} className={singleActive ? "nav-item active" : "nav-item"}>
                   <Icon name={group.icon} />

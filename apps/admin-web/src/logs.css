@@ -142,6 +142,21 @@
   user-select: none;
 }
 
+nav.admin-log-tabs {
+  padding-block: 0;
+}
+
+.admin-log-tabs > a {
+  padding: 10px 2px 7px;
+  border-bottom: 3px solid transparent;
+  font-size: 14px;
+  line-height: 26px;
+}
+
+.admin-log-tabs > a:not([aria-current]):not(:hover) {
+  color: #536b8e;
+}
+
 .log-advanced {
   flex: 0 1 auto;
   min-width: 0;

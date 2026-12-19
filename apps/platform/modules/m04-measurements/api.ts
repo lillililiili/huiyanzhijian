@@ -21,12 +21,17 @@ export const limits={measurements_per_batch:500,alarms_per_batch:100,json_body_b
 function uint(v:string|null){return v===null||BigInt(v)<=18446744073709551615n;}
 function rawValid(v:any,depth=0):boolean {if(depth>8)return false;if(typeof v==='number')return Number.isSafeInteger(v);if(v&&typeof v==='object'){if(!Array.isArray(v)&&Object.keys(v).length>128)return false;return Object.values(v).every(x=>rawValid(x,depth+1));}return true;}
 
-function evaluateWireGapDeviceRecord(r:any){
+function evaluateWireGapDeviceRecord(r:any,baseRule:any){
  const v=r?.values?.[0];
  if(!v||v.metric_code!=='WIRE_GAP'||r.source_type!=='DEVICE')return null;
+ // Preserve frozen M03 recipe immutability for explicit recipe-bound tasks (e.g. VITE_ENABLED_METRICS=ALL).
+ if(r.recipe_version_id||(baseRule?.comparison&&baseRule?.parameters?.source!=='DEVICE_PROCESS_WIDTH')){
+  return null;
+ }
  const rawData=r.raw?.data;
  const isOdmGap=r.raw?.schema_version==='inspur-gap-http.v1'
   ||Boolean(rawData&&typeof rawData==='object'&&('process_width' in rawData||'vendor_record_json' in rawData))
+  ||baseRule?.parameters?.source==='DEVICE_PROCESS_WIDTH'
   ||!r.recipe_version_id;
  if(!isOdmGap)return null;
  let processWidthMm:string|null=null;
@@ -41,10 +46,13 @@ function evaluateWireGapDeviceRecord(r:any){
    }catch{processWidthMm=null;}
   }
  }
+ if(processWidthMm===null&&baseRule?.parameters?.source==='DEVICE_PROCESS_WIDTH'&&baseRule?.comparison?.upper){
+  processWidthMm=normalizeWireGapProcessWidthMm(baseRule.comparison.upper,'mm');
+ }
  if(v.data_status!=='VALID'){
   return {
    evaluation:{quality_result:'NOT_EVALUATED',reason_code:v.reason_code||'INVALID_DATA'},
-   ruleSnapshot:processWidthMm?buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm):unapproved,
+   ruleSnapshot:processWidthMm?buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm):buildWireGapDeviceRuleSnapshot(r.data_environment,null),
   };
  }
  if(processWidthMm!==null){
@@ -54,15 +62,9 @@ function evaluateWireGapDeviceRecord(r:any){
    ruleSnapshot:buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm),
   };
  }
- if(v.source_quality_result==='PASS'||v.source_quality_result==='FAIL'){
-  return {
-   evaluation:{quality_result:v.source_quality_result,reason_code:null},
-   ruleSnapshot:buildWireGapDeviceRuleSnapshot(r.data_environment,null),
-  };
- }
  return {
   evaluation:{quality_result:'NOT_EVALUATED',reason_code:'DEVICE_PROCESS_WIDTH_MISSING'},
-  ruleSnapshot:unapproved,
+  ruleSnapshot:buildWireGapDeviceRuleSnapshot(r.data_environment,null),
  };
 }
 
@@ -239,7 +241,7 @@ export class MeasurementApi{
      const assignment=await this.tasks.verifyRecord(ctx.actor.factory,r,db);
      let reason=assignment?null:'TASK_BINDING_UNVERIFIED';if(Date.parse(r.sample_time)>Date.now()+5000)reason='SAMPLE_TIME_UNVERIFIED';
      const baseRule=assignment?.rule_snapshot||unapproved;
-     const gapEval=reason?null:evaluateWireGapDeviceRecord(r);
+     const gapEval=reason?null:evaluateWireGapDeviceRecord(r,baseRule);
      const rule=gapEval?gapEval.ruleSnapshot:baseRule;
      const id=randomUUID();const sampleRaw=r.values[0].metric_code==='OVALITY'?await ovalityTimeseries.write(ctx.actor.factory,r.device_id,r.record_id,hash!,r,r.values[0].value):r;const external=r.values[0].metric_code==='OVALITY';const evaluation=reason?{quality_result:'NOT_EVALUATED',reason_code:reason}:(gapEval?gapEval.evaluation:this.rules.evaluate(r.values[0],baseRule,r.data_environment));const fields=['id','factory_id','device_id','source_record_key','capture_session_id','capture_sequence','source_record_id','source_session_id','source_sequence','task_id','binding_id','binding_version','recipe_version_id','sample_kind','sample_time','time_source','position_m','position_quality','position_segment_id','source_type','data_environment','data_status','receipt_status','isolation_reason','raw_payload','payload_hash','schema_version'];
      const values=[id,ctx.actor.factory,r.device_id,r.record_id,r.capture_session_id,r.capture_sequence,r.source_record_id,r.source_session_id,r.source_sequence,assignment?r.task_id:null,r.binding_id,r.binding_version,r.recipe_version_id,r.sample_kind,r.sample_time,r.time_source,r.position_m??null,r.position_quality??'UNKNOWN',r.position_segment_id??null,r.source_type,r.data_environment,r.data_status,reason?'QUARANTINED':'STORED',reason,JSON.stringify(sampleRaw),hash,'1.0'];

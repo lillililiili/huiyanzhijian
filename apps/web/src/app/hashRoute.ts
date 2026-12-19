@@ -79,12 +79,16 @@ export function parseHash(hash: string): ParsedHash {
   return { route, params, raw: source };
 }
 
+export function adminEventMode(params: URLSearchParams) {
+  const view = params.get("view");
+  return view === "logs" || view === "diagnostics" ? view : "audits";
+}
+
 export function breadcrumbTitle(route: string, params: URLSearchParams) {
   if(route==="workorders"&&params.get("id"))return "工单详情";
   if(route==="tasks"&&params.get("view")==="plans")return params.get("plan")?"批量计划详情":"批量计划";
   if(route==="tasks"&&params.get("view")==="auto")return "自动发现配置";
-  if(route==="audit"&&params.get("view")==="logs")return "运行日志";
-  if(route==="audit"&&params.get("view")==="diagnostics")return "采集诊断";
+  if (route === "audit" && adminEventMode(params) !== "audits") return "运行日志";
   if (route === "detection") {
     const key = params.get("metric") || "dg";
     if(key === "ht") return "护套厚度检测";

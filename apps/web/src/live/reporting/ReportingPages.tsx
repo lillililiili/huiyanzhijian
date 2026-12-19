@@ -4,12 +4,14 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
+import {isWireGapOnlyMode} from '../../shared/metricScope';
 import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
 type Props={api:ApiClient;user:Person;data:Workspace;params?:URLSearchParams;refresh?:()=>Promise<void>};
 const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
+const showPagination=(pages:number)=>pages>1||!isWireGapOnlyMode();
 
 function initial(params?:URLSearchParams):ScopeInput{
   const kind=params?.get('kind') as Kind;
@@ -87,12 +89,14 @@ function Summary({s}:{s:Snapshot}){
 function Tables({s}:{s:Snapshot}){
   const [page,setPage]=useState(1);
   useEffect(()=>setPage(1),[s]);
+  if(isWireGapOnlyMode()&&s.scope.kind==='TASK_ORDER'&&s.tasks.length===1)return null;
   const rows=matrix(s),cols=Object.values(activeReportMetrics());
+  const pages=Math.max(1,Math.ceil(rows.length/10));
   return (
     <div className="rp-panel">
       <div className="rp-panel-head">
         <h3>任务单检测结果汇总</h3>
-        <small>{reportTaskCountLabel(s)} · 每页 10 项</small>
+        <small>{reportTaskCountLabel(s)}{showPagination(pages)&&' · 每页 10 项'}</small>
       </div>
       <div className="rp-scroll">
         <table>
@@ -113,11 +117,11 @@ function Tables({s}:{s:Snapshot}){
         </table>
       </div>
       {!rows.length&&<p>所选范围没有检测任务记录。</p>}
-      <div className="rp-actions">
+      {showPagination(pages)&&<div className="rp-actions">
         <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
-        <span>{page} / {Math.max(1,Math.ceil(rows.length/10))}</span>
-        <Button disabled={page*10>=rows.length} onClick={()=>setPage(page+1)}>下一页</Button>
-      </div>
+        <span>{page} / {pages}</span>
+        <Button disabled={page>=pages} onClick={()=>setPage(page+1)}>下一页</Button>
+      </div>}
     </div>
   );
 }
@@ -161,12 +165,14 @@ function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number
   return (
     <div className="rp-preview">
       <div className="rp-actions">
-        <strong>报告预览 · A4 共 {pages.length} 页</strong>
-        <Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>上一页</Button>
-        <select aria-label="预览页码" value={safePage} onChange={e=>setPage(+e.target.value)}>
-          {pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}
-        </select>
-        <Button disabled={safePage>=pages.length-1} onClick={()=>setPage(safePage+1)}>下一页</Button>
+        <strong>报告预览 · A4{showPagination(pages.length)&&` 共 ${pages.length} 页`}</strong>
+        {showPagination(pages.length)&&<>
+          <Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>上一页</Button>
+          <select aria-label="预览页码" value={safePage} onChange={e=>setPage(+e.target.value)}>
+            {pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}
+          </select>
+          <Button disabled={safePage>=pages.length-1} onClick={()=>setPage(safePage+1)}>下一页</Button>
+        </>}
       </div>
       {error&&<p role="alert">{error}</p>}
       <div ref={host} className="rp-paper" role="img" aria-label={`报告第 ${safePage+1} 页`}/>
@@ -275,6 +281,8 @@ export function ReportingReports({api,user,params}:Props){
   }
 
   const subtitle='按任务单或周期统计，生成质量报告。';
+  const archivePages=Math.max(1,Math.ceil(list.total/20));
+  const hasLegacy=showLegacy||legacy.length>0;
 
   return (
     <div className="rp">
@@ -431,12 +439,14 @@ export function ReportingReports({api,user,params}:Props){
               <Button onClick={()=>setActiveTab('workbench')}>前往统计与编制</Button>
             </div>
           )}
-          <div className="rp-actions">
-            <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
-            <span>{page} / {Math.max(1,Math.ceil(list.total/20))}</span>
-            <Button disabled={page*20>=list.total} onClick={()=>setPage(page+1)}>下一页</Button>
-            {(showLegacy||legacy.length>0)&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}
-          </div>
+          {(showPagination(archivePages)||hasLegacy)&&<div className="rp-actions">
+            {showPagination(archivePages)&&<>
+              <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
+              <span>{page} / {archivePages}</span>
+              <Button disabled={page>=archivePages} onClick={()=>setPage(page+1)}>下一页</Button>
+            </>}
+            {hasLegacy&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}
+          </div>}
           {showLegacy&&(
             <div>
               {legacy.length?legacy.map(r=><p key={r.id}><a href={`#report?id=${r.id}`}>{r.report_code||r.id}</a> · {time(r.created_at)}</p>):<p>暂无旧版归档。</p>}
@@ -457,6 +467,7 @@ export function ReportingView(props:Props){
 
 function FrozenView({api,id}:{api:ApiClient;id:string}){
   const [s,setS]=useState<Snapshot|null>(null),[error,setError]=useState(''),[progress,setProgress]=useState('');
+  const pageCount=s?planPages(s).length:0;
   useEffect(()=>{
     let live=true;setS(null);
     void api.request<Snapshot>(`/reporting/reports/${encodeURIComponent(id)}`).then(r=>{if(live)setS(r);}).catch(e=>{if(live)setError(e.message);});
@@ -476,7 +487,7 @@ function FrozenView({api,id}:{api:ApiClient;id:string}){
         <>
           <div className="rp-conclusion">
             <strong>已归档 · {kinds[s.scope.kind]}</strong>
-            <p>{s.scope.label} · 生成于 {time(s.captured_at)} · 共 {planPages(s).length} 页</p>
+            <p>{s.scope.label} · 生成于 {time(s.captured_at)}{showPagination(pageCount)&&` · 共 ${pageCount} 页`}</p>
           </div>
           <Preview snapshot={s}/>
         </>

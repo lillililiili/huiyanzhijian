@@ -209,6 +209,8 @@ export function reasonDisplayLabel(code?: string | null): string {
     ABOVE_UPPER: "超出配方上限",
     WITHIN_TOLERANCE: "符合允许界限",
     RULE_MISSING: "任务未配置判定标准",
+    RULE_UNAPPROVED: "判定标准未就绪",
+    UNAPPROVED_RECIPE: "判定标准未就绪",
     DEVICE_PROCESS_WIDTH_MISSING: "设备未上报标准间隙",
     METHOD_NOT_APPROVED: "历史规则或测量方法待核对",
     METHOD_MISMATCH: "测量方法与任务规则不一致",
@@ -216,8 +218,15 @@ export function reasonDisplayLabel(code?: string | null): string {
     TASK_BINDING_UNVERIFIED: "任务绑定未核实",
     SAMPLE_TIME_UNVERIFIED: "采样时间超出容差",
     VENDOR_UNIT_UNCONFIRMED: "来源单位未确认",
-    VENDOR_VALUE_MISSING: "来源数值缺失",
+    VENDOR_VALUE_MISSING: "缺测数据",
     VENDOR_VALUE_INVALID: "来源数值无效",
+    VENDOR_REQUIRED_FIELDS_INVALID: "缺测或无效数据",
+    VENDOR_NUMBER_PRECISION_UNSUPPORTED: "超出协议精度",
+    INVALID_DATA: "无效数据",
+    DATA_INVALID: "无效数据",
+    DATA_MISSING: "缺测数据",
+    SENSOR_NO_OBJECT_ERR6_7: "传感器空料缺测",
+    OPTICAL_SENSOR_BLOCKED: "探头遮挡缺测",
     SHEATH_NOT_PROVIDED: "未携带护套配对",
     SHEATH_INVALID: "护套配对校验失败",
     SHEATH_UNAVAILABLE: "未完成护套配对",
@@ -234,7 +243,8 @@ export function reasonDisplayLabel(code?: string | null): string {
     SCHEMA_VERSION_UNSUPPORTED: "接入协议版本不支持",
     BATCH_LIMIT_EXCEEDED: "单批上报条数超过上限"
   };
-  return map[code] || code;
+  if (map[code]) return map[code];
+  return /^[A-Za-z0-9_.:-]+$/.test(code) ? "判定原因待核查" : code;
 }
 export function taskEndReasonLabel(reason?: string | null): string {
   if (!reason) return "—";

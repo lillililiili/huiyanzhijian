@@ -491,7 +491,7 @@
     };
     if(wbMetric==='WIRE_GAP'){
      const pw=currentProcessWidthMm();
-     if(pw!==null&&pw!==undefined)payload.process_width_mm=pw;
+     if(pw!==undefined)payload.process_width_mm=pw;
     }
     await api('/workbench/stream',payload);
     showEmitFeedback('已启动连续产出，每 1.4 秒向设备接口输出 1 条检测记录。');

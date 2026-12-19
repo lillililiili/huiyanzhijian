@@ -64,8 +64,11 @@ export class TaskApi{
   const round=Number((await db.query("SELECT COALESCE(MAX((context_snapshot->'scan_execution'->>'round')::int),1)+1 AS n FROM m02.inspection_task WHERE factory_id=$1 AND context_snapshot->'scan_execution'->>'source_task_id'=$2",[ctx.actor.factory,sourceId])).rows[0].n);
   const c=(await this.businessContexts(ctx.actor,[source.id],db))[0];
   const snapshot={...source.context_snapshot,spool_code:c.spool_code,external_code:c.external_code,scan_execution:{source_task_id:sourceId,source_task_code:sourceCode,previous_task_id:source.id,round}};
+  const nextRule=!source.recipe_version_id&&source.rule_snapshot?.parameters?.source==='DEVICE_PROCESS_WIDTH'
+   ?buildWireGapDeviceRuleSnapshot(source.data_environment,null)
+   :source.rule_snapshot;
   const id=randomUUID(),code=await this.nextCode(db,ctx.actor.factory);
-  const row=(await db.query(`INSERT INTO m02.inspection_task(id,factory_id,task_code,work_order_id,spool_id,device_id,process_id,specification_id,metric_code,recipe_version_id,planned_length_m,data_environment,state,rule_snapshot,context_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'CREATED',$13,$14) RETURNING *`,[id,ctx.actor.factory,code,source.work_order_id,source.spool_id,source.device_id,source.process_id,source.specification_id,source.metric_code,source.recipe_version_id,source.planned_length_m,source.data_environment,JSON.stringify(source.rule_snapshot),JSON.stringify(snapshot)])).rows[0];
+  const row=(await db.query(`INSERT INTO m02.inspection_task(id,factory_id,task_code,work_order_id,spool_id,device_id,process_id,specification_id,metric_code,recipe_version_id,planned_length_m,data_environment,state,rule_snapshot,context_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'CREATED',$13,$14) RETURNING *`,[id,ctx.actor.factory,code,source.work_order_id,source.spool_id,source.device_id,source.process_id,source.specification_id,source.metric_code,source.recipe_version_id,source.planned_length_m,source.data_environment,JSON.stringify(nextRule),JSON.stringify(snapshot)])).rows[0];
   await this.identity.audit(ctx,'TASK_SCAN_REPEAT','TASK',id,{source_task_id:sourceId,previous_task_id:source.id,round,reason:'重复扫码，独立采集'},db);
   await this.ensureCompanion(ctx,row,db);return row;
  }

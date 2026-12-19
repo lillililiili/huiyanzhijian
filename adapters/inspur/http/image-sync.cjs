@@ -35,12 +35,18 @@ function isRecordRuleFailure(record, ruleSnapshot) {
   if (val === null || val === undefined || val === '') {
     return { isFail: false, reason: 'MISSING_VALUE_SKIPPED' };
   }
+  const isDeviceRule = !ruleSnapshot
+    || typeof ruleSnapshot !== 'object'
+    || !ruleSnapshot.comparison
+    || ruleSnapshot.parameters?.source === 'DEVICE_PROCESS_WIDTH';
   const srcRes = record.values?.[0]?.source_quality_result;
-  if (srcRes === 'FAIL') {
-    return { isFail: true, reason: null };
-  }
-  if (srcRes === 'PASS') {
-    return { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
+  if (isDeviceRule) {
+    if (srcRes === 'FAIL') {
+      return { isFail: true, reason: null };
+    }
+    if (srcRes === 'PASS') {
+      return { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
+    }
   }
   if (ruleSnapshot === undefined) {
     return { isFail: true, reason: null };

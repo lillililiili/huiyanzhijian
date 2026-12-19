@@ -12,7 +12,7 @@ import {HashLink} from '../ui/HashLink';
 import {navigate} from '../app/hashRoute';
 import {Badge} from '../ui/Badge';
 import {names,labelTime,labelSecond,deviceDisplayLabel,type ApiClient,type Workspace} from './api';
-import {enabledMetricNames,isAllMetricsEnabled,isDeviceMetricEnabled,isMetricEnabled} from '../shared/metricScope';
+import {enabledMetricNames,isAllMetricsEnabled,isDeviceMetricEnabled,isMetricEnabled,isWireGapOnlyMode} from '../shared/metricScope';
 
 export {useRead} from '../shared/useRead';
 import {useRead} from '../shared/useRead';
@@ -68,8 +68,9 @@ export function CableList(props:ProductionProps){
  const [modal,setModal]=useState(''),[selected,setSelected]=useState<{id:string;work_order_id:string}|null>(null),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
  async function open(kind:string,row?:any){setBusy(true);setError('');try{await (props.prepareForms||props.refresh)();setSelected(row||null);setModal(kind);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  async function reload(){await props.refresh();setRevision(v=>v+1);}
- const write=props.user.permissions.includes('task:write');
- return <><PageTitle title="线缆档案与追溯" subtitle="设备上报任务单号后自动登记；手工补录仅用于补漏或更正" actions={write&&<Button disabled={busy} onClick={()=>void open('spool')} title="正常自动登记；客户系统未下发时补录">手工补录线缆</Button>}/>{busy&&<Note>正在加载登记与任务表单…</Note>}{error&&<Note><span role="alert">{error}</span></Note>}<ServerList {...props} revision={revision} kind="spools" onAssign={write?r=>void open('task',r):undefined}/>
+ const wireGapOnly=isWireGapOnlyMode();
+ const canSupplement=props.user.permissions.includes('task:write')&&!wireGapOnly;
+ return <><PageTitle title="线缆档案与追溯" subtitle={wireGapOnly?"设备上报任务单号后自动登记。":"设备上报任务单号后自动登记；手工补录仅用于补漏或更正"} actions={canSupplement&&<Button disabled={busy} onClick={()=>void open('spool')} title="正常自动登记；客户系统未下发时补录">手工补录线缆</Button>}/>{busy&&<Note>正在加载登记与任务表单…</Note>}{error&&<Note><span role="alert">{error}</span></Note>}<ServerList {...props} revision={revision} kind="spools" onAssign={canSupplement?r=>void open('task',r):undefined}/>
  {modal==='spool'&&<SpoolForm {...props} refresh={reload} close={()=>setModal('')}/>}{modal==='task'&&<TaskForm {...props} initialOrder={selected?.work_order_id} initialSpool={selected?.id} refresh={reload} close={()=>setModal('')}/>}
  </>;
 }

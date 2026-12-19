@@ -67,11 +67,11 @@ test('TASKNO01 auto-bind: WIRE_GAP uses device processWidth without spec pending
 
   // 3. SHIELD_OVERLAP_RATE dispatch row with explicit spec code: spec + applicable recipe frozen, not pending.
   const good='TN-OK-'+run;
-  await pool.query("INSERT INTO ext_read.incoming_dispatch_order(line_id,work_order_code,spool_code,specification_code,planned_length_m) VALUES($1,$2,$3,'SP110-1000',1200)",[good,'WO-'+good,'SPOOL-'+good]);
+  await pool.query("INSERT INTO ext_read.incoming_dispatch_order(line_id,work_order_code,spool_code,specification_code,planned_length_m) VALUES($1,$2,$3,'SP035-400',1200)",[good,'WO-'+good,'SPOOL-'+good]);
   const c=await odm.bind(ctx,overlapDevice,{connection_id:randomUUID(),line_id:good});
   assert.notEqual(c.rule_snapshot.approval_state,'UNAPPROVED');assert.ok(c.recipe_version_id);
   const tc=(await pool.query('SELECT specification_id,context_snapshot FROM m02.inspection_task WHERE id=$1',[c.task_id])).rows[0];
-  assert.equal(tc.specification_id,'SP110-1000');assert.equal(tc.context_snapshot.specification_pending,null);
+  assert.equal(tc.specification_id,'SP035-400');assert.equal(tc.context_snapshot.specification_pending,null);
   assert.equal(c.external_code,'WO-'+good);assert.equal(c.spool_code,'SPOOL-'+good);
 
   // 4. Report context by task number returns exact tasks and zero pending for WIRE_GAP.
@@ -82,7 +82,7 @@ test('TASKNO01 auto-bind: WIRE_GAP uses device processWidth without spec pending
    assert.deepEqual(rg.task_order.specification_pending_tasks,[]);
    const r=await taskOrderReportContext(db,factory,good,'');
    assert.deepEqual(r.tasks.map((t:any)=>t.id),[c.task_id]);assert.equal(r.orders[0].external_code,'WO-'+good);
-   assert.equal(r.task_order.specifications[0].id,'SP110-1000');assert.deepEqual(r.task_order.specification_pending_tasks,[]);
+   assert.equal(r.task_order.specifications[0].id,'SP035-400');assert.deepEqual(r.task_order.specification_pending_tasks,[]);
    const p=await taskOrderReportContext(db,factory,unknown,'');
    assert.equal(p.task_order.specification_pending_tasks.length,1);
    await assert.rejects(taskOrderReportContext(db,factory,'TN-MISSING-'+run,''),/未找到该任务单号/);

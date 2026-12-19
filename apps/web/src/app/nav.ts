@@ -116,7 +116,10 @@ export function businessGroupByKey(key: string): NavGroup {
   const group = groupByKey(key);
   if (key === "detection") return { ...group, items: enabledDetectionNavItems() };
   if (key === "quality") return { ...group, items: [["metrics", metricsPageTitle()], ["recipes", "配方与判定规则"]] };
-  if (key === "device") return { ...group, items: [["devices", "设备档案"], ["connections", "数据导入配置"]] };
+  if (key === "device") return {
+    ...group,
+    items: isWireGapOnlyMode() ? [["devices", "设备档案"]] : [["devices", "设备档案"], ["connections", "数据导入配置"]]
+  };
   return group;
 }
 

@@ -94,4 +94,17 @@ test('GAPSPEC01: exact decimal boundary buildWidth <= processWidth (below, equal
   assert.equal(cmPass.values[0].value, '3.2');
   assert.equal(cmPass.raw.data.process_width, '4');
   assert.equal(cmPass.values[0].source_quality_result, 'PASS');
+
+  // 7. Explicit non-device M03 frozen recipe (e.g. <= 2 mm in multi-metric ALL mode) overrides vendor processWidth=3.0
+  const m03PassUnderDevice = mapRecord(makeVendorGapRow('gap-m03', 2.5, 3.0), makeGapContext(7), cfgMm);
+  assert.equal(m03PassUnderDevice.values[0].source_quality_result, 'PASS');
+  const explicitRecipeSnap = {
+    schema_version: 'rule-snapshot.v1',
+    method_id: 'test-jx',
+    method_version: '1',
+    approval_state: 'APPROVED',
+    comparison: { operator: 'LE', lower: null, upper: '2' },
+    parameters: { unit: 'mm' },
+  };
+  assert.equal(isRecordRuleFailure(m03PassUnderDevice, explicitRecipeSnap).isFail, true);
 });

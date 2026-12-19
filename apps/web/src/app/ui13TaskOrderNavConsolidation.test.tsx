@@ -61,6 +61,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 async function render(node: ReactNode) {
@@ -88,6 +89,87 @@ async function fill(selector: string, value: string) {
     el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
   });
 }
+
+test.each([
+  ["tasks", "", "检测任务列表"],
+  ["workorders", "", "工单管理"],
+  ["orders", "id=wo", "工单详情"],
+  ["spools", "", "查看线缆"],
+  ["plans", "", "批量检测计划"],
+  ["tasks", "view=plans", "批量检测计划"],
+  ["connections", "view=auto", "设备档案"],
+])("铜丝间隙单指标保留查询，移除手工建单和导入入口 #%s?%s", async (route, query, heading) => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props();
+  vi.spyOn(p.api, "request").mockImplementation(async path => {
+    if (path === "/work-order-summaries/wo") return { ...order, source_system: "PLATFORM" };
+    const items = path.startsWith("/production/spools") ? [{ ...spool, metrics: [] }] : [];
+    return { items, total: items.length, page: 1, limit: 20, as_of: task.created_at };
+  });
+  await render(<LivePages {...p} route={route} params={new URLSearchParams(query)}/>);
+  expect(host.textContent).toContain(heading);
+  expect(host.textContent).not.toMatch(/手工补录|分配检测任务|登记线缆|新建计划|数据导入配置|检测任务补录|计划长度/);
+  expect([...host.querySelectorAll("button")].map(b => b.textContent)).not.toContain("分配任务");
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+});
+
+test("铜丝间隙旧工单缺失时不能从修改规格退回补录工单", async () => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props();
+  await render(<WorkOrderForm {...p} initialOrder="missing" close={vi.fn()}/>);
+  expect(dialog().textContent).not.toContain("补录");
+  expect(dialog().querySelector("form")).toBeNull();
+  expect(dialog().textContent).toContain("刷新");
+});
+
+test("铜丝间隙旧计划可以查看执行项，不能手动生成缺失任务", async () => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props();
+  vi.spyOn(p.api, "request").mockResolvedValue({
+    id: "pl", name: "历史计划", items: [{ id: "item", request: task, task: null }]
+  });
+  await render(<LivePages {...p} route="tasks" params={new URLSearchParams("view=plans&plan=pl")}/>);
+  expect(host.textContent).toContain("历史计划");
+  expect(host.textContent).toContain("逐盘执行矩阵");
+  expect(host.textContent).not.toMatch(/生成此项|重试未生成项|计划长度/);
+});
+
+test("铜丝间隙追溯只显示设备上报长度，保留未校准说明", async () => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props();
+  vi.spyOn(p.api, "request").mockResolvedValue({
+    root_id: spool.id, members: [spool], tasks: [{ ...task, planned_length_m: "9876", reported_length_m: "123" }],
+    measurements: [], as_of: task.created_at,
+  });
+  await render(<LivePages {...p} route="trace" params={new URLSearchParams("spool=sp")}/>);
+  expect(host.textContent).toContain("上报长度");
+  expect(host.textContent).toMatch(/123(\.0+)? m（未校准）/);
+  expect(host.textContent).not.toMatch(/计划 \/ 上报长度|9876/);
+});
+
+test.each(["1250.1234567890", null])("铜丝间隙更正单号时不显示或改写计划长度 %s", async length => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props([{ ...task, odm_line_id: null, planned_length_m: length }]);
+  vi.spyOn(p.api, "request").mockResolvedValue(null);
+  const run = vi.spyOn(p.commands, "run").mockResolvedValue({});
+  await render(<LivePages {...p} route="task" params={new URLSearchParams("id=task-1")}/>);
+  expect(host.textContent).not.toMatch(/计划长度|1250/);
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "完善任务信息")!.click());
+  expect(dialog().querySelector('[name="planned_length_m"]')).toBeNull();
+  await fill('[name="task_order_no"]', "RW-02");
+  await click("保存修改");
+  expect(run).toHaveBeenCalledWith("/tasks/task-1:production-info",
+    expect.objectContaining({ work_order_code: "RW-02", spool_code: "RW-02", planned_length_m: length }), "1");
+});
+
+test("设备已绑定单号且没有可改字段时不展示空编辑入口", async () => {
+  vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
+  const p = props([task]);
+  vi.spyOn(p.api, "request").mockResolvedValue(null);
+  await render(<LivePages {...p} route="task" params={new URLSearchParams("id=task-1")}/>);
+  expect(host.textContent).toContain("OD-01");
+  expect(host.textContent).not.toMatch(/完善任务信息|计划长度/);
+});
 
 test("业务导航合并生产入口，保留原型导航和旧地址高亮", () => {
   const links = businessNavEntries.filter(e => e.type === "link");

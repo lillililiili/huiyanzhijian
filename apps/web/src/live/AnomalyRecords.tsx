@@ -52,7 +52,7 @@ import {
   type AlarmItem,
   type AlarmListResponse
 } from "./alarmTypes";
-import { enabledMetricNames, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled } from "../shared/metricScope";
+import { enabledMetricNames, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled, isWireGapOnlyMode } from "../shared/metricScope";
 import "./alarms.css";
 
 const FILTERS = ["metric_code", "task_id", "spool_id", "device_id", "from", "to"] as const;
@@ -100,10 +100,12 @@ function formatAlarmPosition(start?: string | null, end?: string | null): string
 }
 
 export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; data: Workspace; params: URLSearchParams; user?: Person }) {
+  const wireGapOnly = isWireGapOnlyMode();
   const canWriteAlarms = !user || user.permissions.includes("alarms:write");
+  const canMaintain = canWriteAlarms && user?.permissions.includes("audit:read");
   // 视图切换：'alarms' 为工业级报警工作台（默认），'raw_fails' 为底层原始超限测点
-  const [activeTab, setActiveTab] = useState<"alarms" | "raw_fails">(() => params.get("tab") === "raw_fails" ? "raw_fails" : "alarms");
-  const urlTab = params.get("tab") === "raw_fails" ? "raw_fails" : "alarms";
+  const urlTab = !wireGapOnly && params.get("tab") === "raw_fails" ? "raw_fails" : "alarms";
+  const [activeTab, setActiveTab] = useState<"alarms" | "raw_fails">(urlTab);
   useEffect(() => { setActiveTab(urlTab); }, [urlTab]);
   const [rawFailTotal, setRawFailTotal] = useState<number | undefined>();
 
@@ -119,6 +121,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
   const [alarmError, setAlarmError] = useState("");
   const [alarmReload, setAlarmReload] = useState(0);
   const [aggregating, setAggregating] = useState(false);
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [aggregateMsg, setAggregateMsg] = useState("");
 
   // 详情与流转弹窗
@@ -158,12 +161,13 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
   useEffect(() => { pageIndex.current = index; }, [index]);
 
   useEffect(() => {
+    if (wireGapOnly) return;
     const controller = new AbortController();
     api.request<Page<Measurement>>(measurementUrl(params, 1), undefined, {}, controller.signal)
       .then(res => { if (!controller.signal.aborted && typeof res?.total === "number") setRawFailTotal(res.total); })
       .catch(() => {});
     return () => controller.abort();
-  }, [api, url, alarmReload, reload]);
+  }, [api, url, alarmReload, reload, wireGapOnly]);
 
   // ===================== 加载 M05 工业级报警列表 =====================
   const loadAlarms = useCallback(async () => {
@@ -211,9 +215,9 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
   // Only the visible latest alarm workspace refreshes; never interrupt handling or history.
   useEffect(() => {
-    if (!autoRefresh||activeTab!=="alarms"||selectedAlarm||handleModalAlarm||alarmFilterState==='REVIEWED'||alarmFilterLifecycle==='CLOSED') return;
+    if (!autoRefresh||activeTab!=="alarms"||selectedAlarm||handleModalAlarm||maintenanceOpen||alarmFilterState==='REVIEWED'||alarmFilterLifecycle==='CLOSED') return;
     return startVisiblePolling(loadAlarms,5000);
-  }, [autoRefresh,activeTab,selectedAlarm,handleModalAlarm,alarmFilterState,alarmFilterLifecycle,loadAlarms]);
+  }, [autoRefresh,activeTab,selectedAlarm,handleModalAlarm,maintenanceOpen,alarmFilterState,alarmFilterLifecycle,loadAlarms]);
 
   // 加载单条报警详情与审计时间线
   const loadAlarmDetail = useCallback(async (alarmId: string) => {
@@ -278,6 +282,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
   // 4. 手动触发超限点合并
   async function handleAggregate() {
+    if (aggregating || (wireGapOnly && !canMaintain)) return;
     setAggregating(true);
     setAggregateMsg("");
     try {
@@ -285,6 +290,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
       setAggregateMsg(`超限点 ${res.total_fail_points} 个：新建报警 ${res.created_alarms} 个，更新 ${res.updated_alarms} 个`);
       setAlarmReload(v => v + 1);
     } catch (cause) {
+      if (wireGapOnly) throw cause;
       alert(cause instanceof Error ? cause.message : "触发报警聚合失败");
     } finally {
       setAggregating(false);
@@ -402,7 +408,12 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             <Button onClick={() => setAutoRefresh(v => !v)}>
               {autoRefresh ? "暂停自动刷新" : "开启自动刷新"}
             </Button>
-            {activeTab === "alarms" && canWriteAlarms && (
+            {wireGapOnly ? (
+              <>
+                <HashLink route="history?quality=FAIL&watch=1&return_to=alarms">查看实时超限记录</HashLink>
+                {canMaintain && <Button onClick={() => setMaintenanceOpen(true)}>报警维护</Button>}
+              </>
+            ) : activeTab === "alarms" && canWriteAlarms && (
               <Button primary disabled={aggregating} onClick={() => void handleAggregate()}>
                 {aggregating ? "正在合并..." : "重新合并报警"}
               </Button>
@@ -410,6 +421,18 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
           </>
         }
       />
+
+      {wireGapOnly && canMaintain && maintenanceOpen && (
+        <Modal
+          title="重新合并报警"
+          open
+          submitLabel="确认合并"
+          onSubmit={handleAggregate}
+          onClose={() => { if (!aggregating) setMaintenanceOpen(false); }}
+        >
+          <Note tone="amber">系统将检查全厂超限测点，可能新增或更新报警。当前筛选条件不限制合并范围。</Note>
+        </Modal>
+      )}
 
       {aggregateMsg && (
         <Note tone="green">
@@ -421,7 +444,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
       )}
 
       {/* 视图切换 Tabs */}
-      <div className="alarms-workbench-tabs">
+      {!wireGapOnly && <div className="alarms-workbench-tabs">
         <button
           type="button"
           className={activeTab === "alarms" ? "active" : ""}
@@ -436,7 +459,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
         >
           超限采样明细{typeof total === "number" ? `（${total}）` : typeof rawFailTotal === "number" ? `（${rawFailTotal}）` : ""}
         </button>
-      </div>
+      </div>}
 
       {activeTab === "alarms" ? (
         // ======================== TAB 1: 工业级报警工作台 ========================

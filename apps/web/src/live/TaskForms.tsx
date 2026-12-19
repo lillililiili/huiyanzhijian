@@ -13,9 +13,14 @@ import { isDeviceMetricEnabled, isDualGaugeEnabled, isMetricEnabled, isWireGapOn
 type Props = { commands: Commands; data: Workspace; close: () => void; refresh: () => Promise<void>; initialOrder?:string; initialSpool?:string; onCreated?:(order:WorkOrder)=>void };
 export function WorkOrderForm({ commands, data, close, refresh, onCreated, initialOrder }: Props) {
   const editing=data.orders.find(o=>o.id===initialOrder);
+  if (isWireGapOnlyMode() && !editing) {
+    return <Modal title="工单信息不可用" open wide hideFooter onClose={close}>
+      <Note>未找到该工单，请刷新工单列表后重试。</Note>
+    </Modal>;
+  }
   return <Modal title={editing?"修改订单规格":"手工补录工单"} submitLabel={editing?"保存规格":"确认补录工单"} open onClose={close} onSubmit={async values => {
     if(!values.getAll("spec").length)throw Error("请至少选择一个产品规格");const created=await commands.run<WorkOrder>(editing?"/work-orders/"+editing.id+"/specifications":"/work-orders", editing?{specification_ids:values.getAll("spec")}:{ external_code: String(values.get("code")).trim(), specification_ids: values.getAll("spec") }); await refresh();onCreated?.(created);
-  }}><Field label="订单编号 / 工单编号"><input name="code" required maxLength={128} defaultValue={editing?.external_code||""} readOnly={!!editing}/></Field><SpecificationPicker options={data.catalog.product_specification.filter(s=>s.enabled||editing?.specification_ids?.includes(s.id))} initial={editing?.specification_ids||(editing?[editing.specification_id]:[])}/><Note>一个订单对应一个工单。补录线缆时选择每盘的规格。</Note></Modal>;
+  }}><Field label="订单编号 / 工单编号"><input name="code" required maxLength={128} defaultValue={editing?.external_code||""} readOnly={!!editing}/></Field><SpecificationPicker options={data.catalog.product_specification.filter(s=>s.enabled||editing?.specification_ids?.includes(s.id))} initial={editing?.specification_ids||(editing?[editing.specification_id]:[])}/><Note>一个订单对应一个工单。{!isWireGapOnlyMode()&&"补录线缆时选择每盘的规格。"}</Note></Modal>;
 }
 export function SpoolForm({ commands, data, close, refresh, initialOrder, initialSpec, onSaved }: Props & {
   initialSpec?: string;

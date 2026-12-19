@@ -123,7 +123,7 @@ type StreamState={
  line_id:string;
  selected_customer_line_id:string;
  interval_ms:number;
- process_width_mm:number;
+ process_width_mm:number|null;
  normal_value:number;
  over_value:number;
  defect_rate_pct:number;
@@ -2587,7 +2587,7 @@ export class WorkbenchManager {
   }
   const lineId=metric==='OVALITY'?'':(typeof b.line_id==='string'?b.line_id.trim():'');
   const intervalMs=Math.max(400,Math.min(15000,Number(b.interval_ms||1500)));
-  const processWidthMm=Math.max(0.01,Math.min(1000,Number(b.process_width_mm??3.0)));
+  const processWidthMm=b.process_width_mm===null?null:Math.max(0.01,Math.min(1000,Number(b.process_width_mm??3.0)));
   const normalVal=Number(b.normal_value??(metric==='WIRE_GAP'?1.35:metric==='SHIELD_OVERLAP_RATE'?15.2:2.1));
   const overVal=Number(b.over_value??(metric==='WIRE_GAP'?3.62:metric==='SHIELD_OVERLAP_RATE'?7.2:9.4));
   const defectRate=Math.max(0,Math.min(100,Number(b.defect_rate_pct??20)));

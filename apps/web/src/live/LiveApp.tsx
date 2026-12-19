@@ -10,16 +10,36 @@ import { ApiClient, ApiError, Commands, emptyWorkspace, labelSecond, type Person
 import './ux02.css';
 import { LivePages } from "./LivePages";
 import {AdminPreferences} from '../shared/preferences';
-import {filterWorkspaceByMetrics,isMetricEnabled} from '../shared/metricScope';
+import {filterWorkspaceByMetrics,isMetricEnabled,isWireGapOnlyMode} from '../shared/metricScope';
 import {useRead} from '../shared/useRead';
 import {useSessionWatch} from '../shared/useSessionWatch';
 import {AdminRedirect} from '../shared/AdminRedirect';
+
+// 兼容旧的超限明细书签。历史页的盘号参数名与旧报警页不同。
+export function businessRedirect({route,params}:ReturnType<typeof parseHash>){
+  if (!isWireGapOnlyMode()) return "";
+  if (route==="connections") return "devices";
+  if (route!=="alarms" || params.get("tab")!=="raw_fails") return "";
+  const next=new URLSearchParams({quality:"FAIL"});
+  for(const key of ["task_id","metric_code","device_id","from","to","limit","spool_id"]){
+    const value=params.get(key);
+    if(value)next.set(key==="spool_id"?"spool":key,value);
+  }
+  if(!next.has("from")&&!next.has("to"))next.set("watch","1");
+  next.set("return_to","alarms");
+  return "history?"+next;
+}
 
 export function LiveApp() {
   const api = useMemo(() => {const client=new ApiClient();client.guardSession=true;return client;}, []);
   const commands = useMemo(() => new Commands(api), [api]);
   const hash = useSyncExternalStore(subscribeHash, currentHash, () => "#login");
-  const parsed = useMemo(() => parseHash(hash), [hash]);
+  const requested = useMemo(() => parseHash(hash), [hash]);
+  const redirect = businessRedirect(requested);
+  const parsed = redirect ? parseHash(redirect) : requested;
+  useEffect(() => {
+    if (redirect) window.location.replace("#"+redirect);
+  }, [redirect]);
   const [user, setUser] = useState<Person | null>(null);
   const [checking, setChecking] = useState(true);
   const [data, setData] = useState<Workspace>(emptyWorkspace);

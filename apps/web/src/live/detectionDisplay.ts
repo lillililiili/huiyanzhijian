@@ -1,6 +1,18 @@
 import type { Rule } from './api';
 import { formatDisplayUnit, formatMeasured, formatMeter, minDecimalsForUnit } from '../shared/numericFormat';
 
+function shiftPositiveDecimal(raw: string, shiftRight: number): string | null {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(raw.trim());
+  if (!m) return null;
+  const intPart = m[1];
+  const fracPart = m[2] || '';
+  if (shiftRight === 0) return fracPart ? `${intPart}.${fracPart}` : intPart;
+  const paddedFrac = fracPart.padEnd(shiftRight, '0');
+  const nextInt = (intPart + paddedFrac.slice(0, shiftRight)).replace(/^0+(?=\d)/, '');
+  const nextFrac = paddedFrac.slice(shiftRight).replace(/0+$/, '');
+  return nextFrac ? `${nextInt}.${nextFrac}` : nextInt;
+}
+
 export function extractMeasurementProcessWidth(rawPayload: unknown): string | null {
   const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
   if (!rawData || typeof rawData !== 'object') return null;
@@ -8,10 +20,11 @@ export function extractMeasurementProcessWidth(rawPayload: unknown): string | nu
   if ((candidate === undefined || candidate === null) && typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('processWidth')) {
     try {
       const parsed = JSON.parse(rawData.vendor_record_json) as Record<string, unknown>;
-      candidate = parsed?.processWidth;
-      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
-        const unit = rawData.gap_unit === 'cm' ? 10 : rawData.gap_unit === 'm' ? 1000 : rawData.gap_unit === 'UNKNOWN' ? 0 : 1;
-        candidate = unit > 0 ? candidate * unit : null;
+      const rawPw = parsed?.processWidth;
+      if (rawPw !== null && rawPw !== undefined && rawPw !== '') {
+        if (rawData.gap_unit === 'UNKNOWN') return null;
+        const shift = rawData.gap_unit === 'cm' ? 1 : rawData.gap_unit === 'm' ? 3 : 0;
+        candidate = shiftPositiveDecimal(String(rawPw), shift);
       }
     } catch {
       return null;

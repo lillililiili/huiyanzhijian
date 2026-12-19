@@ -7,7 +7,7 @@ import {useDialog} from '../ui/useDialog';
 import {matchDefect} from './defectMatch';
 import {exactDistance} from './DefectRecordGraphic';
 import {ShortIdCopy} from './ShortIdCopy';
-import {compactDecimal,detectionLimit,formatMeasuredValue} from './detectionDisplay';
+import {compactDecimal,detectionLimit,extractMeasurementProcessWidth,formatMeasuredValue} from './detectionDisplay';
 import {formatDisplayUnit,minDecimalsForUnit,precisionHoverTitle} from '../shared/numericFormat';
 import {labelTime,names,type ApiClient,type Task,type Measurement,type Page} from './api';
 import './defect-examples.css';
@@ -87,10 +87,14 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  const minDec=current?minDecimalsForUnit(current.unit):2;
  const formattedVal=current?.value!=null?formatMeasuredValue(current.value,minDec):'—';
  const valHover=current?.value!=null?precisionHoverTitle(current.value,formattedVal,current.unit):undefined;
- const ruleDisplay=task&&current?detectionLimit(task.rule_snapshot,current.unit):'不可用';
- const boundaryVal=match?.direction&&task?(match.direction==='LOW'?task.rule_snapshot.comparison?.lower:task.rule_snapshot.comparison?.upper):null;
- const deltaText=current?.value!=null&&boundaryVal!=null&&match?.direction
-  ?`${match.direction==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(current.value,boundaryVal))} ${current.unit==='%'?'个百分点':dispUnit}`
+ const perRecordGapLimit=current?.metric_code==='WIRE_GAP'?extractMeasurementProcessWidth(current.raw_payload):null;
+ const ruleDisplay=perRecordGapLimit
+  ?`≤ ${perRecordGapLimit} ${dispUnit||'mm'}`
+  :(task&&current?detectionLimit(task.rule_snapshot,current.unit):'不可用');
+ const boundaryVal=perRecordGapLimit||(match?.direction&&task?(match.direction==='LOW'?task.rule_snapshot.comparison?.lower:task.rule_snapshot.comparison?.upper):null);
+ const deltaDirection=perRecordGapLimit?'HIGH':match?.direction;
+ const deltaText=current?.value!=null&&boundaryVal!=null&&deltaDirection
+  ?`${deltaDirection==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(current.value,boundaryVal))} ${current.unit==='%'?'个百分点':dispUnit}`
   :'';
  const deviceLabel=current
   ?(task?.context_snapshot?.device?.id===current.raw_payload.device_id&&task?.context_snapshot?.device?.name

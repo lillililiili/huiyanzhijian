@@ -259,6 +259,9 @@ describe("UI15 workbench & operations monitor consolidation", () => {
       expect(kpis[2].value).toBe("1");
       expect(kpis[3].label).toContain("在线设备");
       expect(kpis[3].value).toBe("1");
+      expect(host.querySelectorAll(".kpi-note:not(:empty)")).toHaveLength(0);
+      expect(host.querySelector(".b3r4-status-table th")?.textContent).toBe("设备");
+      expect(host.querySelector(".b3r4-status-table tbody")?.textContent).not.toContain("铜丝屏蔽间隙");
 
       // Running task order appears once (no duplicate summary + table repetition)
       expect(host.textContent?.match(/OD-20261216-01/g)).toHaveLength(1);
@@ -304,6 +307,59 @@ describe("UI15 workbench & operations monitor consolidation", () => {
     const failedValues = [...host.querySelectorAll(".kpi .kpi-value")].map(el => el.textContent?.trim());
     expect(failedValues[0]).toBe("—");
     expect(failedValues[1]).toBe("—");
+  });
+
+  it("多指标监控保留卡片说明和设备检测项", async () => {
+    process.env.VITE_ENABLED_METRICS = "ALL";
+    const { nowIso, runningTask, workspace } = buildFixture();
+    const api = new ApiClient();
+    vi.spyOn(api, "request").mockResolvedValue({ as_of: nowIso, tasks: [runningTask], connections: [] });
+    await render(<LivePages route="monitor" params={new URLSearchParams()} api={api} commands={new Commands(api)}
+      data={workspace} user={adminUser} refresh={async () => {}} />);
+    expect(host.querySelectorAll(".kpi-note:not(:empty)")).toHaveLength(4);
+    expect(host.querySelector(".b3r4-status-table th")?.textContent).toBe("设备 / 检测项");
+    expect(host.querySelector(".b3r4-status-table tbody")?.textContent).toContain("铜丝屏蔽间隙");
+  });
+
+  it.each(["tasks", "detection"])("铜丝间隙 %s 列表保留来源筛选、历史手动标识与预传提示", async route => {
+    const { runningTask, workspace } = buildFixture();
+    const api = new ApiClient();
+    const auto = { ...runningTask, state: "CREATED", creation_source: "AUTO" };
+    const manual = { ...auto, id: "manual", creation_source: "MANUAL", state: "ENDED" };
+    vi.spyOn(api, "request").mockResolvedValue({ items: [auto, manual], total: 2, page: 1, waiting: 1, running: 0, ended: 1 });
+    await render(<LivePages route={route} params={new URLSearchParams("creation_source=AUTO")} api={api}
+      commands={new Commands(api)} data={workspace} user={adminUser} refresh={async () => {}} />);
+    const rows = host.querySelectorAll(".ux-task-table tbody tr");
+    expect(rows[0].textContent).not.toContain("自动");
+    expect(rows[0].textContent).toContain("已有预传采样");
+    expect(rows[0].textContent).not.toContain("· 已有预传采样");
+    expect(rows[1].textContent).toContain("手动");
+    expect(host.querySelector<HTMLSelectElement>('select[name="creation_source"]')?.value).toBe("AUTO");
+  });
+
+  it.each([null, { id: "p1", name: "第一批" }])("铜丝间隙详情折叠计划归属、创建方式和时间线，保留采样及计划跳转 %o", async plan => {
+    const { runningTask, workspace } = buildFixture();
+    runningTask.creation_source = "AUTO";
+    const api = new ApiClient();
+    vi.spyOn(api, "request").mockImplementation(async path => path.startsWith("/task-details/")
+      ? { plan, encounter: null, transitions: [], measurements: { total: 2, valid: 2, invalid: 0, failed: 0, quarantined: 0 } }
+      : runningTask.activity);
+    await render(<LivePages route="task" params={new URLSearchParams("id=task-run")} api={api}
+      commands={new Commands(api)} data={workspace} user={adminUser} refresh={async () => {}} />);
+    const summary = host.querySelector(".process-summary")!;
+    expect(summary.textContent).toContain("样本数量2");
+    expect(summary.textContent).not.toMatch(/所属计划|独立任务|创建方式/);
+    const technical = host.querySelector<HTMLDetailsElement>("details.ux-technical")!;
+    expect(technical.open).toBe(false);
+    expect(technical.textContent).toContain("内部任务流水号");
+    expect(technical.textContent).toContain("创建方式");
+    expect(technical.textContent).toContain(plan?.name ?? "独立任务");
+    if (plan) expect(technical.querySelector("a")?.getAttribute("href")).toBe("#tasks?view=plans&plan=p1");
+    const timeline = host.querySelector(".alarm-timeline")?.closest("details");
+    expect(timeline?.open).toBe(false);
+    await act(async () => timeline!.querySelector("summary")!.click());
+    expect(timeline?.open).toBe(true);
+    expect(timeline?.textContent).toContain("已建立检测任务");
   });
 
   it("supports 返回综合监控 from detection, task detail, and device detail for both back=monitor and legacy back=dashboard", async () => {

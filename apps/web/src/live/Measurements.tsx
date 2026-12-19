@@ -26,10 +26,10 @@ import { HashLink } from "../ui/HashLink";
 import { buildMeasurementExport } from "./measurementExport";
 import { downloadFile } from "../ui/download";
 import { navigate } from "../app/hashRoute";
-import { names, quality, measurementJudgment, ruleText, labelTime, labelSecond, deviceDisplayLabel, taskOrderLabel, taskOrderOptions, type Rule, type ApiClient, type Measurement, type Page, type Task, type Workspace } from "./api";
+import { names, quality, measurementJudgment, ruleText, labelTime, labelSecond, deviceDisplayLabel, taskOrderLabel, taskOrderOptions, reasonDisplayLabel, type Rule, type ApiClient, type Measurement, type Page, type Task, type Workspace } from "./api";
 import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
 import { compareDecimal, measurementContext, measurementTaskId } from "./defectMatch";
-import { enabledShortCodes, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled } from "../shared/metricScope";
+import { enabledShortCodes, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled, isWireGapOnlyMode } from "../shared/metricScope";
 
 export function LiveTrend<T extends TrendSample>({ rows, unit, onSelect, rule, showFailures = true }: { rows: T[]; unit: string; onSelect: (r: T) => void; rule?: Rule; showFailures?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -136,6 +136,16 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const filterKey = params.toString();
   const [selection,setSelection] = useState<{key:string;quality:string}>();
   const qualityFilter = alarmId ? "FAIL" : selection?.key === filterKey ? selection.quality : params.get("quality") || "";
+  const simpleHistory = !live && isWireGapOnlyMode();
+  const [showTools,setShowTools] = useState(false);
+  const [resetVersion,setResetVersion] = useState(0);
+  const watchMode=params.get("watch");
+  const [paused,setPaused] = useState(watchMode==="paused");
+  // 只有从报警页主动打开的实时超限列表跟随新数据，普通历史查询和固定时段不轮询。
+  const watchFailures = simpleHistory && !alarmId && (watchMode==="1"||watchMode==="paused") && qualityFilter==="FAIL" && !params.get("from") && !params.get("to");
+  const watchActive = watchFailures && !paused && !index && !chosen && !exporting;
+  const watchRef = useRef(false);
+  watchRef.current = watchActive && !busy;
   const exportController = useRef<AbortController>();
   const [exportProgress,setExportProgress] = useState("");
   const [exportProblem,setExportProblem] = useState("");
@@ -182,9 +192,12 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       catch(e){if(active&&!controller.signal.aborted)setError(e instanceof Error?e.message:"查询失败");}
       finally{inFlight=false;if(active)setBusy(false);}
     }
-    void load();const timer=live&&task?.state==="RUNNING"?startVisiblePolling(()=>{if(followTrend.current&&listPosition.current.index===0&&!listPosition.current.chosen)return load();},3000):null;
+    void load();
+    const timer=watchFailures
+      ? startVisiblePolling(()=>{if(watchRef.current)return load();},5000)
+      : live&&task?.state==="RUNNING"?startVisiblePolling(()=>{if(followTrend.current&&listPosition.current.index===0&&!listPosition.current.chosen)return load();},3000):null;
     return()=>{active=false;generation.current++;controller.abort();detailRequest.current?.abort();exportController.current?.abort();if(timer)timer();};
-  },[api,url,live,reload,task?.state,task?.id,qualityFilter]);
+  },[api,url,live,reload,task?.state,task?.id,qualityFilter,watchFailures]);
   const page=pages[index],rows=page?.items||[];
   useEffect(()=>{
     setTrendSummary(undefined);
@@ -278,6 +291,8 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const returnTo=rawReturnTo&&(rawReturnTo.startsWith("detection?")||rawReturnTo==="alarms"||rawReturnTo.startsWith("alarms?"))?rawReturnTo:null;
   const selectedTask=data.tasks.find(t=>t.id===params.get("task_id"));
   const backParams=new URLSearchParams(params);
+  if(watchFailures)backParams.set("watch",paused?"paused":"1");
+  else if(simpleHistory)backParams.delete("watch");
   function recordOrder(row: Measurement) {
     const ctx = measurementContext(row);
     const taskId = measurementTaskId(row);
@@ -299,7 +314,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   }
   if(!live){if(qualityFilter)backParams.set("quality",qualityFilter);else backParams.delete("quality");backParams.set("limit",String(pageSize));}
   const backRoute=(live?"detection?":"history?")+backParams.toString();
-  const reasonLabel=(code?:string|null)=>code?({OUT_OF_TOLERANCE:"超出判定界限",WITHIN_TOLERANCE:"在允许界限内",DEVICE_PROCESS_WIDTH_MISSING:"设备未上报标准间隙",TASK_BINDING_UNVERIFIED:"任务绑定未核实",SAMPLE_TIME_UNVERIFIED:"采样时间超出容差",VENDOR_UNIT_UNCONFIRMED:"来源单位未确认",VENDOR_VALUE_MISSING:"来源数值缺失",VENDOR_VALUE_INVALID:"来源数值无效"} as Record<string,string>)[code]||code:"—";
+  const reasonLabel=(code?:string|null)=>reasonDisplayLabel(code);
   const ovality = chosen?.metric_code === "OVALITY" ? ovalityDrawerContent(chosen) : null;
   const chosenOrder = chosen && recordOrder(chosen);
   const chosenTask = chosenOrder?.linked;
@@ -317,7 +332,12 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
     ? (statsReady ? qualityCounts.FAIL : undefined)
     : (qualityFilter === "FAIL" ? page?.total : (page && !page.has_more && qualityFilter === "" ? qualityCounts.FAIL : undefined));
   return <>
-    {!live&&<PageTitle title="历史检测数据" subtitle="按任务单号、时间与判定结果查询导出" actions={returnTo?<HashLink route={returnTo}>{returnTo.startsWith("alarms")?"返回报警事件":"返回检测"}</HashLink>:undefined} />}
+    {!live&&<PageTitle title="历史检测数据" subtitle={watchFailures
+      ? watchActive ? "超限记录每 5 秒更新一次" : index ? "翻页时暂停自动刷新" : "自动刷新已暂停"
+      : "按任务单号、时间与判定结果查询导出"} actions={<>
+      {watchFailures&&index===0&&<Button onClick={()=>setPaused(v=>!v)}>{paused?"继续自动刷新":"暂停自动刷新"}</Button>}
+      {returnTo&&<HashLink route={returnTo}>{returnTo.startsWith("alarms")?"返回报警事件":"返回检测"}</HashLink>}
+    </>} />}
     {!live&&(()=>{
       const metrics = Object.values(enabledShortCodes());
       const metricOpts = metrics.filter(c => !selectedTask || c === selectedTask.metric_code);
@@ -327,7 +347,19 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       const showMetric=isAllMetricsEnabled()||metricOpts.length>1||Boolean(params.get("metric_code"));
       const showDevice=isAllMetricsEnabled()||deviceOpts.length!==1||Boolean(params.get("device_id"));
       const showProcess=isAllMetricsEnabled()||processOpts.length!==1||Boolean(params.get("process_id"));
-      return <form key={params.toString()} className="filters" onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);const q=new URLSearchParams();for(const [k,v]of form){if(String(v)){q.set(k,String(v));}}if(alarmId){q.set("alarm_id",alarmId);q.set("task_id",params.get("task_id")||"");q.set("quality","FAIL");}if(selectedSpool)q.set("spool",selectedSpool);q.set("limit",String(pageSize));if(returnTo)q.set("return_to",returnTo);navigate(`history?${q}`);}}>
+      return <form key={filterKey+":"+resetVersion} className="filters" onSubmit={e=>{
+        e.preventDefault();
+        const q=new URLSearchParams();
+        for(const [k,v] of new FormData(e.currentTarget))if(String(v))q.set(k,String(v));
+        if(simpleHistory&&qualityFilter)q.set("quality",qualityFilter);
+        if(watchFailures&&!q.has("from")&&!q.has("to"))q.set("watch",paused?"paused":"1");
+        if(alarmId){q.set("alarm_id",alarmId);q.set("task_id",params.get("task_id")||"");q.set("quality","FAIL");}
+        if(selectedSpool)q.set("spool",selectedSpool);
+        q.set("limit",String(pageSize));
+        if(returnTo)q.set("return_to",returnTo);
+        if(simpleHistory&&q.toString()===params.toString())setReload(n=>n+1);
+        else navigate(`history?${q}`);
+      }}>
       <Field label="任务单号"><select name="task_id" disabled={!!alarmId} defaultValue={params.get("task_id") || ""}>
         <option value="">全部任务单</option>
         {params.get("task_id") && !orders.some(o => o.id === params.get("task_id")) && <option value={params.get("task_id")!}>任务单待核对</option>}
@@ -335,12 +367,17 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       </select></Field>
       {showMetric&&<Field label="检测项"><select name="metric_code" defaultValue={params.get("metric_code")||""}><option value="">全部项目</option><ScopedOptions selected={params.get("metric_code")} options={metricOpts.map(c=>({id:c,label:names[c]}))}/></select></Field>}
       {showDevice&&<Field label="设备"><select name="device_id" defaultValue={params.get("device_id")||""}><option value="">全部设备</option><ScopedOptions selected={params.get("device_id")} options={deviceOpts}/></select></Field>}
-      <AdvancedFilters params={params} keys={["process_id","data_status","receipt_status","from","to",...(alarmId?[]:["quality"])]}>{showProcess&&<Field label="工序"><select name="process_id" defaultValue={params.get("process_id")||""}><option value="">全部工序</option><ScopedOptions selected={params.get("process_id")} options={processOpts}/></select></Field>}
+      <AdvancedFilters params={params} keys={["process_id","data_status","receipt_status","from","to",...(alarmId||simpleHistory?[]:["quality"])]}>{showProcess&&<Field label="工序"><select name="process_id" defaultValue={params.get("process_id")||""}><option value="">全部工序</option><ScopedOptions selected={params.get("process_id")} options={processOpts}/></select></Field>}
       <Field label="数据有效性"><select name="data_status" defaultValue={params.get("data_status")||""}><option value="">全部有效性</option><option value="VALID">有效</option><option value="INVALID">无效</option><option value="MISSING">缺测</option></select></Field>
       <Field label="接收状态"><select name="receipt_status" defaultValue={params.get("receipt_status")||""}><option value="">全部接收状态</option><option value="STORED">已存储</option><option value="QUARANTINED">隔离</option></select></Field>
       <DateTimeField name="from" label="开始时间（含）" value={params.get("from")}/><DateTimeField name="to" label="结束时间（不含）" value={params.get("to")}/>
-      {!alarmId&&<Field label="判定"><select name="quality" defaultValue={params.get("quality")||""}><option value="">全部判定</option>{Object.entries(quality).filter(([k])=>k!=="NOT_EVALUATED").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>}
-      </AdvancedFilters><Button primary type="submit">查询</Button><HashLink route={returnTo?"history?return_to="+encodeURIComponent(returnTo):"history"}>清空筛选</HashLink>
+      {!alarmId&&!simpleHistory&&<Field label="判定"><select name="quality" defaultValue={params.get("quality")||""}><option value="">全部判定</option>{Object.entries(quality).filter(([k])=>k!=="NOT_EVALUATED").map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>}
+      </AdvancedFilters><Button primary type="submit">查询</Button><HashLink route={returnTo?"history?return_to="+encodeURIComponent(returnTo):"history"} onClick={e=>{
+        if(simpleHistory&&e.currentTarget.hash===window.location.hash){
+          setResetVersion(v=>v+1);
+          setSelection(undefined);setIndex(0);setPageSize(25);
+        }
+      }}>清空筛选</HashLink>
     </form>;})()}
     {alarmId&&<Note>仅显示本次报警 <ShortIdCopy value={alarmId}/> 的超限测点。</Note>}
     {!live&&!alarmId&&selectedTask&&<Note>当前任务单：{taskOrderLabel(selectedTask, null, data.spools.find(s => s.id === selectedTask.spool_id)?.spool_code, data.orders.find(o => o.id === selectedTask.work_order_id)?.external_code)} · {deviceDisplayLabel(data,selectedTask.device_id)} · {names[selectedTask.metric_code]}；其余条件取交集。</Note>}
@@ -393,8 +430,18 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
         {value:'PASS',label:'符合规则',tone:'pass'},
       ]}/>}
       <span className="muted">{busy?"正在查询…":`第${index+1}页 · ${rows.length}条`}</span>
-      {!live&&<><Button disabled={busy} onClick={()=>setReload(reload+1)}>刷新查询</Button><Button disabled={exporting||!pages.length||busy||!!error} onClick={()=>void exportAll("csv")}>导出完整筛选CSV</Button><Button disabled={exporting||!pages.length||busy||!!error} onClick={()=>void exportAll("json")}>导出原始JSON</Button></>}
+      {!live&&<>
+        {!simpleHistory&&<Button disabled={busy} onClick={()=>setReload(reload+1)}>刷新查询</Button>}
+        <Button disabled={exporting||!pages.length||busy||!!error} onClick={()=>void exportAll("csv")}>导出完整筛选CSV</Button>
+        {simpleHistory
+          ? <Button aria-expanded={showTools} onClick={()=>setShowTools(v=>!v)}>{showTools?"收起排障":"技术排障"}</Button>
+          : <Button disabled={exporting||!pages.length||busy||!!error} onClick={()=>void exportAll("json")}>导出原始JSON</Button>}
+      </>}
     </>}>
+      {simpleHistory&&showTools&&<div className="row" style={{justifyContent:"flex-end",paddingBlock:10}}>
+        <span className="muted small">按当前筛选范围导出原始报文</span>
+        <Button disabled={exporting||!pages.length||busy||!!error} onClick={()=>void exportAll("json")}>导出原始JSON</Button>
+      </div>}
       {exporting&&<Note><span role="status">{exportProgress||"正在准备导出…"}</span> <Button onClick={()=>exportController.current?.abort()}>取消导出</Button></Note>}
       {exportProblem&&<Note><span role="alert">导出失败，{exportProblem}</span></Note>}
       {initialLoading?<Note>正在读取测量记录…</Note>:error?<Note>{live?"查询失败，请刷新重试。":"查询失败，请刷新重试。"}</Note>:<DataTable headers={live?["采样时间","米数位置","接收时间","值 / 单位","有效性 / 判定","操作"]:["采样时间","任务单号","设备 / 指标","来源米数","值 / 单位","有效性 / 判定","操作"]} emptyText={qualityFilter === "FAIL" ? "当前范围没有超限记录" : qualityFilter === "PASS" ? "当前无符合规则记录" : "未找到符合条件的记录"} rows={rows.map(r=>{const timeCell=<span title={labelTime(r.raw_payload.sample_time)} style={{whiteSpace:'nowrap'}}>{labelTime(r.raw_payload.sample_time)}</span>;const meterCell=r.raw_payload.position_m != null ? <span style={{whiteSpace:'nowrap'}}>{compactDecimal(r.raw_payload.position_m)} m</span> : "未上报";const receiptTimeCell=<span title={labelTime(r.received_at)} style={{whiteSpace:'nowrap'}}>{labelSecond(r.received_at)}</span>;const formattedVal=r.value != null ? formatMeasuredValue(r.value,minDecimalsForUnit(r.unit)) : "—";const valCell=r.value != null ? <span title={precisionHoverTitle(r.value,formattedVal,r.unit)} style={{whiteSpace:'nowrap'}}>{formattedVal} {formatDisplayUnit(r.unit)}</span> : "—";const statusCell=<><Badge tone={r.quality_result==="FAIL"?"red":r.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(r)||r.quality_result}</Badge><div title={r.raw_payload.data_status}>{{VALID:"有效",INVALID:"无效",MISSING:"缺测"}[r.raw_payload.data_status]||r.raw_payload.data_status}</div></>;const actCell=<Button onClick={()=>void selectRecord(r)}>详情</Button>;return live?[timeCell,meterCell,receiptTimeCell,valCell,statusCell,actCell]:[timeCell,historyOrderCell(r),<>{deviceDisplayLabel(data,r.raw_payload.device_id)}<div>{names[r.metric_code]}</div></>,meterCell,valCell,statusCell,actCell];})} />}

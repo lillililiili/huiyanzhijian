@@ -10,7 +10,7 @@ import {useRead,ServerList} from './ServerLists';
 import {useRunningActivities} from './useActivityRead';
 import {ActivityStatus,TaskExecutionStatus} from './ActivityStatus';
 import {TaskSamples} from './TaskSamples';
-import {useEffect,useState} from 'react';
+import {useEffect,useState,type ReactNode} from 'react';
 import {PageTitle} from '../ui/PageTitle';
 import {Panel} from '../ui/Panel';
 import {DataTable} from '../ui/DataTable';
@@ -46,7 +46,8 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  const {value,error}=grouped?groupRead:singleRead;
  const activityFor=useRunningActivities(api,value?.items||[]);
 
- const write=user.permissions.includes('task:write'),route=props.context?.route||(metric?'detection':'tasks');
+ const wireGapOnly=isWireGapOnlyMode();
+ const canSupplement=user.permissions.includes('task:write')&&!wireGapOnly,route=props.context?.route||(metric?'detection':'tasks');
  function go(q:URLSearchParams){if(props.context)for(const [k,v] of Object.entries(props.context.params))q.set(k,v);if(metric)q.set('metric',props.detectionView||shortCode(metric));navigate(route+'?'+q);}
  async function reload(){setPrepareError('');try{await refresh();setRevision(v=>v+1);}catch(e){setPrepareError((e as Error).message);}}
 
@@ -65,7 +66,7 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
 
   const deviceLabel=deviceDisplayLabel(data,t.device_id);
   const suffix='（'+t.device_id+'）';
-  const hideSpecState=isWireGapOnlyMode()&&t.metric_code==='WIRE_GAP';
+  const hideSpecState=wireGapOnly&&t.metric_code==='WIRE_GAP';
   const specPending=!hideSpecState&&Boolean(t.context_snapshot?.specification_pending&&t.specification_id===t.context_snapshot?.specification?.id);
   const unitLabel=['WIRE_GAP','SHEATH_THICKNESS'].includes(t.metric_code)?'mm':'%';
   const limitLabel=specPending?'待确认规格后判定':t.rule_snapshot?(hideSpecState&&!t.rule_snapshot.comparison?'按设备标准间隙判定':ruleText(t.rule_snapshot,unitLabel)):'暂无规则快照';
@@ -84,12 +85,15 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
   ];
  }
  const renderTask=(t:Task)=>{
+  const source=t.creation_source==='AUTO'?(wireGapOnly?'':'自动'):'手动';
+  const preloaded=t.state==='CREATED'&&Boolean(t.measurements?.total||t.activity?.latest);
+  const sourceNote=[source,preloaded?'已有预传采样':''].filter(Boolean).join(' · ');
   const spoolNo=(t.current_spool_code||data.spools.find(s=>s.id===t.spool_id)?.spool_code||t.context_snapshot?.spool_code||'').trim();
   const orderNo=(t.current_order_code||data.orders.find(o=>o.id===t.work_order_id)?.external_code||t.context_snapshot?.external_code||'').trim();
   const primaryNo=taskOrderLabel(t,null,spoolNo,orderNo);
   return [
   ...taskColumns(t,primaryNo,spoolNo,orderNo),
- <><TaskExecutionStatus state={t.state} {...activityFor(t)}/><div className="muted small">{t.creation_source==='AUTO'?'自动':'手动'}{t.state==='CREATED'&&Boolean(t.measurements?.total||t.activity?.latest)?' · 已有预传采样':''}</div></>,<ActivityStatus {...activityFor(t)}/>,...(metric?[]:[renderSampleCell(t.measurements)]),
+ <><TaskExecutionStatus state={t.state} {...activityFor(t)}/>{sourceNote&&<div className="muted small">{sourceNote}</div>}</>,<ActivityStatus {...activityFor(t)}/>,...(metric?[]:[renderSampleCell(t.measurements)]),
  <div className="ux-actions">{props.context?.route==='workorders'&&<Button onClick={()=>setLabelTask(t)}>下载条码</Button>}{Boolean(t.measurements?.failed)&&<DefectExamples api={api} task={t} failed={t.measurements?.failed} total={t.measurements?.total} context={`任务单 ${primaryNo}`} compact/>}<HashLink route={`detection?metric=${props.detectionView||shortCode(t.metric_code)}&task=${t.id}&back=${encodeURIComponent(route+'?'+params)}`}>{t.state==='ENDED'||t.state==='CANCELLED'?'回看检测':'进入检测'}</HashLink><HashLink route={`task?id=${t.id}&back=${encodeURIComponent(route+'?'+params)}`}>任务详情</HashLink></div>
   ];
  };
@@ -99,7 +103,7 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  const showMetricFilter=!metric&&(isAllMetricsEnabled()||Object.keys(activeMetricNames).length>1||Boolean(params.get('metric_code')));
  const showDeviceFilter=isAllMetricsEnabled()||deviceOptions.length>1||Boolean(params.get('device_id'));
  const showLineFilter=isAllMetricsEnabled()||lineOptions.length>1||Boolean(params.get('line_id'));
- return <>{!props.embedded&&<PageTitle title={metric?`${props.detectionView==='ht'?'护套厚度':names[metric]} · 选择任务`:'检测任务列表'} subtitle={props.detectionView==='ht'?"与不圆度同设备同次采集，结果分开保存。":singleMetric?`设备上报任务单号后自动建任务。`:"设备上报任务单号后自动建任务；同一任务单可检测多项。"} actions={<><Button onClick={()=>void reload()}>刷新列表</Button>{write&&!metric&&<Button disabled={preparing} onClick={()=>void open('task')} title="正常自动建立；客户系统未下发时补录">手工补录任务</Button>}</>}/>}
+ return <>{!props.embedded&&<PageTitle title={metric?`${props.detectionView==='ht'?'护套厚度':names[metric]} · 选择任务`:'检测任务列表'} subtitle={props.detectionView==='ht'?"与不圆度同设备同次采集，结果分开保存。":singleMetric?`设备上报任务单号后自动建任务。`:"设备上报任务单号后自动建任务；同一任务单可检测多项。"} actions={<><Button onClick={()=>void reload()}>刷新列表</Button>{canSupplement&&!metric&&<Button disabled={preparing} onClick={()=>void open('task')} title="正常自动建立；客户系统未下发时补录">手工补录任务</Button>}</>}/>}
  {preparing&&<Note>加载中…</Note>}<form key={params.toString()} className="filters" onSubmit={e=>{e.preventDefault();const q=new URLSearchParams();if(params.get('work_order_id'))q.set('work_order_id',params.get('work_order_id')!);new FormData(e.currentTarget).forEach((v,k)=>{if(String(v))q.set(k,String(v));});go(q);}}>
  <Field label="任务单号"><input name="q" defaultValue={params.get('q')||''} maxLength={128}/></Field>
  <Field label="执行状态"><select name="state" defaultValue={params.get('state')||''}><option value="">全部</option>{Object.entries(taskState).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>
@@ -114,7 +118,7 @@ export function ProductionTasks(props:ProductionProps&{metric?:string;detectionV
  {grouped?<WorkOrderTaskGroups key={groupFilter.toString()} tasks={value.items} data={data} back={route+'?'+params} headers={taskHeaders} renderTask={renderTask} page={Number(params.get('page')||1)} pageChange={page=>{filter.set('page',String(page));go(filter);}}/>:<Panel core table title={metric?"选择要查看的任务":"检测任务"}><DataTable className={metric?"ux-task-table task-picker":"ux-task-table task-list"} headers={taskHeaders} rows={value.items.map(renderTask)}/></Panel>}
  {!grouped&&<div className="row"><Button disabled={value.page===1} onClick={()=>{filter.set('page',String(value.page-1));go(filter);}}>上一页</Button><span>第 {value.page} 页 / {Math.max(1,Math.ceil(value.total/20))} 页</span><Button disabled={value.page*20>=value.total} onClick={()=>{filter.set('page',String(value.page+1));go(filter);}}>下一页</Button></div>}</>:!error&&<Note>读取任务中…</Note>}
  {labelTask&&<TaskLabels api={api} data={data} orderId={labelTask.work_order_id} taskId={labelTask.id} close={()=>setLabelTask(null)}/>}
- {modal==='order'&&<WorkOrderForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='spool'&&<SpoolForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='task'&&<TaskSupplementForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}
+ {modal==='order'&&<WorkOrderForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{modal==='spool'&&<SpoolForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}{canSupplement&&modal==='task'&&<TaskSupplementForm commands={commands} data={data} refresh={reload} close={()=>setModal('')}/>}
  </>;
 }
 type PlanItem={id:string;request:Record<string,string>;task:Task|null;last_error:{message:string}|null;removed_at:string|null;remove_reason:string|null};
@@ -125,18 +129,19 @@ export function PlanPages(props:ProductionProps){
  const setDraft=(items:Record<string,unknown>[])=>saved.update({...saved.draft,items,labels:{...saved.draft.labels,...Object.fromEntries(data.spools.map(s=>[s.id,s.spool_code]))}});
  const setName=(name:string)=>saved.update({...saved.draft,name});
  const {value,error:readError}=useRead<Plan>(api,id?'/plans/'+id:null,revision),write=user.permissions.includes('task:write');
+ const canCreate=write&&!isWireGapOnlyMode();
  async function reload(){await refresh();setRevision(x=>x+1);}
  async function run(action:string,item?:string,reason?:string){setBusy(true);setError('');try{await commands.run(`/plans/${id}:${action}`,{...(item?{item_id:item}:{}),...(reason?{reason}:{})});await reload();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  const plan=value,active=plan?.items.filter(i=>!i.removed_at)||[],finished=active.length>0&&active.every(i=>i.task?.state==='ENDED');
  const planRecipe=(id:unknown)=>{if(!id)return '仅采集';const r=data.catalog.recipes.find(r=>r.id===id);return r?`${r.code} · ${r.name} · ${r.revision}`:'配方版本资料不可用';};
  const planDevice=(id:unknown)=>{const d=data.catalog.device.find(d=>d.id===id);return d?`${d.id} · ${d.name}`:String(id);};
- return <><PageTitle title={id?`批量计划 · ${plan?.name||'读取中'}`:'批量检测计划'} subtitle="跨工单、跨盘安排检测任务。" actions={<>{id&&<Button onClick={()=>void reload()}>刷新计划详情</Button>}{!id&&write&&<Button primary onClick={()=>setCreating(!creating)}>{creating?"返回计划列表":name||draft.length?"继续未保存草稿":"新建计划"}</Button>}{id&&<HashLink route={params.get("back")||"tasks?view=plans"}>返回计划列表</HashLink>}</>}/><ProductionTabs active="plans"/>
+ return <><PageTitle title={id?`批量计划 · ${plan?.name||'读取中'}`:'批量检测计划'} subtitle="跨工单、跨盘安排检测任务。" actions={<>{id&&<Button onClick={()=>void reload()}>刷新计划详情</Button>}{!id&&canCreate&&<Button primary onClick={()=>setCreating(!creating)}>{creating?"返回计划列表":name||draft.length?"继续未保存草稿":"新建计划"}</Button>}{id&&<HashLink route={params.get("back")||"tasks?view=plans"}>返回计划列表</HashLink>}</>}/><ProductionTabs active="plans"/>
  {(error||readError)&&<Note><span role="alert">{error||readError}</span></Note>}
  {saved.storageError&&<Note><span role="alert">{saved.storageError}</span></Note>}{!id&&<>{!creating&&<ServerList api={api} data={data} params={params} revision={revision} kind="plans"/>}
- {write&&creating&&<Panel core title="新建计划"><Note>{pending?"上次保存未确认，请重试，不会重复创建。":"草稿仅存于本标签页，保存后才写入平台。"}</Note>{busy&&<Note>正在处理，请稍候…</Note>}<Field label="计划名称"><input disabled={busy||pending} value={name} maxLength={128} onChange={e=>setName(e.target.value)}/></Field><div className="row"><Button disabled={busy||pending} onClick={async()=>{setBusy(true);setError('');try{await (props.prepareForms||refresh)();setModal('add');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>添加多盘执行项</Button><Button primary disabled={busy||!draft.length||!name.trim()} onClick={async()=>{setBusy(true);setError('');try{const p=await saved.save(api);navigate(`tasks?view=plans&plan=${p.id}`);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{pending?"重试确认保存":"保存计划"}（{draft.length}项）</Button></div><Note>最多 50 项。保存后生成任务，失败项可单独重试。</Note>{!draft.length?<Note>尚未添加执行项</Note>:<DataTable headers={['盘号','设备 / 配方','计划长度 m','操作']} rows={draft.map((i,n)=>[data.spools.find(s=>s.id===i.spool_id)?.spool_code||saved.draft.labels[String(i.spool_id)]||String(i.spool_id),planDevice(i.device_id)+' / '+planRecipe(i.recipe_version_id)+(i.sheath_recipe_version_id&&isMetricEnabled('SHEATH_THICKNESS')?' / 护套：'+planRecipe(i.sheath_recipe_version_id):''),trimNumber(String(i.planned_length_m)),<Button disabled={busy||pending} onClick={()=>setDraft(draft.filter((_,j)=>j!==n))}>移除草稿项</Button>])}/>}</Panel>}</>}
- {plan&&<><Panel core title="执行汇总"><div className="row">有效项 {active.length} · 申请盘数 {new Set(active.map(i=>i.request.spool_id)).size} · 当前盘数 {new Set(active.map(i=>i.task?.spool_id||i.request.spool_id)).size} · 结束 {active.filter(i=>i.task?.state==='ENDED').length} · 失败 {active.filter(i=>i.last_error).length} · {!active.length?'无有效执行项':finished?'执行完成':'尚未全部结束'}</div>{active.length>0&&(()=>{const endedCnt=active.filter(i=>i.task?.state==='ENDED').length,pct=Math.min(100,Math.round((endedCnt/active.length)*100));return <div className={`ux-micro-progress${pct===100?' is-done':''}`} style={{maxWidth:360}} aria-hidden="true"><span style={{width:`${pct}%`}}/></div>;})()}<Note>计划完成只表示执行结束，不代表质量合格。</Note>{write&&active.length>0&&<div className="row"><Button disabled={busy} onClick={()=>void run('generate')}>生成 / 重试未生成项</Button>{active.every(i=>i.task?.data_environment==='REAL')&&<Button primary disabled={busy} onClick={()=>void run('start')}>批量开始 / 重试</Button>}</div>}</Panel>
- <Panel core table title="逐盘执行矩阵"><DataTable headers={['原申请盘号 / 工单','当前任务盘号 / 工单','指标','设备 / 配方','任务编号 / 状态','任务采样摘要','结果 / 移除原因','操作']} rows={plan.items.map(i=>[<>{data.spools.find(s=>s.id===i.request.spool_id)?.spool_code||i.request.spool_id}<div>{data.orders.find(o=>o.id===i.request.work_order_id)?.external_code}</div></>,i.task?<><HashLink route={`trace?spool=${i.task.spool_id}`}>{data.spools.find(s=>s.id===i.task?.spool_id)?.spool_code||i.task.spool_id}</HashLink><div>{data.orders.find(o=>o.id===i.task?.work_order_id)?.external_code}</div>{i.task.spool_id!==i.request.spool_id&&<small>关联已更正</small>}</>:'未生成',`${i.request.metric_code==='OVALITY'&&isMetricEnabled('SHEATH_THICKNESS')?'不圆度 ＋ 护套厚度（同时检测）':names[i.request.metric_code]}`,`${planDevice(i.request.device_id)} / ${planRecipe(i.request.recipe_version_id)}${i.request.sheath_recipe_version_id&&isMetricEnabled('SHEATH_THICKNESS')?' / 护套：'+planRecipe(i.request.sheath_recipe_version_id):''}`,i.task?<>{[i.task,...(i.task.simultaneous_tasks||[]).filter(t=>isMetricEnabled(t.metric_code))].map(t=><div key={t.id}><HashLink route={`task?id=${t.id}&back=${encodeURIComponent("tasks?"+params)}`}>{t.task_code} · {names[t.metric_code]} · {taskState[t.state]}</HashLink></div>)}</>:'未生成',i.task?renderSampleCell(i.task.measurements):'未生成',i.removed_at?'已移除：'+i.remove_reason:i.last_error?.message||'无执行错误',write&&!i.removed_at?<div className="row">{!i.task&&<Button disabled={busy} onClick={()=>void run('generate',i.id)}>生成此项</Button>}{i.task?.state==='CREATED'&&i.task.data_environment!=='SIMULATED'&&<Button disabled={busy} onClick={()=>void run('start',i.id)}>开始此项</Button>}{(!i.task||i.task.state==='CREATED')&&<Button disabled={busy} onClick={()=>setModal(i.id)}>移除未执行项</Button>}</div>:'—'])}/></Panel></>}
- {modal==='add'&&<TaskForm commands={commands} data={data} refresh={refresh} close={()=>setModal('')} collect={items=>{const merged=[...draft];for(const item of items)if(!merged.some(i=>i.spool_id===item.spool_id&&i.device_id===item.device_id))merged.push(item);if(merged.length>50)throw Error('一个计划最多50项');setDraft(merged);}}/>}
+ {canCreate&&creating&&<Panel core title="新建计划"><Note>{pending?"上次保存未确认，请重试，不会重复创建。":"草稿仅存于本标签页，保存后才写入平台。"}</Note>{busy&&<Note>正在处理，请稍候…</Note>}<Field label="计划名称"><input disabled={busy||pending} value={name} maxLength={128} onChange={e=>setName(e.target.value)}/></Field><div className="row"><Button disabled={busy||pending} onClick={async()=>{setBusy(true);setError('');try{await (props.prepareForms||refresh)();setModal('add');}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>添加多盘执行项</Button><Button primary disabled={busy||!draft.length||!name.trim()} onClick={async()=>{setBusy(true);setError('');try{const p=await saved.save(api);navigate(`tasks?view=plans&plan=${p.id}`);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{pending?"重试确认保存":"保存计划"}（{draft.length}项）</Button></div><Note>最多 50 项。保存后生成任务，失败项可单独重试。</Note>{!draft.length?<Note>尚未添加执行项</Note>:<DataTable headers={['盘号','设备 / 配方','计划长度 m','操作']} rows={draft.map((i,n)=>[data.spools.find(s=>s.id===i.spool_id)?.spool_code||saved.draft.labels[String(i.spool_id)]||String(i.spool_id),planDevice(i.device_id)+' / '+planRecipe(i.recipe_version_id)+(i.sheath_recipe_version_id&&isMetricEnabled('SHEATH_THICKNESS')?' / 护套：'+planRecipe(i.sheath_recipe_version_id):''),trimNumber(String(i.planned_length_m)),<Button disabled={busy||pending} onClick={()=>setDraft(draft.filter((_,j)=>j!==n))}>移除草稿项</Button>])}/>}</Panel>}</>}
+ {plan&&<><Panel core title="执行汇总"><div className="row">有效项 {active.length} · 申请盘数 {new Set(active.map(i=>i.request.spool_id)).size} · 当前盘数 {new Set(active.map(i=>i.task?.spool_id||i.request.spool_id)).size} · 结束 {active.filter(i=>i.task?.state==='ENDED').length} · 失败 {active.filter(i=>i.last_error).length} · {!active.length?'无有效执行项':finished?'执行完成':'尚未全部结束'}</div>{active.length>0&&(()=>{const endedCnt=active.filter(i=>i.task?.state==='ENDED').length,pct=Math.min(100,Math.round((endedCnt/active.length)*100));return <div className={`ux-micro-progress${pct===100?' is-done':''}`} style={{maxWidth:360}} aria-hidden="true"><span style={{width:`${pct}%`}}/></div>;})()}<Note>计划完成只表示执行结束，不代表质量合格。</Note>{write&&active.length>0&&<div className="row">{canCreate&&<Button disabled={busy} onClick={()=>void run('generate')}>生成 / 重试未生成项</Button>}{active.every(i=>i.task?.data_environment==='REAL')&&<Button primary disabled={busy} onClick={()=>void run('start')}>批量开始 / 重试</Button>}</div>}</Panel>
+ <Panel core table title="逐盘执行矩阵"><DataTable headers={['原申请盘号 / 工单','当前任务盘号 / 工单','指标','设备 / 配方','任务编号 / 状态','任务采样摘要','结果 / 移除原因','操作']} rows={plan.items.map(i=>[<>{data.spools.find(s=>s.id===i.request.spool_id)?.spool_code||i.request.spool_id}<div>{data.orders.find(o=>o.id===i.request.work_order_id)?.external_code}</div></>,i.task?<><HashLink route={`trace?spool=${i.task.spool_id}`}>{data.spools.find(s=>s.id===i.task?.spool_id)?.spool_code||i.task.spool_id}</HashLink><div>{data.orders.find(o=>o.id===i.task?.work_order_id)?.external_code}</div>{i.task.spool_id!==i.request.spool_id&&<small>关联已更正</small>}</>:'未生成',`${i.request.metric_code==='OVALITY'&&isMetricEnabled('SHEATH_THICKNESS')?'不圆度 ＋ 护套厚度（同时检测）':names[i.request.metric_code]}`,`${planDevice(i.request.device_id)} / ${planRecipe(i.request.recipe_version_id)}${i.request.sheath_recipe_version_id&&isMetricEnabled('SHEATH_THICKNESS')?' / 护套：'+planRecipe(i.request.sheath_recipe_version_id):''}`,i.task?<>{[i.task,...(i.task.simultaneous_tasks||[]).filter(t=>isMetricEnabled(t.metric_code))].map(t=><div key={t.id}><HashLink route={`task?id=${t.id}&back=${encodeURIComponent("tasks?"+params)}`}>{t.task_code} · {names[t.metric_code]} · {taskState[t.state]}</HashLink></div>)}</>:'未生成',i.task?renderSampleCell(i.task.measurements):'未生成',i.removed_at?'已移除：'+i.remove_reason:i.last_error?.message||'无执行错误',write&&!i.removed_at?<div className="row">{canCreate&&!i.task&&<Button disabled={busy} onClick={()=>void run('generate',i.id)}>生成此项</Button>}{i.task?.state==='CREATED'&&i.task.data_environment!=='SIMULATED'&&<Button disabled={busy} onClick={()=>void run('start',i.id)}>开始此项</Button>}{(!i.task||i.task.state==='CREATED')&&<Button disabled={busy} onClick={()=>setModal(i.id)}>移除未执行项</Button>}</div>:'—'])}/></Panel></>}
+ {canCreate&&modal==='add'&&<TaskForm commands={commands} data={data} refresh={refresh} close={()=>setModal('')} collect={items=>{const merged=[...draft];for(const item of items)if(!merged.some(i=>i.spool_id===item.spool_id&&i.device_id===item.device_id))merged.push(item);if(merged.length>50)throw Error('一个计划最多50项');setDraft(merged);}}/>}
  {modal&&modal!=='add'&&<Modal title="移除未执行项" open onClose={()=>setModal('')} onSubmit={async v=>{await run('remove',modal,String(v.get('reason')));}}><Field label="原因"><TextInput name="reason" required maxLength={1000}/></Field><Note>待开始的任务将取消。</Note></Modal>}
  </>;
 }
@@ -154,7 +159,8 @@ export function ScanExecution({task}:{task:Task}){
  if(task.data_environment!=='SIMULATED')return null;
  return <div className="muted small">第{run?.round||1}次采集{run&&<> · <HashLink route={'task?id='+run.source_task_id}>查看来源任务</HashLink></>}</div>;
 }
-export function TaskProcess({api,task,primaryNo}: {api:ApiClient;task:Task;primaryNo?:string}){
+export function TaskProcess({api,task,primaryNo,technicalDetails}: {api:ApiClient;task:Task;primaryNo?:string;technicalDetails?:ReactNode}){
+ const wireGapOnly=isWireGapOnlyMode()&&task.metric_code==='WIRE_GAP';
  const exampleContext=primaryNo==null&&taskOrderLabel(task)===task.task_code?'任务 '+task.task_code:'任务单 '+(primaryNo||taskOrderLabel(task));
  const [preview,setPreview]=useState(false);useEffect(()=>setPreview(false),[task.id]);
  const [tick,setTick]=useState(0);
@@ -167,13 +173,10 @@ export function TaskProcess({api,task,primaryNo}: {api:ApiClient;task:Task;prima
   { step: 2, title: '启动采集', doneLabel: task.state === 'RUNNING' ? '采集中' : '已执行', pendingLabel: '待扫码/启动' },
   { step: 3, title: task.state === 'CANCELLED' ? '任务取消' : '检测结束', doneLabel: task.state === 'CANCELLED' ? '已取消' : '已结束', pendingLabel: '待结束归档' }
  ];
- return <>{preview&&<DefectExampleViewer api={api} task={task} context={exampleContext} onClose={()=>setPreview(false)}/>} {error&&<Note>{error}</Note>}{value&&<><Panel core title="执行与采样摘要"><ScanExecution task={task}/><div className="process-summary">
-<div><span className="process-label">所属计划</span><span>{value.plan?<HashLink route={`tasks?view=plans&plan=${value.plan.id}`}>{value.plan.name}</HashLink>:'独立任务'}</span><span className="muted small">创建方式：{task.creation_source==='AUTO'?'自动发现':'手动 / 计划'}</span></div>
-<div><span className="process-label">样本数量</span><strong>{value.measurements.total}</strong><span>有效 {value.measurements.valid} · 无效 {value.measurements.invalid}</span></div>
-<div><span className="process-label">样本判定</span><span>超限 <b className={Number(value.measurements.failed)?'text-red':''}>{value.measurements.failed}</b></span><span>隔离 {value.measurements.quarantined}</span></div>
-<div><span className="process-label">上报长度</span><span>{task.reported_length_m != null ? `${formatMeter(task.reported_length_m)} m` : '未上报'}</span><span className="muted small">{task.length_status==='REPORTED_UNVERIFIED'?'未校准':task.length_status==='COUNTER_CHANGED'?'计数段改变 / 倒退':'待采集端上报'}</span></div>
-<div className="process-wide"><span className="process-label">采样范围与时间</span><span>有效值范围：{value.measurements.minimum != null && value.measurements.maximum != null ? `${formatMeasuredValue(value.measurements.minimum, minDecimalsForUnit(unitStr))} ～ ${formatMeasuredValue(value.measurements.maximum, minDecimalsForUnit(unitStr))} ${formatDisplayUnit(unitStr)}` : '暂无有效采样'}</span><span title={labelTime(value.measurements.latest_sample_at)}>最近采样：{labelSecond(value.measurements.latest_sample_at)}</span></div>
-</div><p className="muted small" style={{margin:'8px 0 0'}}>样本数含隔离记录（单列）。</p></Panel><DefectExamples api={api} task={task} key={task.id} failed={value.measurements.failed} total={value.measurements.total} context={exampleContext} onPreview={()=>setPreview(true)}/><Panel core title="任务状态生命周期（时间线）">
+ const plan=value?.plan;
+ const planLabel=plan?<HashLink route={`tasks?view=plans&plan=${plan.id}`}>{plan.name}</HashLink>:'独立任务';
+ const sourceLabel=task.creation_source==='AUTO'?'自动发现':'手动 / 计划';
+ const timeline=value&&<>
 <div className="alarm-stepper" style={{gridTemplateColumns:'repeat(3, 1fr)'}} aria-label="任务三阶段进度">
  {taskStages.map((st, idx) => {
   const isDone = idx < doneSteps && !(idx === 1 && task.state === 'RUNNING');
@@ -217,7 +220,30 @@ export function TaskProcess({api,task,primaryNo}: {api:ApiClient;task:Task;prima
   <div className="timeline-pending-desc">采集中，停止送料或切换任务单后自动结束。</div>
  </div>}
 </div>
-{value.encounter&&<Note>过料进料时间：{labelSecond(value.encounter.enter_payload.occurred_at)} · 出料时间：{labelSecond(value.encounter.exit_payload?.occurred_at)}</Note>}</Panel></>}</>;
+{value.encounter&&<Note>过料进料时间：{labelSecond(value.encounter.enter_payload.occurred_at)} · 出料时间：{labelSecond(value.encounter.exit_payload?.occurred_at)}</Note>}
+ </>;
+ return <>{preview&&<DefectExampleViewer api={api} task={task} context={exampleContext} onClose={()=>setPreview(false)}/>} {error&&<Note>{error}</Note>}{value&&<><Panel core title="执行与采样摘要"><ScanExecution task={task}/><div className={wireGapOnly?"process-summary gap-process-summary":"process-summary"}>
+{!wireGapOnly&&<div><span className="process-label">所属计划</span><span>{planLabel}</span><span className="muted small">创建方式：{sourceLabel}</span></div>}
+<div><span className="process-label">样本数量</span><strong>{value.measurements.total}</strong><span>有效 {value.measurements.valid} · 无效 {value.measurements.invalid}</span></div>
+<div><span className="process-label">样本判定</span><span>超限 <b className={Number(value.measurements.failed)?'text-red':''}>{value.measurements.failed}</b></span><span>隔离 {value.measurements.quarantined}</span></div>
+<div><span className="process-label">上报长度</span><span>{task.reported_length_m != null ? `${formatMeter(task.reported_length_m)} m` : '未上报'}</span><span className="muted small">{task.length_status==='REPORTED_UNVERIFIED'?'未校准':task.length_status==='COUNTER_CHANGED'?'计数段改变 / 倒退':'待采集端上报'}</span></div>
+<div className="process-wide"><span className="process-label">采样范围与时间</span><span>有效值范围：{value.measurements.minimum != null && value.measurements.maximum != null ? `${formatMeasuredValue(value.measurements.minimum, minDecimalsForUnit(unitStr))} ～ ${formatMeasuredValue(value.measurements.maximum, minDecimalsForUnit(unitStr))} ${formatDisplayUnit(unitStr)}` : '暂无有效采样'}</span><span title={labelTime(value.measurements.latest_sample_at)}>最近采样：{labelSecond(value.measurements.latest_sample_at)}</span></div>
+</div><p className="muted small" style={{margin:'8px 0 0'}}>样本数含隔离记录（单列）。</p></Panel><DefectExamples api={api} task={task} key={task.id} failed={value.measurements.failed} total={value.measurements.total} context={exampleContext} onPreview={()=>setPreview(true)}/></>}
+ {wireGapOnly ? <>
+   <details className="panel task-fold ux-technical">
+     <summary>技术详情</summary>
+     <div className="panel-body">
+       {value&&<p>所属计划：{planLabel}</p>}
+       <p>创建方式：{sourceLabel}</p>
+       {technicalDetails}
+     </div>
+   </details>
+   <details className="panel task-fold">
+     <summary>任务状态时间线</summary>
+     <div className="panel-body">{timeline || (error?'时间线读取失败':'正在读取时间线…')}</div>
+   </details>
+ </> : value&&<Panel core title="任务状态生命周期（时间线）">{timeline}</Panel>}
+ </>;
 }
 export function SpoolEditor({data,commands,refresh,user,id}:Pick<ProductionProps,'data'|'commands'|'refresh'|'user'>&{id:string}){
  const [open,setOpen]=useState(false);const s=data.spools.find(s=>s.id===id);if(!s)return null;

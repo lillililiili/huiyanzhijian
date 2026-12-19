@@ -109,7 +109,7 @@ export function LogDetail({ record: r, devices = [] }: LogDetailProps) {
           </HashLink>
         )}
         <HashLink route={`audit?request_id=${q}`}>关联操作审计</HashLink>
-        <HashLink route={`audit?view=diagnostics&request_id=${q}`}>关联数据接收详情</HashLink>
+        <HashLink route={`audit?view=diagnostics&request_id=${q}`}>查看关联数据接收记录</HashLink>
       </div>
 
       {contextEntries.length > 0 && (

@@ -213,9 +213,9 @@ export class OdmAutoBinding {
  private async createAutoTask(db:PoolClient,ctx:Context,device:any,lineId:string,processWidthMm:string|null=null){
   const factory=ctx.actor.factory;
   const isDeviceDrivenWireGap=device.metric_code==='WIRE_GAP';
-  const dispatch=isDeviceDrivenWireGap?null:await this.resolveIncomingDispatch(db,factory,device,lineId);
+  const dispatch=await this.resolveIncomingDispatch(db,factory,device,lineId);
   const defaults=await this.resolveDefaults(db,factory,device);
-  const specMatched=isDeviceDrivenWireGap?false:Boolean(dispatch?.specId);
+  const specMatched=Boolean(dispatch?.specId);
   const specId=specMatched?dispatch!.specId!:defaults.specId;
   let recipeVersionId:string|null=null;
   let ruleSnapshot:any=structuredClone(unapproved);
@@ -655,16 +655,16 @@ export class OdmAutoBinding {
     targetTask=await this.createAutoTask(db,ctx,device,lineId,processWidthMm);
    }
 
+   if(
+    targetTask.metric_code==='WIRE_GAP'&&
+    processWidthMm&&
+    !targetTask.recipe_version_id&&
+    !targetTask.rule_snapshot?.comparison
+   ){
+    const filled=buildWireGapDeviceRuleSnapshot(device.data_environment,processWidthMm);
+    targetTask=(await db.query('UPDATE m02.inspection_task SET rule_snapshot=$2 WHERE id=$1 RETURNING *',[targetTask.id,JSON.stringify(filled)])).rows[0];
+   }
    if(targetTask.state==='CREATED'){
-    if(
-     targetTask.metric_code==='WIRE_GAP'&&
-     processWidthMm&&
-     !targetTask.recipe_version_id&&
-     !targetTask.rule_snapshot?.comparison
-    ){
-     const filled=buildWireGapDeviceRuleSnapshot(device.data_environment,processWidthMm);
-     targetTask=(await db.query('UPDATE m02.inspection_task SET rule_snapshot=$2 WHERE id=$1 RETURNING *',[targetTask.id,JSON.stringify(filled)])).rows[0];
-    }
     targetTask=await this.tasks.transitionInTransaction(ctx,targetTask.id,'start',{},String(targetTask.version),db);
    }
 
