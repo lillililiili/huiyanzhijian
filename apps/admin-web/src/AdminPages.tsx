@@ -780,10 +780,11 @@ export function AdminSettings({ api, commands, user }: Props) {
     factories = useRead<any[]>(api, '/auth/factories', tick);
   const p = settings.value?.platform,
     u = settings.value?.personal;
+  const manager = user.permissions.includes('settings:write');
   return (
     <>
       <PageTitle
-        title="系统设置与运行状态"
+        title={manager ? "系统设置与运行状态" : "个人设置"}
         subtitle=""
         actions={<Button onClick={() => setTick(tick + 1)}>刷新状态与设置</Button>}
       />
@@ -791,7 +792,7 @@ export function AdminSettings({ api, commands, user }: Props) {
       <Feedback error={settings.error} loading={!p && !settings.error} />
       {p && (
         <>
-          <Panel
+          {manager && <Panel
             core
             title="平台设置"
             tools={
@@ -824,7 +825,7 @@ export function AdminSettings({ api, commands, user }: Props) {
                 </div>
               )}
             </dl>
-          </Panel>
+          </Panel>}
           <Panel
             core
             title="个人显示偏好"
@@ -880,7 +881,7 @@ export function AdminSettings({ api, commands, user }: Props) {
           )}
         </Panel>
       )}
-      <Panel core title="实时服务状态">
+      {manager && <Panel core title="实时服务状态">
         <Feedback error={status.error} loading={!status.value && !status.error} />
         {status.error && <Note>检查失败，状态未知。</Note>}
         {status.value && (
@@ -917,7 +918,7 @@ export function AdminSettings({ api, commands, user }: Props) {
             />
           </>
         )}
-      </Panel>
+      </Panel>}
       {editing && p && (
         <Modal
           title={editing === 'platform' ? '修改平台设置' : '修改个人偏好'}

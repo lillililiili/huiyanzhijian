@@ -448,7 +448,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       <div className="row measurement-pagination">
         <Button disabled={!index||busy} onClick={()=>setIndex(index-1)}>上一页</Button>
         <Button disabled={!page?.has_more||busy||!!error} onClick={()=>void next()}>下一页</Button>
-        <span className="muted small">第 {page?index+1:0} / {page?Math.max(1,Math.ceil((page.total??rows.length)/pageSize)):0} 页 · 共 {page?.total??rows.length} 条</span>
+        <span className="muted small">{page?.total_capped?<>第 {index+1} 页 · 超过 {page.total} 条，可加条件缩小范围</>:<>第 {page?index+1:0} / {page?Math.max(1,Math.ceil((page.total??rows.length)/pageSize)):0} 页 · 共 {page?.total??rows.length} 条</>}</span>
         {!alarmId && qualityFilter === "FAIL" && <span className="filter-active-note">已筛选：仅显示超限记录</span>}
         {qualityFilter === "PASS" && <span className="filter-active-note filter-active-pass">仅显示符合记录</span>}
         <label className="muted small">每页显示 <select aria-label="每页显示条数" value={pageSize} disabled={busy} onChange={e=>setPageSize(Number(e.target.value))}>{[25,50,100].map(size=><option key={size} value={size}>{size} 条</option>)}</select></label>

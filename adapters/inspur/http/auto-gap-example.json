@@ -18,7 +18,7 @@
   "heartbeatIntervalMs": 15000,
   "overlapMs": 10000,
   "initialLookbackMs": 3600000,
-  "idleFinishMs": 0,
+  "idleFinishMs": 600000,
   "limit": 200,
   "queueFile": "runtime/inspur/hy-jx-01-auto.sqlite"
 }

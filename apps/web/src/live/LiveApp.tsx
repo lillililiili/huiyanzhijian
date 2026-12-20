@@ -5,7 +5,7 @@ import { LoginPage } from "../app/shell/LoginPage";
 import { businessDocumentTitle, currentHash, navigate, parseHash, subscribeHash } from "../app/hashRoute";
 import { Note } from "../ui/Note";
 import { Button } from "../ui/Button";
-import { ToastViewport } from "../ui/Toast";
+import { ToastViewport, toast } from "../ui/Toast";
 import { ApiClient, ApiError, Commands, emptyWorkspace, labelSecond, type Person, type Workspace, type Catalog, type Task, type WorkOrder, type Spool, type DeviceStatus } from "./api";
 import './ux02.css';
 import { LivePages } from "./LivePages";
@@ -104,7 +104,7 @@ export function LiveApp() {
     generation.current++; api.csrf = result.csrf_token; setUser(result.user); setError(""); navigate(target.current);
   }} />{error && <Note>{error}</Note>}<ToastViewport /></>;
   const session = { ...user, role: user.permissions.includes("audit:read") ? "admin" as const : user.permissions.includes("task:write") ? "quality" as const : "viewer" as const };
-  return <><AppShell application="business" session={session} state={{ alarms: pendingAlarmIds as any, settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", organization: settings.value?.platform?.organization_name||undefined, demoTime: clockNow } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={true} onLogout={async () => {
+  return <><AppShell application="business" session={session} state={{ alarms: pendingAlarmIds as any, settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", organization: settings.value?.platform?.organization_name||undefined, demoTime: clockNow } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={true} onChangePassword={async(current,next)=>{await api.request('/auth/password',{current_password:current,new_password:next});toast('密码已改好。其他电脑上的登录已退出。');}} onLogout={async () => {
     try { await api.request("/auth/logout", {}); clear(); navigate("login"); }
     catch (e) { setError(e instanceof Error ? e.message : "退出失败，请重试"); }
   }}>

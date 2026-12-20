@@ -10,7 +10,7 @@ COPY apps/platform/db ./db
 COPY apps/platform/config ./config
 RUN npm run build
 COPY contracts/devices/v1 /app/contracts/devices/v1
-RUN mkdir -p /var/lib/huiyan/evidence && chown -R node:node /var/lib/huiyan/evidence
+RUN mkdir -p /var/lib/huiyan/evidence /var/lib/huiyan/archive && chown -R node:node /var/lib/huiyan/evidence /var/lib/huiyan/archive
 ENV CONTRACT_ROOT=/app/contracts
 ENV EVIDENCE_STORAGE_DIR=/var/lib/huiyan/evidence
 USER node

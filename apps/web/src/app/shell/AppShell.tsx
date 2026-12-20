@@ -53,7 +53,7 @@ function applyNavVisibility(mobile: boolean, open: boolean) {
   document.body.classList.toggle("nav-open", mobile && open);
 }
 
-export function AppShell({ store, session, state, parsed, children, onLogout, connectionLabel, alarmsAvailable = false, application }: { store?: InspectionStore; session: SessionUser; state: { alarms?: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; connectionLabel?:string; alarmsAvailable?:boolean; application?: "business" | "admin" }) {
+export function AppShell({ store, session, state, parsed, children, onLogout, onChangePassword, adminRoutes, connectionLabel, alarmsAvailable = false, application }: { store?: InspectionStore; session: SessionUser; state: { alarms?: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; onChangePassword?: (current: string, next: string) => Promise<void>; adminRoutes?: string[]; connectionLabel?:string; alarmsAvailable?:boolean; application?: "business" | "admin" }) {
   const [mobile, setMobile] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -229,8 +229,8 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
               ["audit", "操作审计", "clipboard"],
               ["audit?view=logs", "运行日志", "history"],
               ...(isDualGaugeEnabled() ? [["initialization", "初始化配置", "adjustments"]] : []),
-              ["settings", "系统设置", "settings"]
-            ].map(([route, label, icon]) => (
+              ["settings", !adminRoutes || adminRoutes.length > 1 ? "系统设置" : "个人设置", "settings"]
+            ].filter(([route]) => !adminRoutes || adminRoutes.includes(route)).map(([route, label, icon]) => (
               <HashLink key={route} route={route} className={adminActiveRoute === route ? "nav-item active" : "nav-item"}>
                 <Icon name={icon}/><span>{label}</span>
               </HashLink>
@@ -328,8 +328,41 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         </div>
         <span className={`badge ${roleTone}`}>{roleLabel}</span>
         {!onLogout && <Note>当前为本地预览会话。</Note>}
+        {onChangePassword && <ChangePasswordForm key={accountOpen ? "open" : "closed"} submit={onChangePassword} />}
         <Button icon="logout" onClick={logout}>退出登录</Button>
       </Drawer>
     </div>
+  );
+}
+
+/** 自己改密码：原密码 + 新密码两次。成功后本机保持登录，其他地方的登录会被退出。 */
+function ChangePasswordForm({ submit }: { submit: (current: string, next: string) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!open) return <Button icon="lock" onClick={() => { setOpen(true); setMessage(""); }}>修改密码</Button>;
+  return (
+    <form className="change-password" onSubmit={async event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const current = String(form.get("current_password") || ""), next = String(form.get("new_password") || ""), again = String(form.get("new_password_again") || "");
+      if (!current || !next) { setMessage("请填写原密码和新密码"); return; }
+      if (next !== again) { setMessage("两次输入的新密码不一样"); return; }
+      setBusy(true); setMessage("");
+      try { await submit(current, next); setOpen(false); }
+      catch (error) { setMessage(error instanceof Error ? error.message : "修改失败"); }
+      finally { setBusy(false); }
+    }}>
+      <h3>修改密码</h3>
+      <label className="field"><span>原密码</span><input name="current_password" type="password" autoComplete="current-password" aria-label="原密码" /></label>
+      <label className="field"><span>新密码</span><input name="new_password" type="password" autoComplete="new-password" aria-label="新密码" /></label>
+      <label className="field"><span>再输一次新密码</span><input name="new_password_again" type="password" autoComplete="new-password" aria-label="再输一次新密码" /></label>
+      <p className="muted">至少 12 位，要有字母和数字，不能含账号名，不要用 password1234 这类常见密码。</p>
+      {message && <p role="alert" className="form-error">{message}</p>}
+      <div className="row">
+        <Button primary type="submit" disabled={busy}>{busy ? "保存中…" : "保存新密码"}</Button>
+        <Button onClick={() => { setOpen(false); setMessage(""); }}>取消</Button>
+      </div>
+    </form>
   );
 }

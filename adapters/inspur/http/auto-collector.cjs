@@ -2,6 +2,10 @@
 // M08 automated time-window polling worker (ODM04).
 // Polls vendor HTTP endpoint without a pre-fixed lineId, auto-binds encountered lineIds via M02,
 // persists records durably in SQLite WAL outbox, and ingests into M04 with sliding watermark deduplication.
+const DEFAULT_IDLE_FINISH_MS=600000;
+// FT01: device clocks drift. Offsets under a minute are left alone; larger ones are measured from
+// rows first seen in a poll (created since the previous poll) and subtracted from sample times.
+const CLOCK_TOLERANCE_MS=60000,CLOCK_SAMPLES=5,FORWARD_PROBE_MS=2*3600000;
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll}=require('./client.cjs');
@@ -322,6 +326,30 @@ class AutoCollector {
   }catch(e){this.db.exec('ROLLBACK');throw e;}
  }
 
+ /** Median of the last few (newest fresh device time − collector time) readings; 0 within tolerance. */
+ updateClockOffset(freshCreateMs,nowMs){
+  let readings=[];try{readings=JSON.parse(this.getMeta('clock_readings')||'[]');}catch{}
+  // The first poll after start-up also returns old rows, so only later polls give readings.
+  const polledBefore=this.getMeta('last_poll_ms')!==null;
+  this.setMeta('last_poll_ms',String(nowMs));
+  if(polledBefore&&Number.isFinite(freshCreateMs)){
+   readings=[...readings,freshCreateMs-nowMs].slice(-CLOCK_SAMPLES);
+   this.setMeta('clock_readings',JSON.stringify(readings));
+  }
+  if(readings.length<3)return this.clockOffsetMs();
+  const sorted=[...readings].sort((a,b)=>a-b),median=sorted[Math.floor(sorted.length/2)];
+  const offset=Math.abs(median)>=CLOCK_TOLERANCE_MS?Math.round(median/1000)*1000:0;
+  this.setMeta('clock_offset_ms',String(offset));
+  return offset;
+ }
+ clockOffsetMs(){return Number(this.getMeta('clock_offset_ms')||'0')||0;}
+ clockSettled(nowMs){
+  let readings=[];try{readings=JSON.parse(this.getMeta('clock_readings')||'[]');}catch{}
+  if(readings.length>=3)return true;
+  if(this.getMeta('clock_first_poll_ms')===null)this.setMeta('clock_first_poll_ms',String(nowMs));
+  return nowMs-Number(this.getMeta('clock_first_poll_ms'))>=600000;
+ }
+
  computeWindow(nowMs){
   const c=this.config,offset=c.timezoneOffsetMinutes;
   const overlapMs=c.overlapMs??10000;
@@ -340,7 +368,8 @@ class AutoCollector {
    const pendingStart=this.getMeta('pending_window_start_ms');
    if(pendingStart!==null)startMs=Math.min(startMs,Number(pendingStart));
   }
-  const endMs=c.endTime?dateMillis(c.endTime,offset):nowMs;
+  // Rows from a fast device clock carry future times; look ahead so they are found and measured.
+  const endMs=c.endTime?dateMillis(c.endTime,offset):nowMs+FORWARD_PROBE_MS;
   if(startMs>endMs)startMs=endMs;
   return {
    startMs,
@@ -392,14 +421,14 @@ class AutoCollector {
 
   let skippedUnlabeled=0;
   let duplicateWindowRows=0;
-  let maxObservedQueryMs=window.startMs;
+  let maxObservedQueryMs=window.startMs,freshCreateMs=-Infinity,observedRows=false;
   const incoming=[];
 
   for(const row of fetchedRows){
    insist(row&&typeof row==='object'&&typeof row.id==='string'&&row.id.length>0&&row.id.length<=128,'VENDOR_ID_INVALID');
    const rawText=JSON.stringify(row);
    if(typeof row.createTime==='string'){
-    try{maxObservedQueryMs=Math.max(maxObservedQueryMs,dateMillis(row.createTime,c.timezoneOffsetMinutes));}catch{}
+    try{maxObservedQueryMs=Math.max(maxObservedQueryMs,dateMillis(row.createTime,c.timezoneOffsetMinutes));observedRows=true;}catch{}
    }
    const existingOutbox=this.db.prepare('SELECT source_json,payload FROM outbox WHERE id=?').get(row.id);
    if(existingOutbox){
@@ -436,10 +465,19 @@ class AutoCollector {
     skippedUnlabeled++;
     continue;
    }
-   const ms=sampleMillis(row,c);
-   incoming.push({row:{...row,lineId},rawText,sampleMs:ms});
+   if(typeof row.createTime==='string'){try{freshCreateMs=Math.max(freshCreateMs,dateMillis(row.createTime,c.timezoneOffsetMinutes));}catch{}}
+   incoming.push({row:{...row,lineId},rawText,deviceMs:sampleMillis(row,c)});
   }
 
+  const clockOffsetMs=this.updateClockOffset(freshCreateMs,nowMs);
+  for(const entry of incoming)entry.sampleMs=entry.deviceMs-clockOffsetMs;
+  // Until the clock is measured (a fresh queue, up to 10 minutes), rows dated in the future wait for the next poll.
+  let deferredFromMs=Infinity;
+  if(!this.clockSettled(nowMs)){
+   for(let i=incoming.length-1;i>=0;i--){
+    if(incoming[i].deviceMs-nowMs>CLOCK_TOLERANCE_MS){deferredFromMs=Math.min(deferredFromMs,incoming[i].deviceMs);incoming.splice(i,1);}
+   }
+  }
   // Stable sort preserves the vendor's order for equal timestamps. A/B/A are three distinct runs.
   const groups=[];
   for(const entry of incoming.sort((a,b)=>a.sampleMs-b.sampleMs)){
@@ -533,6 +571,7 @@ class AutoCollector {
       recipe_version_id:binding.recipe_version_id,
       method_id:binding.method_id??null,
       position_segment_id:null,
+      clock_offset_ms:clockOffsetMs,
      };
      const measurement=mapRecord(entry.row,context,{...c,environment:binding.data_environment||c.environment});
      this.db.prepare(
@@ -551,7 +590,12 @@ class AutoCollector {
   }
 
   // Advance durable watermark (keeping 1s safety lag behind open-ended nowMs, combined with overlapMs on next poll).
-  const safeEndMs=c.endTime?window.endMs:Math.max(window.startMs,window.endMs-1000,maxObservedQueryMs);
+  // FT01: the window is in device time. When the newest row is over a minute behind the device's "now"
+  // (a slow clock not yet measured), stop at that row so the next rows stay inside the next window;
+  // without rows, keep the watermark.
+  const deviceNowMs=nowMs+clockOffsetMs;
+  const safeEndMs=c.endTime?window.endMs:observedRows?Math.max(window.startMs,Math.min(deviceNowMs-1000,deferredFromMs-1,maxObservedQueryMs>=deviceNowMs-CLOCK_TOLERANCE_MS?deviceNowMs-1000:maxObservedQueryMs)):
+   (this.getMeta('watermark_ms')===null?window.startMs:Number(this.getMeta('watermark_ms')));
   // All rows are now durable. Commit progress and release the startup bound together.
   this.db.exec('BEGIN IMMEDIATE');
   try{
@@ -563,12 +607,13 @@ class AutoCollector {
 
   const states=await this.drain({backgroundImages});
 
-  // Optional idle finish if configured (idleFinishMs > 0).
+  // FT01: a task ends after 10 minutes without new samples unless idleFinishMs says otherwise (0 turns it off).
   let idleFinishedTaskId=null;
-  if((c.idleFinishMs||0)>0&&enqueued===0){
+  const idleFinishMs=c.idleFinishMs??DEFAULT_IDLE_FINISH_MS;
+  if(idleFinishMs>0&&enqueued===0){
    const activeLineId=this.getMeta('active_line_id');
    const lastActivityMs=Number(this.getMeta('last_activity_ms')||'0');
-   if(activeLineId&&lastActivityMs>0&&nowMs-lastActivityMs>=c.idleFinishMs){
+   if(activeLineId&&lastActivityMs>0&&nowMs-lastActivityMs>=idleFinishMs){
     const activeRow=this.db.prepare('SELECT binding_json FROM line_binding WHERE line_id=?').get(activeLineId);
     let rawActive=null;
     if(activeRow?.binding_json){try{rawActive=JSON.parse(activeRow.binding_json);}catch{}}

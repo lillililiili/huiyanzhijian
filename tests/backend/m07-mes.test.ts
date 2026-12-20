@@ -31,6 +31,7 @@ function testDatabase(connection: string) {
   return url.toString();
 }
 const env = {
+  MES_MOCK_RECEIVER: 'on',
   ...process.env,
   ...local,
   DATABASE_URL: testDatabase(local.DATABASE_URL),

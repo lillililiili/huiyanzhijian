@@ -21,6 +21,7 @@ const access = JSON.parse(readFileSync(resolve(root, 'runtime/b1/access.json'), 
 
 const name = 'hy_pipeline_test_' + Date.now();
 const env = {
+  MES_MOCK_RECEIVER: 'on',
   ...process.env,
   ...local,
   DATABASE_URL: local.DATABASE_URL.replace('/huiyan_b1', '/' + name),

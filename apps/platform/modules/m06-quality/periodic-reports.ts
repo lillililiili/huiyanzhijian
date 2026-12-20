@@ -4,7 +4,7 @@ import {sha} from '../../infrastructure/canonical';
 import {requireValue} from '../../infrastructure/errors';
 import {allow,IdentityApi,type Actor} from '../m00-identity/api';
 import {reportContext,taskOrderReportContext} from '../m02-tasks/reporting-api';
-import {reportMeasurements,reportFailedRecordIds} from '../m04-measurements/reporting-api';
+import {reportMeasurements,reportFailedRecordIds,reportTaskIds} from '../m04-measurements/reporting-api';
 import {alarmDispositionByRecord} from '../m05-alarms/reporting-api';
 import {reportScope,reportPresentation} from './report-scope';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
@@ -15,7 +15,8 @@ export class PeriodicReports {
  private async collect(db:PoolClient,actor:Actor,input:any){
   const scope=reportScope(input),presentation=reportPresentation(input.presentation);
   const whole=scope.kind==='WORK_ORDER'||scope.kind==='TASK_ORDER';
-  const context:any=scope.kind==='TASK_ORDER'?await taskOrderReportContext(db,actor.factory,(scope as any).line_id,scope.environment):await reportContext(db,actor.factory,scope.order_id,scope.environment);
+  const periodTasks=!whole&&scope.from&&scope.to?await reportTaskIds(db,actor.factory,{from:scope.from,to:scope.to}):undefined;
+  const context:any=scope.kind==='TASK_ORDER'?await taskOrderReportContext(db,actor.factory,(scope as any).line_id,scope.environment):await reportContext(db,actor.factory,scope.order_id,scope.environment,periodTasks);
   if(scope.kind==='WORK_ORDER')scope.label=`${context.orders[0].external_code} · 全周期`;
   const values=await reportMeasurements(db,actor.factory,context.tasks.map((t:any)=>t.id),scope);
   const found=new Set(values.taskStats.map(t=>t.task_id));

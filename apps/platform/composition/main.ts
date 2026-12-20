@@ -1,6 +1,6 @@
 import {PeriodicReports} from '../modules/m06-quality/periodic-reports';
 import {parseMetricScope,withMetricScope,currentDeviceMetricScope,filterCatalogPayload} from '../infrastructure/metric-scope';
-import {deviceRateBucket,ipRateBucket} from '../infrastructure/device-rate';
+import {clientAddress,fromTrustedProxy,deviceRateBucket,ipRateBucket,LIMITS} from '../infrastructure/device-rate';
 import {newLogContext,withLogContext,currentLogContext,setLogActor,setLogInput,logEvent,requestLevel,requestEvent} from '../infrastructure/structured-log';
 import {assertDatabaseViews,DatabaseReadinessError} from '../infrastructure/database-readiness';
 import {ovalityTimeseries} from '../modules/m04-measurements/timeseries';
@@ -38,12 +38,14 @@ import {OdmAutoBinding} from '../modules/m02-tasks/odm-auto';
 import {MeasurementApi} from '../modules/m04-measurements/api';
 import {parseEvidenceRequest} from '../modules/m04-measurements/evidence';
 import {MeasurementImportService} from '../modules/m04-measurements/import';
+import {MeasurementRetention} from '../modules/m04-measurements/retention';
 const BINARY_RESPONSE_SENT=Symbol('BINARY_RESPONSE_SENT');
 const identity=new IdentityApi(),catalog=new CatalogApi(),rules=new RuleApi(),tasks=new TaskApi(identity,catalog,rules),measurements=new MeasurementApi(identity,catalog,tasks,rules);
 const ruleManagement=new RuleManagement(identity,catalog,rules);
 const productionQueries=new ProductionQueries();
 const adminApi=new AdminApi(identity);
 const edgeSynchronization=new EdgeSynchronization(identity,adminApi,catalog);
+const measurementRetention=new MeasurementRetention(identity);
 const catalogManagement=new CatalogManagement(identity,catalog);
 const associations=new TaskAssociations(tasks,identity,catalog,rules);
 const production=new ProductionApi(tasks,identity,catalog,rules);
@@ -74,8 +76,26 @@ async function finalizeEndedTask(factory:string,endedTaskId:string|null|undefine
 }
 function summaryFor(id:string,rows:any[]){return rows.find(r=>r.task_id===id)||{task_id:id,total:0,valid:0,invalid:0,passed:0,failed:0,unevaluated:0,quarantined:0,first_sample_at:null,latest_sample_at:null,minimum:null,maximum:null,mean:null,unit:null};}
 const rates=new Map<string,{count:number;until:number}>();
+// FT01: wrong passwords lock only the account they were typed for, for a short window.
+const loginFailures=new Map<string,{count:number;until:number}>();
+async function loginWithLockout(username:string,password:string,requestId:string){
+ const key=username.trim().toLowerCase(),now=Date.now();
+ for(const [k,v] of loginFailures)if(v.until<now)loginFailures.delete(k);
+ const seen=loginFailures.get(key);
+ if(seen&&seen.count>=LIMITS.loginFailuresPerAccount){
+  const minutes=Math.max(1,Math.ceil((seen.until-now)/60000));
+  throw new ApiError(429,'LOGIN_LOCKED',`这个账号密码输错次数太多，请 ${minutes} 分钟后再试`);
+ }
+ try{const result=await identity.login(username,password,requestId);loginFailures.delete(key);return result;}
+ catch(e:any){
+  if(e?.status===401||e?.code==='AUTH_REQUIRED'){const v=loginFailures.get(key)??{count:0,until:now+LIMITS.loginFailureWindowMs};v.count++;loginFailures.set(key,v);}
+  throw e;
+ }
+}
 function rate(key:string,limit:number){const now=Date.now();if(rates.size>10000)for(const [k,v] of rates)if(v.until<now)rates.delete(k);let v=rates.get(key);if(!v||v.until<now){v={count:0,until:now+60000};rates.set(key,v);}requireValue(++v.count<=limit,'RATE_LIMITED','请求过于频繁，请稍后重试',429);}
-const cookieOptions={httpOnly:true,sameSite:'strict' as const,secure:process.env.COOKIE_SECURE==='true',path:'/api/v1',maxAge:8*3600000};
+const cookieBase={httpOnly:true,sameSite:'strict' as const,path:'/api/v1',maxAge:8*3600000};
+/** 经 https 访问时（nginx 转来 X-Forwarded-Proto: https，或 COOKIE_SECURE=true）登录凭证只走加密连接。 */
+function cookieOptionsFor(req:Request){return {...cookieBase,secure:process.env.COOKIE_SECURE==='true'||(process.env.COOKIE_SECURE!=='false'&&req.headers['x-forwarded-proto']==='https'&&fromTrustedProxy(req.socket.remoteAddress))};}
 function cookie(req:Request,name:string){return req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith(name+'='))?.slice(name.length+1)||'';}
 async function body(req:Request){if(['GET','HEAD'].includes(req.method))return undefined;requireValue(!req.headers['content-encoding'],'MEDIA_TYPE_UNSUPPORTED','不支持压缩请求',415);requireValue(req.headers['content-type']?.split(';')[0]==='application/json','MEDIA_TYPE_UNSUPPORTED','请求必须使用application/json',415);let size=0;const chunks:Buffer[]=[];for await(const chunk of req){size+=chunk.length;requireValue(size<=1048576,'PAYLOAD_TOO_LARGE','请求体超过1MiB',413);chunks.push(Buffer.from(chunk));}return parseJson(Buffer.concat(chunks).toString('utf8'));}
 function page(req:Request){const limit=Number(req.query.limit||50);requireValue(Number.isInteger(limit)&&limit>0&&limit<=100);const after=String(req.query.after_id||'');requireValue(after===''||idPattern.test(after));return {limit,after};}
@@ -101,18 +121,21 @@ class ApiController{
     requireValue(path.startsWith('/api/v1/'),'RESOURCE_NOT_FOUND','接口不存在',404);
     const bearer=req.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
     const deviceRequest=Boolean(bearer)&&path!=='/api/v1/auth/login'&&path!=='/api/v1/mes/mock-receiver';
-    rate(ipRateBucket(req.ip||'unknown',method,path,req.query.export,deviceRequest),600);
+    const address=clientAddress(req.socket.remoteAddress,req.headers['x-real-ip']);
+    rate(ipRateBucket(address,method,path,req.query.export,deviceRequest),deviceRequest?600:LIMITS.ipInteractive);
     if(path==='/api/v1/mes/mock-receiver'&&method==='POST'){
+     requireValue(process.env.MES_MOCK_RECEIVER==='on','RESOURCE_NOT_FOUND','接口不存在',404);
      data=mes.mockReceiver(await body(req),req.headers);
     }else if(path==='/api/v1/auth/login'&&method==='POST'){
-     rate('login:'+req.ip,15);const b=await body(req);object(b,['username','password']);textField(b.username);textField(b.password,256);const login=await identity.login(b.username,b.password,requestId);res.cookie('hy_session',login.token,cookieOptions);res.cookie('hy_csrf',login.csrf,{...cookieOptions,httpOnly:false});data={user:login.user,csrf_token:login.csrf};setLogActor({id:login.user.id,kind:'USER',factory:login.user.factory_id});
+     rate('login:'+address,LIMITS.loginPerAddress);const b=await body(req);object(b,['username','password']);textField(b.username);textField(b.password,256);const login=await loginWithLockout(b.username,b.password,requestId);const cookieOptions=cookieOptionsFor(req);res.cookie('hy_session',login.token,cookieOptions);res.cookie('hy_csrf',login.csrf,{...cookieOptions,httpOnly:false});data={user:login.user,csrf_token:login.csrf};setLogActor({id:login.user.id,kind:'USER',factory:login.user.factory_id});
     }else{
-     const actor:Actor=bearer?await identity.device(bearer):await identity.person(cookie(req,'hy_session'));const ctx={actor,requestId};
+     const actor:Actor=bearer?await identity.device(bearer):await identity.person(cookie(req,'hy_session'));const ctx={actor,requestId};if(actor.kind==='USER'&&!(method==='GET'&&path==='/api/v1/measurements'&&req.query.export==='1'))rate('user:'+actor.id,LIMITS.userInteractive);
      logActor=actor;setLogActor(actor);setLogInput(undefined,req.query,path);
      if(actor.kind==='USER'&& !['GET','HEAD'].includes(method))identity.csrf(actor,String(req.headers['x-csrf-token']||''));
      const isEvidenceUpload=(path==='/api/v1/evidence'||path==='/api/v1/device-evidence')&&method==='POST';const b=isEvidenceUpload?undefined:await body(req);if(actor.kind==='DEVICE'&&!isEvidenceUpload)rate(deviceRateBucket(actor.id,actor.devices,path,b),120);const key=String(req.headers['idempotency-key']||''),version=String(req.headers['if-match']||'');const p=page(req);if(!isEvidenceUpload)setLogInput(b,req.query,path);
      if(isEvidenceUpload){allow(actor,'device:ingest','DEVICE');const parsed=await parseEvidenceRequest(req);setLogInput(parsed.metadata,req.query,path);rate('evidence:'+deviceRateBucket(actor.id,actor.devices,path,parsed.metadata),600);data=await measurements.uploadEvidence(ctx,parsed);}else if(path==='/api/v1/auth/me'&&method==='GET'){requireValue(actor.kind==='USER','ACCESS_DENIED','需要人员身份',403);const csrf=cookie(req,'hy_csrf');identity.csrf(actor,csrf);data={user:await identity.profile(actor),csrf_token:csrf};}
-     else if(path==='/api/v1/auth/logout'&&method==='POST'){allow(actor,'data:read','USER');data=await identity.logout(ctx);res.clearCookie('hy_session',cookieOptions);res.clearCookie('hy_csrf',{...cookieOptions,httpOnly:false});}
+     else if(path==='/api/v1/auth/logout'&&method==='POST'){allow(actor,'data:read','USER');data=await identity.logout(ctx);const cookieOptions=cookieOptionsFor(req);res.clearCookie('hy_session',cookieOptions);res.clearCookie('hy_csrf',{...cookieOptions,httpOnly:false});}
+     else if(path==='/api/v1/auth/password'&&method==='POST'){allow(actor,'data:read','USER');object(b,['current_password','new_password']);data=await identity.changeOwnPassword(ctx,b.current_password,b.new_password);}
      else if(path==='/api/v1/ingestion/profile'&&method==='GET'){allow(actor,'device:ingest','DEVICE');data=await measurements.profile(actor);}
      else if(path==='/api/v1/simulator/catalog'&&method==='GET'){
       allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此查询',403);
@@ -455,5 +478,5 @@ class ApiController{
  }
 }
 @Module({controllers:[ApiController]})class AppModule{}
-async function main(){requireValue(process.env.DATABASE_URL&&process.env.CURSOR_SECRET,'CONFIG_INVALID','数据库和游标签名配置缺失');await assertDatabaseViews(pool);const app=await NestFactory.create(AppModule,{bodyParser:false,logger:['error','warn']});app.enableShutdownHooks();await app.listen(Number(process.env.PORT||4192),process.env.BIND_HOST||'127.0.0.1');edgeSynchronization.start();await logEvent('API_READY','INFO');}
+async function main(){requireValue(process.env.DATABASE_URL&&process.env.CURSOR_SECRET,'CONFIG_INVALID','数据库和游标签名配置缺失');await assertDatabaseViews(pool);const app=await NestFactory.create(AppModule,{bodyParser:false,logger:['error','warn']});app.enableShutdownHooks();(app.getHttpAdapter().getInstance() as any).disable?.('x-powered-by');await app.listen(Number(process.env.PORT||4192),process.env.BIND_HOST||'127.0.0.1');edgeSynchronization.start();measurementRetention.start();await logEvent('API_READY','INFO');}
 main().catch(async e=>{await logEvent('STARTUP_FAILED','ERROR',{error:e,code:e instanceof DatabaseReadinessError?e.code:'STARTUP_FAILED'});await pool.end();process.exitCode=1;});

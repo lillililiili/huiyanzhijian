@@ -82,6 +82,9 @@ function mapRecord(row,context,c){
     insist(typeof row.dataCreateTime==='string'&&/^\d{1,15}$/.test(row.dataCreateTime),'VENDOR_TIMESTAMP_INVALID');
     const ms=Number(row.dataCreateTime);insist(Number.isSafeInteger(ms)&&ms<=8640000000000000,'VENDOR_TIMESTAMP_INVALID');time=new Date(ms).toISOString();
   }else time=new Date(dateMillis(row.dataDate+' '+row.dataTime,c.timezoneOffsetMinutes)).toISOString();
+  // FT01: a device clock that runs fast or slow is corrected by the offset the collector measured.
+  const skew=Number.isSafeInteger(context.clock_offset_ms)?context.clock_offset_ms:0,deviceTime=time;
+  if(skew)time=new Date(Date.parse(time)-skew).toISOString();
   let value=null,reason=null,status='VALID';
   const scalar=c.metric===OVERLAP?row.buildPercent:row.buildWidth;
   if(scalar===null){
@@ -105,7 +108,7 @@ function mapRecord(row,context,c){
   for(const k of ['seat','buildWidth','coreSpeed',...(c.metric===OVERLAP?['angle','coreDiameter','controlStatus']:[])])if(typeof row[k]!=='number'||!Number.isFinite(row[k]))issues.push(k);
   // Auxiliary field gaps remain recorded in raw.data.field_issues without invalidating a valid measured scalar.
   // Supplier dates are retained verbatim even when clocks disagree. No synthetic image evidence.
-  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(c.metric===GAP?{process_width:processWidthMm}:{})}};
+  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(skew?{device_clock_offset_ms:skew,device_sample_time:deviceTime}:{}),...(c.metric===GAP?{process_width:processWidthMm}:{})}};
   return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:sourceQualityResult,method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};
 }
 function testConfig(metric){return {metric,environment:'SIMULATED',method:'POST',path:paths[metric],timezoneOffsetMinutes:480,percentScale:'PERCENT',gapUnit:'mm',sampleTimeField:'dataCreateTime',confirmed:false};}

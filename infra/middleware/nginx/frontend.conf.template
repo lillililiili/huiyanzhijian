@@ -4,12 +4,21 @@ server {
     root /usr/share/nginx/html;
     index index.html;
     charset utf-8;
+    server_tokens off;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "same-origin" always;
     location = /healthz {
         access_log off;
         default_type text/plain;
         return 200 "ok\n";
     }
-    location = /index.html { add_header Cache-Control "no-cache" always; }
+    location = /index.html {
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "same-origin" always;
+    }
     location /api/ {
         proxy_pass ${API_UPSTREAM};
         proxy_set_header Host $host;
@@ -17,6 +26,9 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 30s;
         add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "same-origin" always;
     }
     location / { try_files $uri $uri/ =404; }
 }

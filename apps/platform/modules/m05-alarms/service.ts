@@ -91,6 +91,8 @@ type Cluster = {
   lastSampleTime: Date;
   sampleCount: number;
   records: string[];
+  /** FT01: passing samples before the cluster's last point; a change means good cable lies in between. */
+  passBefore?: number;
 };
 
 /** 下限型指标（搭盖率、护套厚度）峰值取最小实测值，其余取最大值。 */
@@ -633,21 +635,34 @@ export class AlarmService {
   ) {
     allow(actor, 'alarms:write', 'USER');
 
-    const windowSeconds = options?.windowSeconds ?? 30;
-    const windowMeters = options?.windowMeters ?? 5.0;
+    // FT01: over-limit points join one alarm only when no passing sample lies between them,
+    // or when they are within 1 m (5 s without position) of each other.
+    const windowSeconds = options?.windowSeconds ?? 5;
+    const windowMeters = options?.windowMeters ?? 1.0;
 
     return transaction(async (tx) => {
+      const failTasks = taskId ? '$2::text' : `SELECT DISTINCT f.task_id FROM m04.measurement_evaluation fe
+          JOIN m04.measurement_record f ON f.id = fe.record_id
+          WHERE fe.version = 1 AND fe.quality_result <> 'PASS' AND fe.quality_result = 'FAIL' AND f.factory_id = $1`;
       const sql = `
+        WITH ordered AS (
+          SELECT r.id, count(*) FILTER (WHERE e.quality_result = 'PASS')
+                 OVER (PARTITION BY r.task_id ORDER BY r.sample_time, r.id) AS pass_before
+          FROM m04.measurement_record r
+          JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+          WHERE r.factory_id = $1 AND r.task_id IN (${failTasks})
+        )
         SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.sample_time, r.raw_payload,
-               v.metric_code, v.value, v.unit, t.spool_id, t.work_order_id
+               v.metric_code, v.value, v.unit, t.spool_id, t.work_order_id, o.pass_before::int AS pass_before
         FROM m04.measurement_record r
+        JOIN ordered o ON o.id = r.id
         JOIN m04.measurement_value v ON v.record_id = r.id
         JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
         LEFT JOIN m02.inspection_task t ON t.id = r.task_id
         WHERE r.factory_id = $1
-          AND e.quality_result = 'FAIL'
+          AND e.quality_result <> 'PASS' AND e.quality_result = 'FAIL'
           ${taskId ? 'AND r.task_id = $2' : ''}
-        ORDER BY r.device_id, r.task_id, v.metric_code, r.position_m ASC NULLS LAST, r.sample_time ASC
+        ORDER BY r.device_id, r.task_id, v.metric_code, r.sample_time ASC, r.id ASC
       `;
 
       const values = taskId ? [actor.factory, taskId] : [actor.factory];
@@ -671,13 +686,14 @@ export class AlarmService {
           const c = clusters[i];
           if (c.deviceId === pt.device_id && c.taskId === pt.task_id && c.metricCode === pt.metric_code) {
             // 判定米数或时间窗口防抖
-            const posDiff = (posDec !== null && c.endPos !== null) ? posDec.minus(c.endPos).abs().toNumber() : 0;
             const timeDiffSec = Math.abs(ptTime.getTime() - c.lastSampleTime.getTime()) / 1000;
-
-            if (posDiff <= windowMeters || timeDiffSec <= windowSeconds) {
+            const near = posDec !== null && c.endPos !== null
+              ? posDec.minus(c.endPos).abs().toNumber() <= windowMeters
+              : timeDiffSec <= windowSeconds;
+            if (c.passBefore === Number(pt.pass_before) || near) {
               targetCluster = c;
-              break;
             }
+            break;
           }
         }
 
@@ -686,6 +702,7 @@ export class AlarmService {
           targetCluster.sampleCount += 1;
           targetCluster.records.push(pt.id);
           targetCluster.lastSampleTime = ptTime;
+          targetCluster.passBefore = Number(pt.pass_before);
           if (posDec !== null) {
             if (targetCluster.startPos === null || posDec.lt(targetCluster.startPos)) {
               targetCluster.startPos = posDec;
@@ -716,6 +733,7 @@ export class AlarmService {
             lastSampleTime: ptTime,
             sampleCount: 1,
             records: [pt.id],
+            passBefore: Number(pt.pass_before),
           });
         }
       }
@@ -735,7 +753,15 @@ export class AlarmService {
         );
 
         if (existing.rowCount === 0) {
-          await this.insertAlarm(tx, actor.factory, baseKey, cl);
+          // FT01: points already in an earlier alarm of this task (made under the old grouping) stay there.
+          const taken = new Set((await tx.query(
+            `SELECT trigger_snapshot FROM m05.alarm_event
+             WHERE factory_id = $1 AND device_id = $2 AND left(source_alarm_key, length($3)) = $3`,
+            [actor.factory, cl.deviceId, `ALARM:${groupKey}`]
+          )).rows.flatMap((row: any) => snapshotRecords(row)));
+          const freshPoints = cl.records.filter((id) => !taken.has(id)).map((id) => pointById.get(id)).filter(Boolean);
+          if (!freshPoints.length) continue;
+          await this.insertAlarm(tx, actor.factory, baseKey, freshPoints.length === cl.records.length ? cl : clusterFromPoints(cl, freshPoints));
           createdCount++;
           continue;
         }

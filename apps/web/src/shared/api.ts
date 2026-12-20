@@ -103,7 +103,7 @@ export class ApiClient {
     return items;
   }
 }
-export interface Page<T> { items: T[]; total?: number; has_more: boolean; next_cursor: string | null; as_of?: string; scope?: {root_id:string;task_count:number;scope_hash:string;members:Spool[]} | null }
+export interface Page<T> { items: T[]; total?: number; total_capped?: boolean; has_more: boolean; next_cursor: string | null; as_of?: string; scope?: {root_id:string;task_count:number;scope_hash:string;members:Spool[]} | null }
 export interface Person { id: string; name: string; username: string; factory_id: string; permissions: string[] }
 export interface WorkOrder { specification_ids?: string[]; id: string; external_code: string; specification_id: string; source_system?: string; created_at: string }
 export interface Spool { specification_id?: string; id: string; spool_code: string; work_order_id: string; version?: string; canonical_spool_id?: string | null; created_at: string }

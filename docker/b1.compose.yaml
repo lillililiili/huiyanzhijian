@@ -34,9 +34,15 @@ services:
       OVALITY_EDGE_TOKEN: ${OVALITY_EDGE_TOKEN:-}
       EDGE_SYNC_TARGETS_FILE: /run/huiyan-edge-sync/targets.json
       EVIDENCE_STORAGE_DIR: /var/lib/huiyan/evidence
+      # FT01: requests arrive through the bundled nginx on the docker network.
+      TRUSTED_PROXY: private
+      # FT01: days of measurement detail kept online; older days go to gzip CSV archives first.
+      MEASUREMENT_RETENTION_DAYS: ${MEASUREMENT_RETENTION_DAYS:-365}
+      MEASUREMENT_ARCHIVE_DIR: /var/lib/huiyan/archive
     volumes:
       - ../runtime/edge-sync:/run/huiyan-edge-sync:ro
       - b1-evidence:/var/lib/huiyan/evidence
+      - b1-archive:/var/lib/huiyan/archive
     ports: ["127.0.0.1:4192:4192"]
     depends_on:
       database: {condition: service_healthy}
@@ -66,3 +72,4 @@ volumes:
   b1-database:
   b1-simulator:
   b1-evidence:
+  b1-archive:

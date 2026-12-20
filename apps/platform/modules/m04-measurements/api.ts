@@ -17,6 +17,8 @@ import {TaskApi} from '../m02-tasks/api';
 import {RuleApi,units,unapproved,buildWireGapDeviceRuleSnapshot,normalizeWireGapProcessWidthMm} from '../m03-rules/api';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
 type ResolveAlarmRecords=(db:Pick<PoolClient,'query'>,actor:Actor,id:string)=>Promise<{task_id:string;record_ids:string[]}>;
+/** FT01: history counts stop here; the page shows “超过 10000 条”. */
+export const TOTAL_CAP=10000;
 export const limits={measurements_per_batch:500,alarms_per_batch:100,json_body_bytes:1048576,evidence_bytes:8388608,heartbeat_interval_seconds:10,offline_after_seconds:30,heartbeat_max_age_seconds:15,clock_skew_seconds:5};
 function uint(v:string|null){return v===null||BigInt(v)<=18446744073709551615n;}
 function rawValid(v:any,depth=0):boolean {if(depth>8)return false;if(typeof v==='number')return Number.isSafeInteger(v);if(v&&typeof v==='object'){if(!Array.isArray(v)&&Object.keys(v).length>128)return false;return Object.values(v).every(x=>rawValid(x,depth+1));}return true;}
@@ -305,7 +307,7 @@ export class MeasurementApi{
   const secret=process.env.CURSOR_SECRET;requireValue(secret,'DEPENDENCY_UNAVAILABLE','缺少游标签名配置',503);
   const sign=(s:string)=>createHmac('sha256',secret).update(s).digest('base64url');
   let upper:string,after='0',asOf:string,total:number|undefined;
-  let inflight:string[]=[];
+  let inflight:string[]=[],capped=false;
   if(params.cursor){
    try{
     const [s,h,...extra]=params.cursor.split('.');
@@ -313,7 +315,7 @@ export class MeasurementApi{
     const c=JSON.parse(Buffer.from(s,'base64url').toString());
     requireValue(c.filter===filterHash&&/^\d+$/.test(c.upper)&&/^\d+$/.test(c.after));
     requireValue(c.total===undefined||(Number.isSafeInteger(c.total)&&c.total>=0));
-    upper=c.upper;after=c.after;asOf=c.as_of;total=c.total;inflight=c.inflight??[];
+    upper=c.upper;after=c.after;asOf=c.as_of;total=c.total;inflight=c.inflight??[];capped=c.capped===true;
    }catch{throw new ApiError(400,'REQUEST_INVALID','查询范围已变化，请刷新');}
   }else{
    // Device transactions can commit out of sequence. Keep rows written by
@@ -337,6 +339,13 @@ export class MeasurementApi{
     }
    }
   }
+  // FT01: a time filter maps to an ingest range first, so the newest-first scan starts inside the period.
+  let ingestRange:[string,string]|null=null;
+  if(filter.from||filter.to){
+   const b=(await db.query(`SELECT min(ingest_order+0)::text lo,max(ingest_order+0)::text hi FROM m04.measurement_record
+    WHERE factory_id=$1 AND ($2::timestamptz IS NULL OR sample_time >= $2) AND ($3::timestamptz IS NULL OR sample_time < $3)`,[actor.factory,filter.from,filter.to])).rows[0];
+   if(b)ingestRange=[b.lo??'1',b.hi??'0'];
+  }
   const relation=`FROM m04.measurement_record r
    JOIN m04.measurement_value v ON v.record_id=r.id
    JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1
@@ -347,14 +356,16 @@ export class MeasurementApi{
    AND ($7::timestamptz IS NULL OR r.sample_time >= $7) AND ($8::timestamptz IS NULL OR r.sample_time < $8)
    AND ($9::text IS NULL OR e.quality_result=$9) AND ($10::text IS NULL OR r.data_environment=$10)
    AND ($11::text IS NULL OR r.data_status=$11) AND ($12::text IS NULL OR r.receipt_status=$12)
-   AND ($13::text[] IS NULL OR v.metric_code=ANY($13)) AND ($14::text[] IS NULL OR r.id=ANY($14))`;
+   AND ($13::text[] IS NULL OR v.metric_code=ANY($13)) AND ($14::text[] IS NULL OR r.id=ANY($14))${ingestRange?` AND r.ingest_order BETWEEN ${BigInt(ingestRange[0])} AND ${BigInt(ingestRange[1])}`:''}`;
   const args=[actor.factory,upper,filter.device,filter.task,filter.metric,filter.tasks,filter.from,
    filter.to,filter.quality,filter.environment,filter.validity,filter.receipt,metricScope,members];
   // Filtered counts are computed once. Bound the parallel hash memory of the
   // fallback join to this transaction; concurrent pages share no global setting.
   if(total===undefined){
    await db.query('SET LOCAL max_parallel_workers_per_gather = 0');
-   total=Number((await db.query(`SELECT count(*)::int AS total ${relation}`,args)).rows[0].total);
+   // FT01: counting every sample of months of data takes minutes; stop at the cap and say "more than".
+   total=Number((await db.query(`SELECT count(*)::int AS total FROM (SELECT 1 ${relation} LIMIT ${TOTAL_CAP+1}) counted`,args)).rows[0].total);
+   if(total>TOTAL_CAP){total=TOTAL_CAP;capped=true;}
   }
   const desc=filter.order==='desc';
   const rows=(await db.query(`SELECT r.id,r.task_id,r.device_id,r.source_record_key,r.data_environment,
@@ -368,10 +379,10 @@ export class MeasurementApi{
   for(const item of items){item.business_context=contexts.find(c=>c.task_id===item.task_id)||null;if(item.metric_code==='OVALITY')item.ovality_telemetry=extractOvalityTelemetry(item.raw_payload);}
   let cursor=null;
   if(more){
-   const s=Buffer.from(JSON.stringify({filter:filterHash,upper,total,inflight,after:items.at(-1).ingest_order,as_of:asOf})).toString('base64url');
+   const s=Buffer.from(JSON.stringify({filter:filterHash,upper,total,inflight,after:items.at(-1).ingest_order,as_of:asOf,...(capped?{capped:true}:{})})).toString('base64url');
    cursor=s+'.'+sign(s);
   }
-  return {items,total,has_more:more,next_cursor:cursor,as_of:asOf,scope:scope?{root_id:scope.root_id,members:scope.members,task_count:scope.tasks.length,scope_hash:scope.scope_hash}:null};
+  return {items,total,...(capped?{total_capped:true}:{}),has_more:more,next_cursor:cursor,as_of:asOf,scope:scope?{root_id:scope.root_id,members:scope.members,task_count:scope.tasks.length,scope_hash:scope.scope_hash}:null};
  }
  async simulationSampledTasks(actor:Actor,db:Pick<PoolClient,'query'>=pool){
   allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此操作',403);

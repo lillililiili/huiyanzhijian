@@ -10,6 +10,19 @@ export type Actor={id:string;kind:'USER'|'DEVICE';factory:string;permissions:str
 export type Context={actor:Actor;requestId:string};
 export async function passwordHash(password:string){const salt=randomBytes(16).toString('hex');const hash=await scrypt(password,salt,64) as Buffer;return salt+':'+hash.toString('hex');}
 async function checkPassword(password:string,stored:string){const [salt,value]=stored.split(':');const hash=await scrypt(password,salt,64) as Buffer;const target=Buffer.from(value,'hex');return target.length===hash.length&&timingSafeEqual(target,hash);}
+const COMMON_WORDS=['password','passw0rd','admin','qwerty','asdf','zxcv','abc123','abcd1234','welcome','letmein','iloveyou','huiyan','123456','111111','888888','666666','000000','1q2w3e','qazwsx','test'];
+/** 密码规则：12～128位，含字母和数字，不含账号名，不能是常见弱密码或同一字符/连续字符反复。返回问题说明，合格返回空。 */
+export function passwordProblem(value:unknown,login?:string|null):string{
+ if(typeof value!=='string'||value.length<12||value.length>128||!/[a-zA-Z]/.test(value)||!/\d/.test(value))return '密码须12～128位，包含字母和数字';
+ const lower=value.toLowerCase();
+ if(login&&login.length>=3&&lower.includes(login.toLowerCase()))return '密码不能包含账号名';
+ if(new Set(lower).size<5)return '密码太简单：用到的不同字符至少5个';
+ if(/(.)\1{3,}/.test(lower))return '密码太简单：不能有同一字符连续4次';
+ const core=lower.replace(/[^a-z]/g,'');
+ if(COMMON_WORDS.some(w=>{const c=w.replace(/[^a-z]/g,'');return c.length>=4&&(core===c||core===c.repeat(2));})||(core.length<=2&&/^(\d)\1*$|^(?:0123456789|1234567890|9876543210)/.test(lower.replace(/[^0-9]/g,''))))return '密码太常见，容易被猜中';
+ if(/(0123|1234|2345|3456|4567|5678|6789|abcd|bcde|qwer|asdf)/.test(lower)&&new Set(lower.replace(/[^a-z0-9]/g,'')).size<9)return '密码太简单：不要用连续的数字或字母';
+ return '';
+}
 export function allow(actor:Actor,permission:string,kind?:Actor['kind']){if((kind&&actor.kind!==kind)||!actor.permissions.includes(permission))throw new ApiError(403,'ACCESS_DENIED','当前身份无此操作权限');}
 export function deviceScope(actor:Actor,deviceId:string,environment?:string){allow(actor,'device:ingest','DEVICE');if(!actor.devices.includes(deviceId)||(environment!==undefined&&actor.environment!==environment))throw new ApiError(403,'SOURCE_NOT_ALLOWED','设备或来源环境超出凭据范围');}
 export class IdentityApi{
@@ -41,6 +54,19 @@ export class IdentityApi{
   const creds=await db.query('SELECT id::text AS id,device_ids FROM m00.access_credential WHERE id::text=ANY($1::text[])',[lookup]);
   for(const c of creds.rows)if(!out[c.id])out[c.id]=`设备凭据（${Array.isArray(c.device_ids)&&c.device_ids.length?c.device_ids.join('、'):c.id}）`;
   return out;
+ }
+ async changeOwnPassword(ctx:Context,current:unknown,next:unknown){
+  requireValue(ctx.actor.kind==='USER','ACCESS_DENIED','需要人员身份',403);requireValue(typeof current==='string'&&current.length<=256&&typeof next==='string','VALIDATION_FAILED','请填写原密码和新密码');
+  const r=await pool.query('SELECT login_name,password_hash FROM m00.app_user WHERE id=$1',[ctx.actor.id]);const user=r.rows[0];
+  if(!user||!await checkPassword(current as string,user.password_hash)){await this.audit(ctx,'PASSWORD_CHANGE','USER',ctx.actor.id,{reason:'CURRENT_PASSWORD_WRONG'},pool,'FAILURE');throw new ApiError(400,'CURRENT_PASSWORD_WRONG','原密码不对');}
+  const problem=passwordProblem(next,user.login_name);if(problem)throw new ApiError(400,'PASSWORD_POLICY',problem);
+  requireValue(current!==next,'PASSWORD_POLICY','新密码不能和原密码一样');
+  const client=await pool.connect();try{await client.query('BEGIN');
+   await client.query('UPDATE m00.app_user SET password_hash=$2,version=version+1,updated_at=now() WHERE id=$1',[ctx.actor.id,await passwordHash(next as string)]);
+   await client.query('UPDATE m00.user_session SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2',[ctx.actor.id,ctx.actor.sessionHash]);
+   await this.audit(ctx,'PASSWORD_CHANGE','USER',ctx.actor.id,{credentials_changed:true},client);await client.query('COMMIT');
+  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+  return {changed:true};
  }
  async logout(ctx:Context){await pool.query('UPDATE m00.user_session SET revoked_at=now() WHERE token_hash=$1',[ctx.actor.sessionHash]);await this.audit(ctx,'LOGOUT','SESSION',null);return {logged_out:true};}
  async factories(actor:Actor){return (await pool.query('SELECT DISTINCT factory_id FROM m00.user_role WHERE user_id=$1',[actor.id])).rows.map(r=>r.factory_id);}

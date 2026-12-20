@@ -309,3 +309,14 @@ textarea {
   color: #294e7b;
   font-size: 13px;
 }
+
+.change-password {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--line, #e5e7eb);
+}
+.change-password h3 { margin: 0; font-size: 15px; }
+.change-password .muted { margin: 0; font-size: 13px; }
+.change-password .field { display: grid; grid-template-columns: 1fr; gap: 6px; align-items: stretch; }
