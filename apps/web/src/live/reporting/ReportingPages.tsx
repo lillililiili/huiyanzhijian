@@ -4,70 +4,53 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,time,conclusion,unit,missingScope,taskOrderSpecText,lineIdTooLong,LINE_ID_MAX} from './model';
+import {isWireGapOnlyMode} from '../../shared/metricScope';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
 type Props={api:ApiClient;user:Person;data:Workspace;params?:URLSearchParams;refresh?:()=>Promise<void>};
 const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
-
-/**
- * 查询失败时给用户看的话。查不到任务单是正常业务情况，直接说人话；
- * 其他业务提示去掉后面的请求编号，只有系统故障（5xx）才保留，方便报修。
- */
-export function queryErrorText(e:unknown,input:Pick<ScopeInput,'kind'>):string{
-  const err=e as Error&{status?:number;code?:string;requestId?:string};
-  if(err.code==='NOT_FOUND'&&input.kind==='TASK_ORDER')return '没有这个任务单的数据，请核对单号。';
-  const message=err.message||'查询失败，请重试';
-  return err.requestId&&err.status&&err.status<500?message.replace(`（请求 ${err.requestId}）`,''):message;
-}
+const showPagination=(pages:number)=>pages>1||!isWireGapOnlyMode();
 
 function initial(params?:URLSearchParams):ScopeInput{
   const kind=params?.get('kind') as Kind;
   return {
-    kind:kind in kinds?kind:'DAILY',
+    kind:workbenchKinds.includes(kind)?kind:'DAILY',
     anchor:params?.get('anchor')||today(),
-    order_id:params?.get('order_id')||'',
-    line_id:params?.get('line_id')||'',
+    order_id:'',
+    line_id:kind==='TASK_ORDER'?params?.get('line_id')||'':'',
     environment:'',
     presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}
   };
 }
 
-function Controls({value,onChange,onQuery,orders,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;orders:any[];busy:boolean}){
+function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;busy:boolean}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
   const missingOrder=missingScope(value);
-  const taskOrder=value.kind==='TASK_ORDER',tooLong=lineIdTooLong(value);
+  const taskOrder=value.kind==='TASK_ORDER';
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
-        {Object.entries(kinds).map(([key,label])=>(
-          <button key={key} type="button" disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key as Kind})}>{label}</button>
+        {workbenchKinds.map(key=>(
+          <button key={key} type="button" disabled={busy} className={value.kind===key?'active':''} onClick={()=>set({kind:key,line_id:key==='TASK_ORDER'?value.line_id:''})}>{kinds[key]}</button>
         ))}
       </div>
       <div className="rp-fields rp-filter-row">
         {taskOrder&&(
           <label>任务单号
-            {/* 不设 maxLength：粘贴超长单号时浏览器会悄悄截掉，查出来的是另一个单号。超长时明说。 */}
-            <input type="text" aria-label="任务单号" value={value.line_id||''} aria-invalid={tooLong||undefined} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
-            {tooLong?<small className="rp-bad" role="alert">任务单号最多 {LINE_ID_MAX} 个字，现在 {(value.line_id||'').trim().length} 个，请核对。</small>:<small>汇总该单号在各设备的检测</small>}
+            <input type="text" aria-label="任务单号" value={value.line_id||''} maxLength={128} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
+            <small>汇总该单号在各设备的检测</small>
           </label>
         )}
-        {value.kind!=='WORK_ORDER'&&!taskOrder&&(
+        {!taskOrder&&(
           <label>统计日期
             <input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/>
             <small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small>
           </label>
         )}
-        {!taskOrder&&<label>{value.kind==='WORK_ORDER'?'选择工单':'工单范围'}
-          <select aria-label="工单范围" value={value.order_id} disabled={busy} onChange={e=>set({order_id:e.target.value})}>
-            <option value="">{value.kind==='WORK_ORDER'?'请选择工单':'全部工单'}</option>
-            {orders.map(o=><option key={o.id} value={o.id}>{o.external_code}</option>)}
-          </select>
-          <small>{value.kind==='WORK_ORDER'?'汇总该工单全部线缆':'可选'}</small>
-        </label>}
         <div className="rp-query-slot">
-          <Button primary disabled={busy||missingOrder||tooLong} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
+          <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
         </div>
       </div>
     </div>
@@ -83,7 +66,7 @@ function Summary({s}:{s:Snapshot}){
     <>
       <div className="rp-kpis">
         {[
-          ['检测记录',num(t.total,0),`${s.tasks.length} 个任务 · ${s.spools.length} 根线缆`],
+          ['检测记录',num(t.total,0),reportTaskCountLabel(s)],
           ['已判定符合率',rate(t),`符合 ${num(t.passed,0)} / 已判定 ${num(t.passed+t.failed,0)}`],
           ['超限记录',num(t.failed,0),''],
           ['需核查记录',num(t.invalid+t.unevaluated,0),'无效、隔离或未判定']
@@ -96,12 +79,8 @@ function Summary({s}:{s:Snapshot}){
         <p>{conclusion(s)}</p>
         <small>{s.scope.label} · 截止 {time(s.captured_at)} · 按采样时间统计</small>
       </div>
-      {s.task_order&&(
-        <div className="rp-conclusion">
-          {/* 任务单号已在上一张卡片写过，这里只说规格。 */}
-          <strong>规格</strong>
-          <p>{taskOrderSpecText(s.task_order)}{s.task_order.specification_pending_tasks.length>0&&<> · <a href={`#tasks?q=${encodeURIComponent(s.task_order.line_id)}&spec_pending=true`}>去确认规格</a></>}</p>
-        </div>
+      {s.task_order?.line_id&&!s.scope.label?.includes(`任务单 ${s.task_order.line_id}`)&&(
+        <div className="rp-conclusion"><strong>任务单 {s.task_order.line_id}</strong></div>
       )}
     </>
   );
@@ -110,23 +89,22 @@ function Summary({s}:{s:Snapshot}){
 function Tables({s}:{s:Snapshot}){
   const [page,setPage]=useState(1);
   useEffect(()=>setPage(1),[s]);
+  if(isWireGapOnlyMode()&&s.scope.kind==='TASK_ORDER'&&s.tasks.length===1)return null;
   const rows=matrix(s),cols=Object.values(activeReportMetrics());
+  const pages=Math.max(1,Math.ceil(rows.length/10));
   return (
     <div className="rp-panel">
       <div className="rp-panel-head">
-        <h3>{cols.length===4?'线缆四项检测矩阵':'线缆检测结果矩阵'}</h3>
-        <small>{rows.length} 根线缆 · 每页 10 根</small>
+        <h3>任务单检测结果汇总</h3>
+        <small>{reportTaskCountLabel(s)}{showPagination(pages)&&' · 每页 10 项'}</small>
       </div>
       <div className="rp-scroll">
         <table>
-          <thead><tr><th>工单 / 盘号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead>
+          <thead><tr><th>任务单号</th>{cols.map(m=><th key={m}>{m}</th>)}</tr></thead>
           <tbody>
             {rows.slice((page-1)*10,page*10).map(r=>(
-              <tr key={r.spool.id}>
-                <td>
-                  <small>{s.orders.find(o=>o.id===r.spool.work_order_id)?.external_code}</small><br/>
-                  <a href={`#trace?spool=${encodeURIComponent(r.spool.id)}`}>{r.spool.spool_code}</a>
-                </td>
+              <tr key={r.id}>
+                <td><strong>{r.label}</strong></td>
                 {r.columns.map(c=>(
                   <td key={c.metric}>
                     <span className={c.failed?'rp-bad':c.other||!c.total?'rp-muted':'rp-good'}>{c.label}</span><br/>
@@ -138,12 +116,12 @@ function Tables({s}:{s:Snapshot}){
           </tbody>
         </table>
       </div>
-      {!rows.length&&<p>所选范围没有线缆记录。</p>}
-      <div className="rp-actions">
+      {!rows.length&&<p>所选范围没有检测任务记录。</p>}
+      {showPagination(pages)&&<div className="rp-actions">
         <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
-        <span>{page} / {Math.max(1,Math.ceil(rows.length/10))}</span>
-        <Button disabled={page*10>=rows.length} onClick={()=>setPage(page+1)}>下一页</Button>
-      </div>
+        <span>{page} / {pages}</span>
+        <Button disabled={page>=pages} onClick={()=>setPage(page+1)}>下一页</Button>
+      </div>}
     </div>
   );
 }
@@ -187,28 +165,20 @@ function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number
   return (
     <div className="rp-preview">
       <div className="rp-actions">
-        <strong>报告预览 · A4 共 {pages.length} 页</strong>
-        <Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>上一页</Button>
-        <select aria-label="预览页码" value={safePage} onChange={e=>setPage(+e.target.value)}>
-          {pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}
-        </select>
-        <Button disabled={safePage>=pages.length-1} onClick={()=>setPage(safePage+1)}>下一页</Button>
+        <strong>报告预览 · A4{showPagination(pages.length)&&` 共 ${pages.length} 页`}</strong>
+        {showPagination(pages.length)&&<>
+          <Button disabled={safePage===0} onClick={()=>setPage(safePage-1)}>上一页</Button>
+          <select aria-label="预览页码" value={safePage} onChange={e=>setPage(+e.target.value)}>
+            {pages.map((p,i)=><option key={i} value={i}>第 {i+1} 页 · {p.title}</option>)}
+          </select>
+          <Button disabled={safePage>=pages.length-1} onClick={()=>setPage(safePage+1)}>下一页</Button>
+        </>}
       </div>
       {error&&<p role="alert">{error}</p>}
       <div ref={host} className="rp-paper" role="img" aria-label={`报告第 ${safePage+1} 页`}/>
       <small>长图每 5 页一段，多段打包为 ZIP；超过 100 页的 PDF 自动分卷。</small>
     </div>
   );
-}
-
-function useOrders(api:ApiClient){
-  const [orders,setOrders]=useState<any[]>([]),[error,setError]=useState('');
-  useEffect(()=>{
-    let live=true;
-    void api.all<any>('/work-orders').then(r=>{if(live)setOrders(r);}).catch(e=>{if(live)setError(e.message);});
-    return()=>{live=false;};
-  },[api]);
-  return {orders,error};
 }
 
 export function ReportingReports({api,user,params}:Props){
@@ -235,7 +205,6 @@ export function ReportingReports({api,user,params}:Props){
 
   const key=useRef('');
   const autoQueried=useRef(false);
-  const {orders,error:orderError}=useOrders(api);
 
   useEffect(()=>{
     let live=true;
@@ -248,7 +217,7 @@ export function ReportingReports({api,user,params}:Props){
   },[api,page,filter,listTick,activeTab]);
 
   async function query(){
-    if(missingScope(input)||lineIdTooLong(input))return;
+    if(missingScope(input))return;
     setBusy(true);setError('');
     try{
       const next=await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000);
@@ -256,10 +225,8 @@ export function ReportingReports({api,user,params}:Props){
       setScopeVersion(v=>v+1);
       setScopeDirty(false);
     }catch(e){
-      setError(queryErrorText(e,input));
+      setError((e as Error).message);
       setSnapshot(null);
-      // 已经按这个范围查过了（只是没查到），不再提示“范围已改，请点查询统计”。
-      setScopeDirty(false);
     }finally{
       setBusy(false);
     }
@@ -267,14 +234,13 @@ export function ReportingReports({api,user,params}:Props){
 
   useEffect(()=>{
     if(activeTab!=='workbench'||autoQueried.current)return;
-    if(missingScope(input)||lineIdTooLong(input))return;
+    if(missingScope(input))return;
     autoQueried.current=true;
     void query();
   },[activeTab]);
 
   const onScopeChange=(next:ScopeInput)=>{
     setInput(next);
-    setError('');
     setScopeDirty(true);
     key.current='';
   };
@@ -314,9 +280,9 @@ export function ReportingReports({api,user,params}:Props){
     }
   }
 
-  const subtitle=activeCodes.length===4
-    ?'按周期、工单或任务单统计，生成报告。'
-    :`${Object.values(active).join('、')}：按周期、工单或任务单统计，生成报告。`;
+  const subtitle='按任务单或周期统计，生成质量报告。';
+  const archivePages=Math.max(1,Math.ceil(list.total/20));
+  const hasLegacy=showLegacy||legacy.length>0;
 
   return (
     <div className="rp">
@@ -342,16 +308,15 @@ export function ReportingReports({api,user,params}:Props){
         </button>
       </div>
 
-      {(error||orderError)&&<div className="rp-error" role="alert">{error||orderError}</div>}
+      {error&&<div className="rp-error" role="alert">{error}</div>}
 
       {activeTab==='workbench'?(
         <>
-          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} orders={orders} busy={busy}/>
+          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy}/>
           {missingScope(input)&&!snapshot&&(
-            <p className="rp-notice">{input.kind==='TASK_ORDER'?'请填写任务单号。':'请选择工单。'}</p>
+            <p className="rp-notice">请填写任务单号。</p>
           )}
-          {/* 没填单号、单号超长时已各有提示，不再叠一句“范围已改”。 */}
-          {scopeDirty&&!lineIdTooLong(input)&&!(missingScope(input)&&!snapshot)&&(
+          {scopeDirty&&(
             <p className="rp-notice">范围已改，请点“查询统计”。</p>
           )}
           {snapshot&&liveSnapshot&&(
@@ -474,12 +439,14 @@ export function ReportingReports({api,user,params}:Props){
               <Button onClick={()=>setActiveTab('workbench')}>前往统计与编制</Button>
             </div>
           )}
-          <div className="rp-actions">
-            <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
-            <span>{page} / {Math.max(1,Math.ceil(list.total/20))}</span>
-            <Button disabled={page*20>=list.total} onClick={()=>setPage(page+1)}>下一页</Button>
-            {(showLegacy||legacy.length>0)&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}
-          </div>
+          {(showPagination(archivePages)||hasLegacy)&&<div className="rp-actions">
+            {showPagination(archivePages)&&<>
+              <Button disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Button>
+              <span>{page} / {archivePages}</span>
+              <Button disabled={page>=archivePages} onClick={()=>setPage(page+1)}>下一页</Button>
+            </>}
+            {hasLegacy&&<Button onClick={()=>void history()}>{showLegacy?'收起旧版报告':'查看旧版归档'}</Button>}
+          </div>}
           {showLegacy&&(
             <div>
               {legacy.length?legacy.map(r=><p key={r.id}><a href={`#report?id=${r.id}`}>{r.report_code||r.id}</a> · {time(r.created_at)}</p>):<p>暂无旧版归档。</p>}
@@ -500,6 +467,7 @@ export function ReportingView(props:Props){
 
 function FrozenView({api,id}:{api:ApiClient;id:string}){
   const [s,setS]=useState<Snapshot|null>(null),[error,setError]=useState(''),[progress,setProgress]=useState('');
+  const pageCount=s?planPages(s).length:0;
   useEffect(()=>{
     let live=true;setS(null);
     void api.request<Snapshot>(`/reporting/reports/${encodeURIComponent(id)}`).then(r=>{if(live)setS(r);}).catch(e=>{if(live)setError(e.message);});
@@ -519,7 +487,7 @@ function FrozenView({api,id}:{api:ApiClient;id:string}){
         <>
           <div className="rp-conclusion">
             <strong>已归档 · {kinds[s.scope.kind]}</strong>
-            <p>{s.scope.label} · 生成于 {time(s.captured_at)} · 共 {planPages(s).length} 页</p>
+            <p>{s.scope.label} · 生成于 {time(s.captured_at)}{showPagination(pageCount)&&` · 共 ${pageCount} 页`}</p>
           </div>
           <Preview snapshot={s}/>
         </>

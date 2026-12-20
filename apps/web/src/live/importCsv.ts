@@ -23,7 +23,14 @@ export function parseCsv(text:string):string[][] {
  return rows;
 }
 export const instructionRow=(kind:ImportKind)=>['填写说明（不导入）',...kind.fields.map(f=>`${requirement(kind,f.label)}；${f.hint}`)];
+// The one-step task sheet has only business columns. Legacy sheets retain their explicit row-type column.
+const taskSheet=(kind?:ImportKind)=>kind?.id==='task'&&kind.fields.some(f=>f.label==='任务单号');
+const taskGuide=(kind:ImportKind)=>['填写说明（不导入）',...instructionRow(kind).slice(2)];
 export function importTemplate(kind:ImportKind):string {
+ if(taskSheet(kind))return csvText([
+  kind.fields.map(f=>f.label),taskGuide(kind),
+  kind.fields.map((f,i)=>i===0?'示例（导入前删除） '+f.example:f.example)
+ ]);
  return csvText([
   ['行类型',...kind.fields.map(f=>f.label)].map(h=>templateHeader(kind,h)),
   instructionRow(kind),
@@ -31,7 +38,11 @@ export function importTemplate(kind:ImportKind):string {
  ]);
 }
 export function readImportCsv(text:string,headers:string[],kind?:ImportKind):Record<string,string>[] {
- const [head,...rows]=parseCsv(text),h=head.map(normalizeHeader),expectedGuide=kind?Object.fromEntries(headers.map((k,i)=>[k,instructionRow(kind)[i]])):null;
+ const [head,...rows]=parseCsv(text),h=head.map(normalizeHeader);
+ const direct=taskSheet(kind)&&!h.includes('行类型');
+ if(direct)headers=headers.filter(k=>k!=='行类型');
+ const guide=kind?(direct?taskGuide(kind):instructionRow(kind)):[];
+ const expectedGuide=Object.fromEntries(headers.map((k,i)=>[k,guide[i]]));
  for(const label of h)if(h.filter(x=>x===label).length>1)throw Error(rowError(sourceLines.get(head)||1,label||'空表头','存在重复表头'));
  for(const label of headers)if(!h.includes(label))throw Error(rowError(sourceLines.get(head)||1,label,'缺少表头，请重新下载本类别模板'));
  for(const label of h)if(!headers.includes(label))throw Error(rowError(sourceLines.get(head)||1,label||'空表头','表头与本类模板不一致'));
@@ -41,7 +52,14 @@ export function readImportCsv(text:string,headers:string[],kind?:ImportKind):Rec
   try{
    if(r.length!==h.length)throw new ImportFieldError(r.length<h.length?h[r.length]:`第${h.length+1}列`,'列数不正确；不要删列，含逗号的内容须用英文双引号包围');
    const value=Object.fromEntries(h.map((k,c)=>[k,r[c].trim()]));
-   if(expectedGuide&&value['行类型']==='填写说明（不导入）'&&headers.every(k=>value[k]===expectedGuide[k]))continue;
+   // 升级前下载的规格模板只允许电压说明沿用旧文案，其他列仍须整行匹配。
+   if(kind&&headers.every(k=>value[k]===expectedGuide[k]||
+    (kind.id==='spec'&&k==='电压kV'&&value[k]==='必填；35～220，最多3位小数')))continue;
+   if(direct){
+    if(value['任务单号']==='填写说明（不导入）')throw new ImportFieldError('任务单号','填写说明行须保持原样或整行删除');
+    if(value['任务单号'].includes('示例（导入前删除）'))throw new ImportFieldError('任务单号','请删除示例整行并填写实际数据');
+    value['行类型']='数据';
+   }
    count++;
    if(value['行类型']!=='数据')throw new ImportFieldError('行类型','仍有示例或行类型错误：删除示例整行，正式行填写“数据”；填写说明行须保持原样');
    if(kind)validateImportRow(kind,value);

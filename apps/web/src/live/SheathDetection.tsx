@@ -2,7 +2,7 @@ import {TaskActivityPanel} from './ActivityStatus';
 import {RecordFilterSwitch} from './RecordFilterSwitch';
 import {startVisiblePolling} from '../shared/refreshPolicy';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {type ApiClient,type Task,type Measurement,measurementJudgment,labelTime,reasonDisplayLabel,specificationLabel} from './api';
+import {type ApiClient,type Task,type Measurement,taskOrderLabel,measurementJudgment,labelTime,reasonDisplayLabel} from './api';
 import {methodDisplayLabel} from './reporting/model';
 import {precisionHoverTitle} from '../shared/numericFormat';
 import {readTaskTrend} from './taskTrend';
@@ -47,14 +47,30 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
  const value=(r?:Measurement)=>r?formatMeasuredValue(r.sheath_result?.value):'—';
  const time=(s:string)=>labelTime(s);
  const pairText=(r:Measurement,k:string)=>{const raw=r.sheath_result?.pair?.[k];if(raw==null)return '—';if(k==='aMean'||k==='bMean')return formatMeasuredValue(String(raw));if(k==='delayMs')return compactDecimal(String(raw));if(k==='aAt'||k==='bAt')return labelTime(String(raw));return String(raw);};
+ const primaryOrderNo = taskOrderLabel(task);
+ const currentSpool = task.current_spool_code?.trim() || task.context_snapshot?.spool_code?.trim();
+ const currentOrder = task.current_order_code?.trim() || task.context_snapshot?.external_code?.trim();
+ const chosenOrderNo = taskOrderLabel(task, chosen?.business_context);
+ const chosenSpool = chosen?.business_context?.spool_code?.trim() || currentSpool;
  function exportCsv(){
   const deviceText=task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id;
-  const records=selected.map(r=>[r.id,task.task_code,task.current_spool_code||task.context_snapshot.spool_code,deviceText,labelTime(r.raw_payload.sample_time),labelTime(r.received_at),sheathAvailable(r)?formatMeasuredValue(r.sheath_result!.value):'','mm',sheathStatus(r),measurementJudgment(r),reasonDisplayLabel(r.sheath_result?.reason||'未携带配对'),pairText(r,'aMean')==='—'?'':pairText(r,'aMean'),pairText(r,'bMean')==='—'?'':pairText(r,'bMean'),pairText(r,'aAt')==='—'?'':pairText(r,'aAt'),pairText(r,'bAt')==='—'?'':pairText(r,'bAt'),pairText(r,'delayMs')==='—'?'':pairText(r,'delayMs'),pairText(r,'syncRevision')==='—'?'':pairText(r,'syncRevision'),r.sheath_result?.method?methodDisplayLabel(r.sheath_result.method):'',r.sheath_result?.validation_version||'',asOf?labelTime(asOf):'']);
-  downloadFile(`护套厚度-${task.task_code}.csv`,'\uFEFF'+[['记录ID','任务编号','盘号','设备','采样时间（北京时间）','接收时间（北京时间）','核对厚度','单位','配对状态','判定','原因','A均径mm','B均径mm','A采样时间（北京时间）','B采样时间（北京时间）','补偿ms','配置版本','方法','核对版本','快照截止（北京时间）'],...records].map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
+  const records = selected.map(r => {
+    const orderNo = taskOrderLabel(task, r.business_context);
+    const spool = r.business_context?.spool_code?.trim() || currentSpool;
+    return [r.id, orderNo, spool === orderNo ? "同任务单" : spool, deviceText,labelTime(r.raw_payload.sample_time),labelTime(r.received_at),sheathAvailable(r)?formatMeasuredValue(r.sheath_result!.value):'','mm',sheathStatus(r),measurementJudgment(r),reasonDisplayLabel(r.sheath_result?.reason||'未携带配对'),pairText(r,'aMean')==='—'?'':pairText(r,'aMean'),pairText(r,'bMean')==='—'?'':pairText(r,'bMean'),pairText(r,'aAt')==='—'?'':pairText(r,'aAt'),pairText(r,'bAt')==='—'?'':pairText(r,'bAt'),pairText(r,'delayMs')==='—'?'':pairText(r,'delayMs'),pairText(r,'syncRevision')==='—'?'':pairText(r,'syncRevision'),r.sheath_result?.method?methodDisplayLabel(r.sheath_result.method):'',r.sheath_result?.validation_version||'',asOf?labelTime(asOf):''];
+  });
+  downloadFile(`护套厚度-${primaryOrderNo}.csv`,'\uFEFF'+[['记录ID','任务单号','盘号','设备','采样时间（北京时间）','接收时间（北京时间）','核对厚度','单位','配对状态','判定','原因','A均径mm','B均径mm','A采样时间（北京时间）','B采样时间（北京时间）','补偿ms','配置版本','方法','核对版本','快照截止（北京时间）'],...records].map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8');
  }
  return <>
   <div className="detection-overview">
-   <section className="review-context" aria-label="任务与生产信息"><div className="review-context-heading"><div><span>检测任务</span><strong>{task.task_code}</strong></div><div className="review-context-badges"><TaskActivityPanel api={api} task={task} compact/></div></div><dl className="review-context-facts"><div><dt>当前盘号</dt><dd>{task.current_spool_code||task.context_snapshot.spool_code}</dd></div><div><dt>执行设备</dt><dd>{task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id}</dd></div><div><dt>工单编号</dt><dd>{task.current_order_code||task.context_snapshot.external_code}</dd></div><div><dt>线缆规格</dt><dd>{specificationLabel(task.context_snapshot.specification)}</dd></div></dl></section>
+   <section className="review-context" aria-label="任务与生产信息">
+    <div className="review-context-heading"><div><span>任务单号</span><strong>{primaryOrderNo}</strong></div><div className="review-context-badges"><TaskActivityPanel api={api} task={task} compact/></div></div>
+    <dl className="review-context-facts">
+     {currentSpool && currentSpool !== primaryOrderNo && <div><dt>当前盘号</dt><dd>{currentSpool}</dd></div>}
+     <div><dt>执行设备</dt><dd>{task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id}</dd></div>
+     {currentOrder && currentOrder !== primaryOrderNo && currentOrder !== currentSpool && <div><dt>工单编号</dt><dd>{currentOrder}</dd></div>}
+    </dl>
+   </section>
    <p className="review-footnote">同设备同时检测：护套厚度 ＋ 不圆度 · 独立任务、同步采样。{task.acquisition_source_task_id&&<HashLink route={`detection?metric=by&task=${task.acquisition_source_task_id}`}>查看同次不圆度检测 →</HashLink>}</p>
    <section className="review-kpis" aria-label="护套厚度关键结果">
     <div className="review-kpi review-kpi-primary"><span>最近有效厚度</span><div className="review-kpi-value"><strong title={latest?.sheath_result?.value?precisionHoverTitle(latest.sheath_result.value,value(latest),'mm'):undefined}>{value(latest)}</strong><span>mm</span></div><small>{latest?labelTime(latest.raw_payload.sample_time):loaded?'暂无有效配对':'正在读取'}</small></div>
@@ -98,7 +114,7 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
     <label className="muted small">每页显示 <select aria-label="每页显示条数" value={size} disabled={busy} onChange={e=>{setSize(Number(e.target.value));setPage(0);}}>{[25,50,100].map(n=><option key={n} value={n}>{n} 条</option>)}</select></label>
    </div>
   </Panel>
-  <Drawer title="护套厚度记录详情" open={!!chosen} onClose={()=>setChosen(null)}>{chosen&&<><p>任务：{task.task_code} · {task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id}</p><p>盘号：{chosen.business_context?.spool_code||task.current_spool_code||task.context_snapshot.spool_code}</p><p>采样时间：{labelTime(chosen.raw_payload.sample_time)}</p><p>接收时间：{labelTime(chosen.received_at)}</p><p>判定：{measurementJudgment(chosen)}{task.rule_snapshot.comparison?`（任务冻结限值：${detectionLimit(task.rule_snapshot,'mm')}）`:''}</p><p>记录状态：{sheathStatus(chosen)} · {chosen.receipt_status==='STORED'?'已存储':chosen.receipt_status==='QUARANTINED'?'隔离':chosen.receipt_status}</p>{chosen.sheath_result?<SheathResult result={chosen.sheath_result}/>:<Note>无配对数据。</Note>}<details className="ux-technical"><summary>展开技术排障原始记录（内部编号与核对报文）</summary><p>记录ID：<ShortIdCopy value={chosen.id}/></p><pre className="b2-json">{JSON.stringify({raw_payload:chosen.raw_payload,sheath_result:chosen.sheath_result},null,2)}</pre></details></>}</Drawer>
+  <Drawer title="护套厚度记录详情" open={!!chosen} onClose={()=>setChosen(null)}>{chosen&&<><p>任务单号：{chosenOrderNo} · {task.context_snapshot?.device?.name?`${task.context_snapshot.device.name}（${task.device_id}）`:task.device_id}</p>{chosenSpool && chosenSpool !== chosenOrderNo && <p>盘号：{chosenSpool}</p>}<p>采样时间：{labelTime(chosen.raw_payload.sample_time)}</p><p>接收时间：{labelTime(chosen.received_at)}</p><p>判定：{measurementJudgment(chosen)}{task.rule_snapshot.comparison?`（任务冻结限值：${detectionLimit(task.rule_snapshot,'mm')}）`:''}</p><p>记录状态：{sheathStatus(chosen)} · {chosen.receipt_status==='STORED'?'已存储':chosen.receipt_status==='QUARANTINED'?'隔离':chosen.receipt_status}</p>{chosen.sheath_result?<SheathResult result={chosen.sheath_result}/>:<Note>无配对数据。</Note>}<details className="ux-technical"><summary>展开技术排障原始记录（内部编号与核对报文）</summary><p>记录ID：<ShortIdCopy value={chosen.id}/></p><pre className="b2-json">{JSON.stringify({raw_payload:chosen.raw_payload,sheath_result:chosen.sheath_result},null,2)}</pre></details></>}</Drawer>
  </>;
 }
 

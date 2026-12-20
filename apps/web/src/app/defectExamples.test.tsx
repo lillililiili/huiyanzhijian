@@ -32,12 +32,12 @@ test('missing, empty and normal summaries invent no images or requests',async()=
  await act(async()=>root!.render(<DefectExamples api={api} context="task" failed={0} total={0}/>));expect(host.textContent).toContain('尚无采样');
  await act(async()=>root!.render(<DefectExamples api={api} context="task" failed={0} total={5}/>));expect(host.textContent).toContain('暂无超限');expect(host.querySelector('img')).toBeNull();expect(request).not.toHaveBeenCalled();
 });
-test('lazy real failure query, exact facts, record switching, zoom and focus restoration',async()=>{
+test('lazy real failure query, exact facts, record switching, no bar-chart svg and focus restoration',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request').mockResolvedValue(page([record,{...record,id:'r2',value:'9.5',raw_payload:{...record.raw_payload,position_m:'0.3'}}]));
  await render(<DefectExamples api={api} task={task} context="任务 T1" failed={2} compact/>);expect(request).not.toHaveBeenCalled();const trigger=host.querySelector('button')!;trigger.focus();await act(async()=>trigger.click());
  expect(request.mock.calls[0][0]).toContain('task_id=t1');expect(request.mock.calls[0][0]).toContain('quality=FAIL');expect(request.mock.calls[0][0]).toContain('receipt_status=STORED');
- const dialog=document.querySelector('[role=dialog]')!;expect(dialog.textContent).toContain('9.9999999999');expect(dialog.textContent).toContain('0.7 m');expect(dialog.textContent).toContain('12:17:40.663');expect(dialog.textContent).toContain('本条实值绘图');expect(dialog.querySelector('svg')!.getAttribute('aria-label')).toContain('搭盖率偏低');expect(dialog.querySelector('.record-graphic')!.getAttribute('data-record-id')).toBe('r1');
- await click('下一条异常');expect(dialog.querySelector('.record-graphic')!.getAttribute('data-value')).toBe('9.5');expect(dialog.textContent).toContain('低于下限 0.5 个百分点');expect(dialog.textContent).toContain('9.5');expect(dialog.textContent).toContain('0.3 m');await click('放大查看');expect(dialog.querySelector('.defect-stage-zoom')).toBeTruthy();
+ const dialog=document.querySelector('[role=dialog]')!;expect(dialog.textContent).toContain('9.9999999999');expect(dialog.textContent).toContain('0.7 m');expect(dialog.textContent).toContain('12:17:40.663');expect(dialog.textContent).toContain('本条记录无抓拍图');expect(dialog.textContent).not.toContain('本条实值绘图');expect(dialog.querySelector('svg')).toBeNull();expect([...dialog.querySelectorAll('button')].some(b=>b.textContent==='放大查看')).toBe(false);
+ await click('下一条异常');expect(dialog.textContent).toContain('低于下限 0.5 个百分点');expect(dialog.textContent).toContain('9.5');expect(dialog.textContent).toContain('0.3 m');
  await act(async()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})));expect(document.querySelector('[role=dialog]')).toBeNull();expect(document.activeElement).toBe(trigger);
 });
 test('cursor crosses record25 to26; failed next page preserves old record',async()=>{
@@ -47,23 +47,23 @@ test('cursor crosses record25 to26; failed next page preserves old record',async
 test('empty/error replies show no fabricated image and allow retry',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockRejectedValueOnce(Error('接口失败')).mockResolvedValueOnce(page([]));await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);expect(document.body.textContent).toContain('查询失败');expect(document.querySelector('img')).toBeNull();await click('重新查询');expect(document.body.textContent).toContain('无超限记录');expect(document.querySelector('img')).toBeNull();
 });
-test('history keeps the selected record and never loads a generic photograph',async()=>{
- const api=new ApiClient(),request=vi.spyOn(api,'request');const {t,r}=metricCase('WIRE_GAP');await render(<DefectExampleViewer api={api} task={t} record={r} context="历史记录" onClose={()=>{}}/>);expect(request).not.toHaveBeenCalled();expect(document.querySelector('img')).toBeNull();expect(document.querySelector('svg')!.getAttribute('aria-label')).toContain('铜丝间隙偏大');expect(document.body.textContent).toContain('0.0000000001 mm');
+test('history keeps the selected record and never loads a generic photograph or bar-chart svg',async()=>{
+ const api=new ApiClient(),request=vi.spyOn(api,'request');const {t,r}=metricCase('WIRE_GAP');await render(<DefectExampleViewer api={api} task={t} record={r} context="历史记录" onClose={()=>{}}/>);expect(request).not.toHaveBeenCalled();expect(document.querySelector('img')).toBeNull();expect(document.querySelector('[role=dialog] svg')).toBeNull();expect(document.body.textContent).toContain('铜丝间隙偏大');expect(document.body.textContent).toContain('0.0000000001 mm');expect(document.body.textContent).toContain('本条记录无抓拍图');
 });
 test('detection preview uses sample and receipt times without position or defect length',async()=>{
  const r={...record,received_at:'2026-10-26T04:17:41.123456Z'};
  await render(<DefectExampleViewer api={new ApiClient()} task={task} record={r} context="检测" timeOnly onClose={()=>{}}/>);
  const text=document.querySelector('[role=dialog]')!.textContent!;
- expect(text).toContain('12:17:40.663');expect(text).toContain('12:17:41.123456');expect(text).toContain('按采样时间追溯');
+ expect(text).toContain('12:17:40.663');expect(text).toContain('12:17:41.123456');expect(text).toContain('接收时间');
  expect(text).not.toContain('来源米数');expect(text).not.toContain('缺陷长度');expect(text).not.toContain('0.7 m');
 });
 test('switch task cancels old request and ignores late old metric reply',async()=>{
  const api=new ApiClient();let resolveOld:(v:unknown)=>void=()=>{};const {t,r}=metricCase('WIRE_GAP');const request=vi.spyOn(api,'request').mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve;})).mockResolvedValueOnce(page([{...r,raw_payload:{...r.raw_payload,task_id:'t2'}}]));
- await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);await act(async()=>root!.render(<DefectExampleViewer api={api} task={{...t,id:'t2'}} context="T2" onClose={()=>{}}/>));expect(request.mock.calls[0][3]!.aborted).toBe(true);await act(async()=>resolveOld(page([record])));expect(document.querySelector('svg')!.getAttribute('aria-label')).toContain('铜丝间隙偏大');expect(document.body.textContent).not.toContain('9.9999999999');
+ await render(<DefectExampleViewer api={api} task={task} context="T1" onClose={()=>{}}/>);await act(async()=>root!.render(<DefectExampleViewer api={api} task={{...t,id:'t2'}} context="T2" onClose={()=>{}}/>));expect(request.mock.calls[0][3]!.aborted).toBe(true);await act(async()=>resolveOld(page([record])));expect(document.querySelector('[role=dialog]')!.textContent).toContain('铜丝间隙偏大');expect(document.querySelector('[role=dialog] svg')).toBeNull();expect(document.body.textContent).not.toContain('9.9999999999');
 });
 test('detail uses server summary, survives polling, and hides summary on error',async()=>{
  const api=new ApiClient(),request=vi.spyOn(api,'request').mockImplementation(async path=>path.startsWith('/measurements')?page([record]):{measurements:{failed:2,total:8},transitions:[],plan:null,encounter:null});
- await render(<TaskProcess api={api} task={task}/>);await click(`查看异常图片：任务 ${task.task_code}`);await act(async()=>root!.render(<TaskProcess api={api} task={{...task,version:'2'}}/>));expect(document.querySelector('[role=dialog] svg')!.getAttribute('aria-label')).toContain('搭盖率偏低');await click('关闭图片预览');request.mockRejectedValue(Error('接口失败'));await act(async()=>root!.render(<TaskProcess api={api} task={{...task,version:'3'}}/>));expect(host.textContent).toContain('接口失败');expect(host.querySelector('img')).toBeNull();
+ await render(<TaskProcess api={api} task={task}/>);expect(host.textContent).not.toContain('实值对照');expect(host.textContent).not.toContain('按实测值绘图');await click(`查看异常图片：任务 ${task.task_code}`);await act(async()=>root!.render(<TaskProcess api={api} task={{...task,version:'2'}}/>));expect(document.querySelector('[role=dialog]')!.textContent).toContain('搭盖率偏低');expect(document.querySelector('[role=dialog] svg')).toBeNull();await click('关闭图片预览');request.mockRejectedValue(Error('接口失败'));await act(async()=>root!.render(<TaskProcess api={api} task={{...task,version:'3'}}/>));expect(host.textContent).toContain('接口失败');expect(host.querySelector('img')).toBeNull();
 });
 test('task list exposes preview only for server failures',async()=>{
  const api=new ApiClient();vi.spyOn(api,'request').mockResolvedValue({items:[task,{...task,id:'t2',task_code:'T2',measurements:{failed:0,total:8}}],total:2,running:0,ended:2,waiting:0,spools:1,page:1});await render(<ProductionTasks api={api} commands={{} as any} data={emptyWorkspace} user={{permissions:['data:read']} as Person} refresh={async()=>{}} params={new URLSearchParams()}/>);expect(host.querySelectorAll('.defect-preview-link')).toHaveLength(1);expect(host.querySelector('.defect-preview-link')!.getAttribute('aria-label')).toContain(task.task_code);
@@ -100,7 +100,7 @@ test('reverse-direction limit draws its actual comparison without a contrary sto
  await act(async()=>root!.render(<DefectRecordGraphic record={r} task={t}/>));expect(host.innerHTML).toBe('');
  });
 
- test('IMG06 renders archived device camera snapshot via scoped requestBlob, distinguishes REAL vs non-REAL provenance, toggles graphic comparison, and falls back gracefully on image load error',async()=>{
+ test('IMG06/IMG08 renders archived device snapshot with zoom, removes proportional bar-chart comparison, and shows concise status on missing or broken image',async()=>{
  if(typeof URL.createObjectURL!=='function'){
   Object.defineProperty(URL,'createObjectURL',{configurable:true,writable:true,value:()=>'blob:mock-defect-photo'});
  }
@@ -118,28 +118,40 @@ test('reverse-direction limit draws its actual comparison without a contrary sto
  expect(dialog.textContent).toContain('3.10 mm');
  expect(dialog.textContent).toContain('≤ 3 mm');
  expect(dialog.textContent).not.toContain('3.1000000000');
- const img=dialog.querySelector('img')!;
- expect(img).toBeTruthy();
-
- // Toggle to proportional numeric comparison view and back to camera photo
- await click('查看实值比例对照');
- expect(dialog.querySelector('img')).toBeNull();
- expect(dialog.querySelector('svg')).toBeTruthy();
- await click('返回设备现场抓拍');
+ expect(dialog.textContent).not.toContain('本条测量');
+ expect(dialog.textContent).not.toContain('查看实值比例对照');
  expect(dialog.querySelector('img')).toBeTruthy();
+ expect(dialog.querySelector('svg')).toBeNull();
+ await click('放大查看');
+ expect(dialog.querySelector('.defect-stage-zoom')).toBeTruthy();
+ await click('适应窗口');
+ expect(dialog.querySelector('.defect-stage-zoom')).toBeNull();
 
- // Non-REAL (simulated) archived image never claims physical camera photograph
+ // Non-REAL (simulated) archived image never claims physical camera photograph and exposes no bar-chart toggle
  const simPhotoRecord:Measurement={...r,id:'rec-photo-sim',value:'3.4000000000',has_image:true};
  await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={simPhotoRecord} context="接口图像测试" onClose={()=>{}}/>));
  const simDialog=document.querySelector('[role=dialog]')!;
- expect(simDialog.textContent).toContain('接口归档图像');
- expect(simDialog.textContent).toContain('非实拍');
+ expect(simDialog.querySelector('.defect-status-bar .badge.green')).toBeNull();
+ expect(simDialog.textContent).not.toContain('接口归档图像');
+ expect(simDialog.textContent).not.toContain('查看实值比例对照');
+ expect(simDialog.textContent).toContain('设备示意图（非实拍）');
+ expect(simDialog.querySelector('img')?.alt).toContain('设备示意图');
+ expect(simDialog.querySelector('svg')).toBeNull();
 
- // Simulate image fetch failure -> automatically falls back to numeric graphic without broken image
+ // Image fetch failure shows concise message without broken image, svg fallback, or zoom button
  const brokenPhotoRecord:Measurement={...r,id:'rec-photo-broken',value:'3.2000000000',has_image:true};
  await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={brokenPhotoRecord} context="失败回退测试" onClose={()=>{}}/>));
  const fallbackDialog=document.querySelector('[role=dialog]')!;
  expect(fallbackDialog.querySelector('img')).toBeNull();
- expect(fallbackDialog.querySelector('svg')).toBeTruthy();
+ expect(fallbackDialog.querySelector('svg')).toBeNull();
  expect(fallbackDialog.textContent).toContain('抓拍图读取失败');
+ expect(fallbackDialog.textContent).not.toContain('实值');
+ expect([...fallbackDialog.querySelectorAll('button')].some(b=>b.textContent==='放大查看')).toBe(false);
+
+ // Pending vendor picture archive avoids exposing internal HTTP jargon
+ const pendingPhotoRecord:Measurement={...r,id:'rec-photo-pending',value:'3.2500000000',has_image:false,vendor_pic_path:'/data/pic/1.jpg'};
+ await act(async()=>root!.render(<DefectExampleViewer api={api} task={t} record={pendingPhotoRecord} context="待归档测试" onClose={()=>{}}/>));
+ const pendingDialog=document.querySelector('[role=dialog]')!;
+ expect(pendingDialog.textContent).not.toContain('HTTP');
+ expect(pendingDialog.textContent).toContain('抓拍图待归档');
  });

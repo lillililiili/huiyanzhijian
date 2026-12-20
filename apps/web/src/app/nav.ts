@@ -1,4 +1,4 @@
-import { defaultDetectionShortCode, enabledDetectionNavItems, metricsPageTitle } from "../shared/metricScope";
+import { defaultDetectionShortCode, enabledDetectionNavItems, isWireGapOnlyMode, metricsPageTitle } from "../shared/metricScope";
 
 export interface NavGroup {
   key: string;
@@ -94,8 +94,15 @@ export const businessNavEntries: NavEntry[] = navEntries.flatMap(entry =>
     ? [{type:'link' as const,route:'history',label:'历史数据',icon:'history'}]
     : entry.type === 'group' && entry.key === 'reports'
     ? [{type:'link' as const,route:'reports',label:'统计与质量报告',icon:'report'}]
-    : entry.type === 'link' && entry.route === 'workorders'
-    ? [entry, {type:'link' as const,route:'trace',label:'线缆管理',icon:'box'}] : [entry]);
+    : entry.type === 'link' && (entry.route === 'workorders' || entry.route === 'dashboard')
+    ? [] : [entry]);
+export function visibleBusinessNavEntries(raw?: string): NavEntry[] {
+  if (!isWireGapOnlyMode(raw)) return businessNavEntries;
+  return businessNavEntries.filter(entry =>
+    !(entry.type === 'link' && entry.route === 'specs') &&
+    !(entry.type === 'group' && entry.key === 'quality')
+  );
+}
 export const pendingBusinessRoutes = new Set<string>();
 export const reservedBusinessRoutes = new Set<string>();
 
@@ -109,7 +116,10 @@ export function businessGroupByKey(key: string): NavGroup {
   const group = groupByKey(key);
   if (key === "detection") return { ...group, items: enabledDetectionNavItems() };
   if (key === "quality") return { ...group, items: [["metrics", metricsPageTitle()], ["recipes", "配方与判定规则"]] };
-  if (key === "device") return { ...group, items: [["devices", "设备档案"], ["connections", "数据导入配置"]] };
+  if (key === "device") return {
+    ...group,
+    items: isWireGapOnlyMode() ? [["devices", "设备档案"]] : [["devices", "设备档案"], ["connections", "数据导入配置"]]
+  };
   return group;
 }
 
@@ -132,6 +142,8 @@ export function linkActive(itemRoute: string, current: string) {
 }
 
 export function businessLinkActive(itemRoute: string, current: string) {
+  if (itemRoute === "monitor") return current === "monitor" || current === "dashboard";
+  if (itemRoute === "tasks") return ["tasks", "task", "workorders", "orders", "trace", "spools", "plans"].includes(current);
   return linkActive(itemRoute, current) || (itemRoute === "reports" && (current === "report" || current === "analytics"));
 }
 

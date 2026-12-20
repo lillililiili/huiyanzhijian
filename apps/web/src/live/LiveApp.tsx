@@ -10,16 +10,36 @@ import { ApiClient, ApiError, Commands, emptyWorkspace, labelSecond, type Person
 import './ux02.css';
 import { LivePages } from "./LivePages";
 import {AdminPreferences} from '../shared/preferences';
-import {filterWorkspaceByMetrics,isMetricEnabled} from '../shared/metricScope';
+import {filterWorkspaceByMetrics,isMetricEnabled,isWireGapOnlyMode} from '../shared/metricScope';
 import {useRead} from '../shared/useRead';
 import {useSessionWatch} from '../shared/useSessionWatch';
 import {AdminRedirect} from '../shared/AdminRedirect';
+
+// 兼容旧的超限明细书签。历史页的盘号参数名与旧报警页不同。
+export function businessRedirect({route,params}:ReturnType<typeof parseHash>){
+  if (!isWireGapOnlyMode()) return "";
+  if (route==="connections") return "devices";
+  if (route!=="alarms" || params.get("tab")!=="raw_fails") return "";
+  const next=new URLSearchParams({quality:"FAIL"});
+  for(const key of ["task_id","metric_code","device_id","from","to","limit","spool_id"]){
+    const value=params.get(key);
+    if(value)next.set(key==="spool_id"?"spool":key,value);
+  }
+  if(!next.has("from")&&!next.has("to"))next.set("watch","1");
+  next.set("return_to","alarms");
+  return "history?"+next;
+}
 
 export function LiveApp() {
   const api = useMemo(() => {const client=new ApiClient();client.guardSession=true;return client;}, []);
   const commands = useMemo(() => new Commands(api), [api]);
   const hash = useSyncExternalStore(subscribeHash, currentHash, () => "#login");
-  const parsed = useMemo(() => parseHash(hash), [hash]);
+  const requested = useMemo(() => parseHash(hash), [hash]);
+  const redirect = businessRedirect(requested);
+  const parsed = redirect ? parseHash(redirect) : requested;
+  useEffect(() => {
+    if (redirect) window.location.replace("#"+redirect);
+  }, [redirect]);
   const [user, setUser] = useState<Person | null>(null);
   const [checking, setChecking] = useState(true);
   const [data, setData] = useState<Workspace>(emptyWorkspace);
@@ -40,28 +60,31 @@ export function LiveApp() {
     return startVisiblePolling(fetchPending,15000);
   },[api,user,parsed.raw]);
   const generation = useRef(0), loading = useRef(false);
-  const target = useRef(parsed.route === "login" ? "tasks" : parsed.raw);
+  const target = useRef(parsed.route === "login" ? "monitor" : parsed.raw);
   const clear = useCallback(() => { generation.current++; setUser(null); setData(emptyWorkspace); setWorkspaceStatus("loading"); api.csrf = ""; }, [api]);
   api.onExpired = clear;
   useSessionWatch(api,Boolean(user),()=>{});
-  const listOnly=["connections","users","settings","audit","workorders","monitor","devices","metrics","recipes","specs"].includes(parsed.route)||(parsed.route==='trace'&&!parsed.params.get('spool'))||(parsed.route==='tasks'&&!parsed.params.get('plan')&&parsed.params.get('view')!=='auto')||(parsed.route==='detection'&&!parsed.params.get('task'));
+  const isMonitor=parsed.route==="monitor"||parsed.route==="dashboard";
+  const listOnly=["login","connections","users","settings","audit","workorders","monitor","dashboard","devices","metrics","recipes","specs"].includes(parsed.route)||(parsed.route==='trace'&&!parsed.params.get('spool'))||(parsed.route==='tasks'&&!parsed.params.get('plan')&&parsed.params.get('view')!=='auto')||(parsed.route==='detection'&&!parsed.params.get('task'));
   const refresh = useCallback(async (forceWorkspace=false):Promise<void> => {
     if (loading.current) { if(forceWorkspace){await new Promise(r=>setTimeout(r,100));return refresh(true);} return; }
     loading.current = true; const gen = generation.current;
+    const needFullWorkspace = !listOnly || forceWorkspace;
+    const needTasks = needFullWorkspace || isMonitor;
     try {
       const [catalog, tasks, spools, orders, devices, health] = await Promise.all([
-        api.request<Catalog>("/catalog"), !listOnly||forceWorkspace?api.all<Task>("/tasks"):Promise.resolve(null), !listOnly||forceWorkspace?api.all<Spool>("/spools"):Promise.resolve(null), !listOnly||forceWorkspace?api.all<WorkOrder>("/work-orders"):Promise.resolve(null), api.request<DeviceStatus[]>("/device-status"),api.request<{database:string;ovality_timeseries?:string;analysis_worker:{healthy:boolean}}>("/health/ready")
+        api.request<Catalog>("/catalog"), needTasks?api.all<Task>("/tasks"):Promise.resolve(null), needFullWorkspace?api.all<Spool>("/spools"):Promise.resolve(null), needFullWorkspace?api.all<WorkOrder>("/work-orders"):Promise.resolve(null), api.request<DeviceStatus[]>("/device-status"),api.request<{database:string;ovality_timeseries?:string;analysis_worker:{healthy:boolean}}>("/health/ready")
       ]);
-      if (gen === generation.current) { if(tasks && spools && orders)setWorkspaceStatus("ready"); setData(previous=>filterWorkspaceByMetrics({catalog,tasks:tasks||previous.tasks,spools:spools||previous.spools,orders:orders||previous.orders,devices})); setError("");setConnection(isMetricEnabled("OVALITY")&&health.ovality_timeseries==="DOWN"?"不圆度历史存储异常 · 其他服务状态见监控":health.database==="UP"&&health.analysis_worker.healthy?"平台运行正常":"平台部分服务异常"); }
+      if (gen === generation.current) { if(tasks && (!needFullWorkspace || (spools && orders)))setWorkspaceStatus("ready"); setData(previous=>filterWorkspaceByMetrics({catalog,tasks:tasks||previous.tasks,spools:spools||previous.spools,orders:orders||previous.orders,devices})); setError("");setConnection(isMetricEnabled("OVALITY")&&health.ovality_timeseries==="DOWN"?"不圆度历史存储异常 · 其他服务状态见监控":health.database==="UP"&&health.analysis_worker.healthy?"平台运行正常":"平台部分服务异常"); }
     } catch (e) { if (gen === generation.current) {setError(e instanceof Error ? e.message : "刷新失败");setWorkspaceStatus(s=>s==="ready"?s:"failed");} if(forceWorkspace)throw e; }
     finally { loading.current = false; }
-  }, [api,listOnly]);
+  }, [api,listOnly,isMonitor]);
   useEffect(() => {
     let disposed = false;
     api.request<{user: Person; csrf_token: string}>("/auth/me").then(result => { if (!disposed) { api.csrf = result.csrf_token; setUser(result.user); } }).catch(e => { if (!disposed && (!(e instanceof ApiError) || e.status !== 401)) setError(e.message); }).finally(() => { if (!disposed) setChecking(false); });
     return () => { disposed = true; };
   }, [api]);
-  useEffect(() => { if (user) void refresh(); }, [user, refresh, parsed.raw]);
+  useEffect(() => { if (user && parsed.route !== "login") void refresh(); }, [user, refresh, parsed.route, parsed.raw]);
   const selectedId=parsed.route==='task'?parsed.params.get('id'):parsed.route==='detection'?parsed.params.get('task'):null;
   const selectedState=data.tasks.find(t=>t.id===selectedId)?.state;
   useEffect(()=>{
@@ -71,8 +94,8 @@ export function LiveApp() {
       const stop=startVisiblePolling(async()=>{try{const t=await api.request<Task>('/tasks/'+encodeURIComponent(selectedId));if(active)setData(old=>({...old,tasks:old.tasks.map(v=>v.id===t.id?t:v)}));}catch(e){if(active)setError(e instanceof Error?e.message:'任务状态读取失败');}},5000);
       return()=>{active=false;stop();};
     }
-    if(parsed.route==='dashboard')return startVisiblePolling(()=>refresh(),5000);
-  },[api,user,parsed.route,selectedId,selectedState,refresh]);
+    if(isMonitor)return startVisiblePolling(()=>refresh(),5000);
+  },[api,user,isMonitor,selectedId,selectedState,refresh]);
   useEffect(() => { document.title = businessDocumentTitle(parsed.route); if (user && parsed.route === "login") navigate(target.current); }, [parsed.route, user]);
   if (['users','audit','settings'].includes(parsed.route)) return <AdminRedirect route={parsed.route} params={parsed.params}/>;
   if (checking) return <div className="shell-proof"><h1>慧眼智检</h1><p>正在验证平台会话…</p></div>;

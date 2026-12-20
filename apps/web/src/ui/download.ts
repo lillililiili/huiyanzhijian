@@ -35,7 +35,7 @@ export function buildRecordsCsv(records: readonly InspectionRecord[]): string {
   return `\uFEFF${[CSV_HEADERS, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n")}`;
 }
 
-export function downloadFile(name: string, content: string, type = "text/plain;charset=utf-8") {
+export function downloadFile(name: string, content: string | Blob, type = "text/plain;charset=utf-8") {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");

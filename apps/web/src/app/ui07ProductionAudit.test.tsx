@@ -52,7 +52,7 @@ describe("UI07 production readiness audit across pages, modals, and drawers", ()
   }
 
   beforeEach(() => {
-    process.env.VITE_ENABLED_METRICS = "WIRE_GAP";
+    vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP");
   });
 
   afterEach(async () => {
@@ -60,6 +60,7 @@ describe("UI07 production readiness audit across pages, modals, and drawers", ()
     root = undefined;
     host?.remove();
     document.querySelectorAll(".overlay").forEach(el => el.remove());
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -356,6 +357,8 @@ describe("UI07 production readiness audit across pages, modals, and drawers", ()
     await act(async () => root!.unmount());
     root = undefined;
 
+    expect(businessGroupByKey("device").items).toEqual([["devices", "设备档案"]]);
+    vi.stubEnv("VITE_ENABLED_METRICS", "ALL");
     await render(<ImportConfiguration api={api} user={viewerUser} />);
     expect(host.textContent).not.toContain("catalog:write");
 

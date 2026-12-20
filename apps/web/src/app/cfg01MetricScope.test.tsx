@@ -13,7 +13,8 @@ import {
   filterCatalogByMetrics,
   filterWorkspaceByMetrics,
 } from "../shared/metricScope";
-import { ApiClient } from "../shared/api";
+import { ApiClient, reasonDisplayLabel } from "../shared/api";
+import { extractMeasurementProcessWidth } from "../live/detectionDisplay";
 import { businessGroupByKey } from "./nav";
 import { businessBreadcrumbTitle, documentTitle, parseHash } from "./hashRoute";
 import { AppShell } from "./shell/AppShell";
@@ -204,11 +205,20 @@ describe("CFG01 metric scope & WIRE_GAP-only presentation", () => {
     });
 
     const text = host.textContent || "";
+    const sidebarText = host.querySelector("#primary-navigation")?.textContent || "";
     expect(text).toContain("铜丝屏蔽相邻铜丝间隙检测");
     expect(host.querySelector('[data-key="detection"]')).toBeNull();
+    expect(businessGroupByKey("device").items).toEqual([["devices", "设备档案"]]);
+    expect(host.querySelector('#primary-navigation a[href="#devices"]')?.textContent).toBe("设备档案");
+    expect(host.querySelector('#primary-navigation a[href="#connections"]')).toBeNull();
+    expect(sidebarText).not.toContain("产品规格档案");
+    expect(sidebarText).not.toContain("质量配置");
+    expect(sidebarText).not.toContain("配方与判定规则");
     expect(text).toContain("铜丝屏蔽间隙");
     expect(text).toContain("检测指标");
-    expect(text).toContain("聚焦铜丝屏蔽间隙关键量测");
+    expect(text).not.toContain("35–220kV 高压电缆");
+    expect(text).not.toContain("聚焦铜丝屏蔽间隙关键量测");
+    expect(host.querySelector(".sidebar-bottom")?.children).toHaveLength(2);
     expect(text).not.toContain("金属屏蔽搭盖率检测");
     expect(text).not.toContain("电缆不圆度检测");
     expect(text).not.toContain("护套厚度检测");
@@ -229,6 +239,9 @@ describe("CFG01 metric scope & WIRE_GAP-only presentation", () => {
       );
     });
     expect(host.textContent || "").not.toContain("初始化配置");
+    expect(host.textContent).not.toContain("35–220kV 高压电缆");
+    expect(host.textContent).not.toContain("聚焦铜丝屏蔽间隙关键量测");
+    expect(host.querySelector(".sidebar-bottom")?.children).toHaveLength(2);
 
     // DeviceCatalog shows only HY-JX-01
     act(() => {
@@ -279,8 +292,25 @@ describe("CFG01 metric scope & WIRE_GAP-only presentation", () => {
     };
     expect(matrix(snap)[0].columns.map(c => c.metric)).toEqual(["WIRE_GAP"]);
     const pages = planPages(snap);
-    expect(pages.map(p => p.title)).toContain("线缆 / 检测结果总览");
+    expect(pages.map(p => p.title)).toContain("任务单 / 检测结果总览");
     expect(pages.map(p => p.title)).toContain("铜丝屏蔽间隙 / 检测结果分析");
     expect(pages.map(p => p.title).some(t => t.includes("四项") || t.includes("不圆度") || t.includes("搭盖率") || t.includes("护套"))).toBe(false);
+  });
+
+  it("maps vendor/missing evaluation reason codes to Chinese without raw ASCII enum leaks and shifts cm decimals cleanly", () => {
+    expect(reasonDisplayLabel("VENDOR_REQUIRED_FIELDS_INVALID")).toBe("缺测或无效数据");
+    expect(reasonDisplayLabel("VENDOR_NUMBER_PRECISION_UNSUPPORTED")).toBe("超出协议精度");
+    expect(reasonDisplayLabel("DEVICE_PROCESS_WIDTH_MISSING")).toBe("设备未上报标准间隙");
+    expect(reasonDisplayLabel("SOME_NEW_RAW_ENUM_CODE")).toBe("判定原因待核查");
+    expect(
+      extractMeasurementProcessWidth({
+        raw: {
+          data: {
+            gap_unit: "cm",
+            vendor_record_json: JSON.stringify({ processWidth: 0.07 }),
+          },
+        },
+      })
+    ).toBe("0.7");
   });
 });

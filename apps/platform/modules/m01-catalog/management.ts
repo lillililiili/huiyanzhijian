@@ -62,8 +62,8 @@ export class CatalogManagement {
  }
  async saveSpecification(ctx:Context,id:string|null,b:any,key:string,version:string){
   allow(ctx.actor,'catalog:write','USER');object(b,[...specFields,'applicability','reason']);textField(b.code,64);textField(b.name,128);textField(b.reason,500);
-  requireValue(b.code===b.code.trim(),'VALIDATION_FAILED','编号首尾不可有空格');numeric(b.voltage_kv,3,3);numeric(b.conductor_area_mm2,12,4);
-  requireValue(new Decimal(b.voltage_kv).gte(35)&&new Decimal(b.voltage_kv).lte(220)&&new Decimal(b.conductor_area_mm2).gt(0),'VALIDATION_FAILED','电压需35～220kV，截面积必须大于0');
+  requireValue(b.code===b.code.trim(),'VALIDATION_FAILED','编号首尾不可有空格');numeric(b.voltage_kv,4,3);numeric(b.conductor_area_mm2,12,4);
+  requireValue(new Decimal(b.voltage_kv).gt(0)&&new Decimal(b.voltage_kv).lte(1000)&&new Decimal(b.conductor_area_mm2).gt(0),'VALIDATION_FAILED','电压须为0～1000kV正数，截面积必须大于0');
   requireValue(Number.isInteger(b.core_count)&&b.core_count>0&&b.core_count<=1000);requireValue(structures.includes(b.shield_structure)&&typeof b.enabled==='boolean');
   for(const k of ['cable_model','customer_code','product_type'])optionalText(b[k],128);optionalText(b.description,2000);
   requireValue(Array.isArray(b.applicability)&&b.applicability.length>0&&b.applicability.length<=100,'VALIDATION_FAILED','至少选择一个适用工序和检测项');

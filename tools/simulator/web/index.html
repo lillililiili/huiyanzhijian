@@ -1,17 +1,153 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>慧眼智检 · 线缆与设备模拟器</title><link rel="icon" href="/logo.png"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/random-defects.js" defer></script><script src="/models.js" defer></script><script src="/device-status.js" defer></script><script src="/catalog.js" defer></script><script src="/live.js" defer></script><script src="/vendor/zxing.min.js" defer></script><script src="/scanner.js" defer></script><script src="/specifications.js" defer></script><script src="/preset-bundle.js" defer></script><script src="/parallel-feed.js" defer></script></head>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>慧眼智检 · 检测设备接口模拟器</title><link rel="icon" href="/logo.png"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/random-defects.js" defer></script><script src="/models.js" defer></script><script src="/device-status.js" defer></script><script src="/catalog.js" defer></script><script src="/live.js" defer></script><script src="/vendor/zxing.min.js" defer></script><script src="/scanner.js" defer></script><script src="/specifications.js" defer></script><script src="/preset-bundle.js" defer></script><script src="/parallel-feed.js" defer></script><script src="/workbench.js" defer></script></head>
 <body>
 <section id="login-view" class="login-view">
-  <div class="login-intro"><img src="/logo.png" alt="慧眼智检 Logo"><span class="eyebrow">慧眼智检 · 独立测试系统</span><h1>线缆与设备模拟器</h1><p>从设备输入开始，验证每一条检测记录。</p><div class="intro-line"></div><p class="small">金属屏蔽搭盖率 · 铜丝间隙 · 电缆不圆度 · 护套厚度</p><span class="tag">SIMULATED 测试环境</span></div>
+  <div class="login-intro"><img src="/logo.png" alt="慧眼智检 Logo"><span class="eyebrow">慧眼智检 · 独立测试系统</span><h1>检测设备接口模拟器</h1><p>模拟产线检测设备实时接口返回任务单号、标准间隙、实测值与超限抓拍图像，并实时核对主平台入库与判定回执。</p><div class="intro-line"></div><p class="small">铜丝间隙 · 金属屏蔽搭盖率 · 电缆不圆度 · 护套厚度</p><span class="tag">模拟测试环境</span></div>
   <form id="login-form" class="login-panel"><h2>登录模拟器</h2><p class="muted">使用模拟器独立账号进入控制台。</p><label>账号<input name="username" autocomplete="username" value="admin" required></label><label>密码<input name="password" type="password" autocomplete="current-password" required></label><p id="login-error" class="error" role="alert"></p><button class="primary" type="submit">登录</button><p class="hint">首次登录凭据位于部署目录<br><code>runtime/simulator/access.json</code></p></form>
 </section>
 
-<div id="app-view" hidden>  <header class="topbar"><div class="brand"><img src="/logo.png" alt="慧眼智检 Logo"><div><strong>慧眼智检</strong><span>线缆与设备模拟器</span></div><span class="tag">SIMULATED</span></div><div class="header-actions"><span id="connection-pill" class="pill">连接检查中</span><span class="operator">操作员</span><button id="logout" class="quiet">退出登录</button></div></header>
+<div id="app-view" hidden>
+  <header class="topbar">
+    <div class="brand"><img src="/logo.png" alt="慧眼智检 Logo"><div><strong>慧眼智检</strong><span>检测设备接口模拟器</span></div><span class="tag">模拟环境</span></div>
+    <div class="header-actions">
+      <span id="wb-collector-pill" class="pill good">采集轮询开启中</span>
+      <span id="connection-pill" class="pill">连接检查中</span>
+      <button id="toggle-compat-drawer" type="button" class="compat-toggle-btn">旧版高级联调 / 扫码 / 队列诊断 ▾</button>
+      <button id="logout" class="quiet">退出登录</button>
+    </div>
+  </header>
 <main>
-<nav class="sim-nav" aria-label="模拟器导航"><a href="#specs" data-tab="specs">单项配置</a><a href="#presets" data-tab="presets">四项预设</a><a href="#cable" data-tab="cable">线缆目录</a><a href="#detector" data-tab="detector">设备模拟</a><a href="#feed" data-tab="feed">去送料</a><a href="#scanner" data-tab="scanner">扫码枪模拟</a><a href="#settings" data-tab="settings">设置</a></nav>
-<div class="page-heading"><div><h1 id="page-title">线缆模拟</h1><p id="page-description" class="muted">管理待检测线缆，预设缺陷，查看检测记录。</p></div><div class="refresh"><span id="updated" class="small muted">等待更新</span><button id="refresh">刷新</button></div></div>
+<section id="compat-nav-drawer" class="compat-drawer panel" hidden aria-label="高级联调与历史兼容区">
+  <div class="compat-drawer-head">
+    <div><strong>原版高级联调与回归兼容工具箱</strong><span class="small muted">　100% 保留扫码枪、三路并行送料、单盘/四项预设与断线补传队列诊断，日常测试在下方主工作台即可完成。</span></div>
+    <button id="close-compat-drawer" type="button">收起</button>
+  </div>
+  <nav class="sim-nav" aria-label="模拟器导航"><a href="#workbench" data-tab="workbench">设备接口主工作台</a><a href="#scanner" data-tab="scanner">扫码枪模拟</a><a href="#feed" data-tab="feed">多路去送料</a><a href="#cable" data-tab="cable">线缆目录</a><a href="#detector" data-tab="detector">设备模拟</a><a href="#specs" data-tab="specs">单项配置</a><a href="#presets" data-tab="presets">四项预设</a><a href="#settings" data-tab="settings">队列与诊断设置</a></nav>
+</section>
+<div id="legacy-mode-bar" class="legacy-mode-bar" hidden>
+  <span>当前位于旧版高级联调子页，底层数据与主工作台互通。</span>
+  <button id="back-to-workbench" type="button" class="primary">← 返回设备接口主工作台</button>
+</div>
+<div id="legacy-page-heading" class="page-heading" hidden><div><h1 id="page-title">检测设备接口模拟</h1><p id="page-description" class="muted">管理待检测线缆，预设缺陷，查看检测记录。</p></div><div class="refresh"><span id="updated" class="small muted">等待更新</span><button id="refresh">刷新</button></div></div>
 <div id="connection-banner" class="banner" role="status" hidden></div><div id="global-error" class="error notice" role="alert" hidden></div>
+
+<section id="workbench-module" class="wb-grid" aria-label="检测设备接口模拟工作台">
+  <section class="panel wb-col wb-device-col" aria-label="检测设备接口返回数据模拟">
+    <div class="wb-card-head">
+      <div>
+        <span class="wb-step-tag">实时检测接口模拟</span>
+        <h2>检测项目 &amp; 设备接口实际返回数据</h2>
+      </div>
+      <div class="wb-metric-tabs" role="tablist" aria-label="切换检测项目">
+        <button type="button" data-wb-metric="WIRE_GAP" class="wb-metric-btn is-active">铜丝间隙</button>
+        <button type="button" data-wb-metric="SHIELD_OVERLAP_RATE" class="wb-metric-btn">铜带搭盖率</button>
+        <button type="button" data-wb-metric="OVALITY" class="wb-metric-btn">不圆度 + 护套</button>
+      </div>
+    </div>
+
+    <!-- 设备与任务单号栏（模拟开机/换盘时在设备上录入任务单号及空单号暖机） -->
+    <div class="wb-subcard">
+      <div class="wb-device-meta">
+        <strong id="wb-device-title">铜丝间隙检测仪（HY-JX-01）</strong>
+        <code id="wb-endpoint-label" class="wb-endpoint-code">POST /sys/copperStrip/getGapRealTimeData</code>
+      </div>
+      <div id="wb-line-row-box" class="wb-line-row">
+        <div class="wb-inline-field">
+          <label for="wb-line-input">设备接口返回任务单号 (lineId)</label>
+          <input id="wb-line-input" type="text" maxlength="128" placeholder="输入或自动生成当班任务单号，如 SIM-RW-20261217-01">
+        </div>
+        <div class="wb-quick-scenarios">
+          <button id="wb-gen-line-id" type="button">自动生成新单号</button>
+          <button id="wb-fill-empty" type="button">测“空单号暖机”</button>
+        </div>
+      </div>
+      <div id="wb-match-banner" class="wb-match-banner" role="status">正在准备模拟任务单号…</div>
+    </div>
+
+    <!-- 发数控制区：首屏直觉控制 + 折叠高级物理工况 -->
+    <div class="wb-subcard">
+      <div class="wb-param-grid">
+        <label id="wb-box-process-width"><span>设备标准间隙 (processWidth / mm)</span><input id="wb-inp-process-width" type="number" min="0.01" max="1000" step="0.01" value="3.00"></label>
+        <label><span id="wb-lbl-normal">正常值基准 (mm)</span><input id="wb-inp-normal" type="number" min="0" max="1000" step="0.01" value="1.35"></label>
+        <label><span id="wb-lbl-over">超限测试值 (mm)</span><input id="wb-inp-over" type="number" min="0" max="1000" step="0.01" value="3.62"></label>
+        <label><span>当前米数 (seat / m)</span><input id="wb-inp-seat" type="number" min="0" max="1000000" step="0.5" value="120"></label>
+        <label><span>线速度 (m/min)</span><input id="wb-inp-speed" type="number" min="0.1" max="600" step="0.5" value="18.5"></label>
+      </div>
+      <div class="wb-emit-actions">
+        <button id="wb-btn-stream" type="button" class="primary">▶ 开始连续产出接口数据</button>
+        <button id="wb-emit-normal" type="button">+ 发 1 条正常数据</button>
+        <button id="wb-emit-over" type="button" class="wb-danger-btn">! 发 1 条超限数据（含模拟图）</button>
+        <button id="wb-emit-missing" type="button">发 1 条缺测 (null)</button>
+        <button id="wb-emit-noseat" type="button">发 1 条无米数记录</button>
+      </div>
+      <p id="wb-emit-feedback" class="wb-feedback small" role="status" hidden></p>
+
+      <details id="wb-physics-box" class="wb-physics-details">
+        <summary>展开高级物理工况（固定随机种子 100% 复现 / 采样步长窄缺陷漏采验证）</summary>
+        <div class="wb-physics-body">
+          <div class="wb-param-grid wb-physics-grid">
+            <label><span>模拟段长度 (m)</span><input id="wb-phy-len" type="number" min="1" max="500" step="0.5" value="6"></label>
+            <label><span>采样间隔 (ms)</span><input id="wb-phy-interval" type="number" min="50" max="10000" step="50" value="1000"></label>
+            <label><span>窄缺陷起点 (m)</span><input id="wb-phy-start" type="number" min="0" max="500" step="0.05" value="1.95"></label>
+            <label><span>窄缺陷宽度 (m)</span><input id="wb-phy-width" type="number" min="0.02" max="100" step="0.02" value="0.12"></label>
+            <label><span>缺陷峰值</span><input id="wb-phy-peak" type="number" min="0.01" max="100" step="0.05" value="3.85"></label>
+            <label><span>固定种子 (Seed)</span><input id="wb-phy-seed" type="number" min="0" max="999999999" step="1" value="170"></label>
+          </div>
+          <div class="wb-physics-actions">
+            <button id="wb-run-physics" type="button" class="primary">按固定种子生成物理采样批次</button>
+            <span class="small muted">当采样步长大于窄缺陷宽度时，可真实复现现场漏采规律；相同种子每次生成数值完全一致。</span>
+          </div>
+          <p id="wb-physics-result" class="wb-feedback small" role="status" hidden></p>
+        </div>
+      </details>
+    </div>
+
+    <!-- 接口实际返回数据与平台四步回执对账区 -->
+    <div class="wb-output-card">
+      <div class="wb-output-head">
+        <div>
+          <h3>设备接口返回数据流 &amp; 平台入库回执对账</h3>
+          <p id="wb-output-summary" class="small muted">正在读取设备接口数据…</p>
+        </div>
+        <div class="wb-output-controls">
+          <button id="wb-toggle-collector" type="button">暂停采集拉取（测积压）</button>
+          <button id="wb-poll-now" type="button">立即拉取一次</button>
+          <div class="wb-view-switch" role="tablist" aria-label="切换返回数据视图">
+            <button id="wb-view-table" type="button" class="is-active">接口字段 + 平台回执表</button>
+            <button id="wb-view-json" type="button">接口报文预览与轮询摘要</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="wb-pane-table" class="table-wrap wb-table-wrap">
+        <table class="wb-table">
+          <thead>
+            <tr>
+              <th>序号 / 采样时间</th>
+              <th>接口返回单号</th>
+              <th id="wb-th-metric">实测间隙 (buildWidth)</th>
+              <th>米数 / 线速</th>
+              <th>模拟抓拍图</th>
+              <th>真实采集链路状态</th>
+              <th>4181 任务与判定</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="wb-samples-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="wb-pane-json" class="wb-json-pane" hidden>
+        <div class="wb-json-toolbar">
+          <span id="wb-json-meta" class="small muted">以下为该设备 HTTP 接口池当前可拉取预览及最近一次真实轮询摘要</span>
+          <button id="wb-copy-json" type="button">复制 JSON 报文</button>
+        </div>
+        <pre id="wb-json-pre" class="wb-json-pre"></pre>
+      </div>
+    </div>
+  </section>
+</section>
 <section id="scanner-module" hidden aria-label="扫码枪模拟">
  <div class="scanner-flow" id="scanner-flow"><span>1 · 扫描任务条码</span><span>2 · 自动识别设备</span><span>3 · 校验并开始或切换任务</span><span>4 · 去模拟送料</span></div>
  <div class="scanner-layout"><section class="panel scanner-panel"><h2>扫描送检条码</h2><p class="muted" id="scanner-subtitle">扫描或上传任务条码，自动识别设备及检测项</p>
@@ -92,4 +228,9 @@
 <dialog id="cable-dialog" class="editor-dialog" aria-labelledby="cable-dialog-title"><div class="dialog-header"><h2 id="cable-dialog-title">新建线缆</h2><button type="button" data-close="cable-dialog" aria-label="关闭线缆编辑">关闭</button></div><form id="cable-form"><div class="form-row"><label>线缆名称<input name="name" maxlength="128" required></label><label>线缆长度 m<input name="length_m" value="10" type="number" min="0.000001" step="0.000001" required></label></div><details><summary>物料标识</summary><label>物料标识<input name="material_ref" maxlength="128" required></label></details><h3>预设缺陷</h3><p class="small muted">正常基准值沿整盘线缆生效；缺陷区段按所选检测项覆盖对应物理量。同一检测项的区段不能重叠；新增时自动选择可用位置。最多20段。</p><details class="geometry-editor"><summary>一键批量生成波动瑕疵</summary><p class="small muted">追加到草稿，保存后生效。连续渐变叠加局部波动；同一种子和参数可复现。峰值相对正常基准变化，是否超限由所选任务配方判定。</p><div class="form-row"><label>检测项<select id="random-metric"><option value="OVALITY">电缆圆整度</option><option value="WIRE_GAP">铜丝间隙</option><option value="SHIELD_OVERLAP_RATE">搭盖率</option><option value="ALL">三项轮流</option></select></label><label>新增段数<input id="random-count" type="number" min="1" max="20" value="6"></label><label>最短区段 m<input id="random-min" type="number" min="0.000001" step="any" value="0.2"></label><label>最长区段 m<input id="random-max" type="number" min="0.000001" step="any" value="1"></label><label>峰值变化幅度 %<input id="random-strength" type="number" min="0.01" max="50" step="any" value="20"></label><label>随机种子<input id="random-seed" type="number" min="0" max="999999999" value="170"></label></div><button type="button" id="random-generate">一键生成波动瑕疵</button><button type="button" id="random-new-seed">换一组种子</button><p id="random-result" role="status"></p></details><div id="defect-editor"></div><button type="button" id="add-defect">添加缺陷</button><fieldset class="geometry-editor"><legend>线缆正常基准参数</legend><p class="small muted">可按该盘线缆修改；新建默认填入以下值。缺陷区段以外使用此处的参数。</p><div class="form-row"><label>铜带宽度 mm<input name="tape_width_mm" data-geometry required type="number" min="0.000001" max="1000" step="0.000001" value="20"><span class="small muted">金属屏蔽铜带总宽度</span></label><label>搭盖宽度 mm<input name="overlap_width_mm" data-geometry required type="number" min="0" max="1000" step="0.000001" value="2.5"><span class="small muted">正常区段铜带重叠宽度，不能大于铜带宽度</span></label><label>铜丝间隙 mm<input name="wire_gap_mm" data-geometry required type="number" min="0" max="1000" step="0.000001" value="1.25"><span class="small muted">正常区段相邻铜丝间隙</span></label><label>0°—180° 轴距 X (mm)<input name="diameter_x_mm" data-geometry required type="number" min="0.000001" max="1000" step="0.000001" value="40"><span class="small muted">第1组0°—180°对向轴距测量直径</span></label><label>90°—270° 轴距 Y (mm)<input name="diameter_y_mm" data-geometry required type="number" min="0.000001" max="1000" step="0.000001" value="40"><span class="small muted">第2组90°—270°对向轴距测量直径</span></label></div><p id="cable-geometry-preview" class="geometry-preview small" aria-live="polite"></p><p class="small muted">预览按当前模拟公式换算，只描述输入关系，不代表产品合格判定。</p></fieldset><span id="cable-version" class="small muted"></span><label>保存原因<input name="reason" value="配置模拟线缆" maxlength="128" required></label><div class="dialog-actions"><button type="button" data-close="cable-dialog">取消</button><button class="primary" type="submit">保存线缆与参数</button></div><p id="cable-result" role="status"></p></form></dialog>
 <dialog id="detector-dialog" class="editor-dialog" aria-labelledby="detector-dialog-title"><div class="dialog-header"><h2 id="detector-dialog-title">添加设备模拟</h2><button type="button" data-close="detector-dialog" aria-label="关闭设备编辑">关闭</button></div><form id="detector-form"><label>设备模型名称<input name="name" maxlength="128" required></label><label>检测项<select name="metric"><option value="SHIELD_OVERLAP_RATE">金属屏蔽搭盖率</option><option value="WIRE_GAP">铜丝屏蔽相邻间隙</option><option value="OVALITY">电缆不圆度</option></select></label><label>对应平台设备<select name="device_id" id="model-device" required></select></label><p id="detector-param-summary" class="small muted"></p><p class="small muted">参数在设置中修改；圆整度新任务使用任务冻结配方的比值下限。此处历史不圆度设备范围仍为百分比；不自动换算旧参数。</p><span id="detector-version" class="small muted"></span><label>保存原因<input name="reason" value="配置测试设备" required maxlength="128"></label><div class="dialog-actions"><button type="button" data-close="detector-dialog">取消</button><button class="primary" type="submit">保存设备</button></div><p id="detector-result" role="status"></p></form></dialog>
 <dialog id="model-detail-dialog" class="editor-dialog" aria-labelledby="model-detail-title"><div class="dialog-header"><h2 id="model-detail-title">详情</h2><button data-close="model-detail-dialog" aria-label="关闭详情">关闭</button></div><div id="model-detail-content"></div><p id="model-history-summary" class="small muted"></p><div id="model-history"></div><div class="dialog-actions"><button id="history-prev">上一页</button><button id="history-next">下一页</button></div><section id="model-comparison" hidden></section></dialog>
+
+<dialog id="wb-sample-dialog" class="editor-dialog wb-wide-dialog" aria-labelledby="wb-sample-dialog-title">
+  <div class="dialog-header"><h2 id="wb-sample-dialog-title">接口返回报文与平台回执详情</h2><button type="button" data-close="wb-sample-dialog" aria-label="关闭详情">关闭</button></div>
+  <div id="wb-sample-dialog-body" class="wb-sample-dialog-body"></div>
+</dialog>
 </body></html>

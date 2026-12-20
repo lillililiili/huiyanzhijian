@@ -8,17 +8,17 @@ import {Field} from '../ui/Field';
 import {DataTable} from '../ui/DataTable';
 import {HashLink} from '../ui/HashLink';
 import {csvCell,downloadFile} from '../ui/download';
-import {names,taskState,labelTime,specificationLabel,type Workspace,type Person,type ApiClient,type Task} from './api';
+import {names,taskState,labelTime,type Workspace,type Person,type ApiClient,type Task} from './api';
 import {activeAnalyticsMetrics,analyticsMetrics,loadAnalyticsTasks,summarizeTasks,numberText,valueText,resultColors,resultNames} from './analyticsData';
 import {AnalyticsChart,comparisonOption,distributionOption,trendOption,trendTasks} from './AnalyticsCharts';
 import './analytics.css';
 
 type Props={data:Workspace;user:Person;api:ApiClient};
-export function AnalyticsLivePage({data,api}:Props){
+export function AnalyticsLivePage({api}:Props){
   const activeMetrics=activeAnalyticsMetrics();
   const [snapshot,setSnapshot]=useState<{tasks:Task[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[tick,setTick]=useState(0);
-  const [metric,setMetric]=useState(''),[state,setState]=useState(''),[spec,setSpec]=useState(''),[keyword,setKeyword]=useState('');
+  const [metric,setMetric]=useState(''),[state,setState]=useState(''),[keyword,setKeyword]=useState('');
   const [focus,setFocus]=useState(''),[trendMetric,setTrendMetric]=useState(()=>activeAnalyticsMetrics()[0]?.code||'WIRE_GAP'),[page,setPage]=useState(1);
   useEffect(()=>{
     const controller=new AbortController();let active=true;setBusy(true);setError('');
@@ -26,10 +26,10 @@ export function AnalyticsLivePage({data,api}:Props){
     return()=>{active=false;controller.abort();};
   },[api,tick]);
   const filtered=useMemo(()=>snapshot?.tasks.filter(t=>{
-    if(metric&&t.metric_code!==metric||state&&t.state!==state||spec&&t.specification_id!==spec)return false;
+    if(metric&&t.metric_code!==metric||state&&t.state!==state)return false;
     const q=keyword.trim().toLowerCase();
     return !q||[t.task_code,t.current_spool_code||t.context_snapshot?.spool_code,t.current_order_code||t.context_snapshot?.external_code].join(' ').toLowerCase().includes(q);
-  })||[],[snapshot,metric,state,spec,keyword]);
+  })||[],[snapshot,metric,state,keyword]);
   const summary=useMemo(()=>summarizeTasks(filtered),[filtered]);
   const stats=useMemo(()=>activeMetrics.map(m=>({...m,...summarizeTasks(filtered.filter(t=>t.metric_code===m.code))})),[activeMetrics,filtered]);
   const activeMetric=metric||(activeMetrics.some(m=>m.code===trendMetric)?trendMetric:(activeMetrics[0]?.code||'WIRE_GAP'));
@@ -38,7 +38,7 @@ export function AnalyticsLivePage({data,api}:Props){
   const options=useMemo(()=>({distribution:distributionOption(filtered),comparison:comparisonOption(filtered),trend:trendOption(filtered,activeMetric)}),[filtered,activeMetric]);
   const detail=filtered.filter(t=>focus==='FAIL'?(t.measurements!.failed>0):focus==='INVALID'?(t.measurements!.invalid>0):true);
   const pageCount=Math.max(1,Math.ceil(detail.length/10)),currentPage=Math.min(page,pageCount);
-  const reset=()=>{setMetric('');setState('');setSpec('');setKeyword('');setFocus('');setPage(1);};
+  const reset=()=>{setMetric('');setState('');setKeyword('');setFocus('');setPage(1);};
   function exportCsv(){
     const columns=['任务编号','当前盘号','当前工单','检测项','状态','采样总数','符合规则','超限','有效','无效/缺测','均值','最小值','最大值','单位','末次采样时间UTC'];
     const rows=detail.map(t=>{const m=t.measurements!;return [t.task_code,t.current_spool_code||t.context_snapshot?.spool_code,t.current_order_code||t.context_snapshot?.external_code,names[t.metric_code],taskState[t.state],m.total,m.passed,m.failed,m.valid,m.invalid,m.mean,m.minimum,m.maximum,m.unit,m.latest_sample_at];});
@@ -51,7 +51,6 @@ export function AnalyticsLivePage({data,api}:Props){
     <div className="analytics-filter-grid">
       <Field label="检测项目"><select value={metric} onChange={e=>{setMetric(e.target.value);setPage(1);}}><option value="">{activeMetrics.length===4?'全部四项检测':'全部检测项'}</option>{activeMetrics.map(m=><option key={m.code} value={m.code}>{m.name}</option>)}</select></Field>
       <Field label="任务状态"><select value={state} onChange={e=>{setState(e.target.value);setPage(1);}}><option value="">全部状态</option>{Object.entries(taskState).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></Field>
-      <Field label="产品规格"><select value={spec} onChange={e=>{setSpec(e.target.value);setPage(1);}}><option value="">全部规格</option>{data.catalog.product_specification.map(s=><option key={s.id} value={s.id}>{specificationLabel(s)}</option>)}</select></Field>
       <Field label="任务 / 盘号 / 工单"><input value={keyword} placeholder="搜索编号或名称" onChange={e=>{setKeyword(e.target.value);setPage(1);}}/></Field>
       <Button onClick={reset}>重置</Button>
     </div>

@@ -5,13 +5,15 @@ import { Panel } from '../../web/src/ui/Panel';
 import { DataTable } from '../../web/src/ui/DataTable';
 import { Button } from '../../web/src/ui/Button';
 import { Field } from '../../web/src/ui/Field';
+import { HashLink } from '../../web/src/ui/HashLink';
 import { Note } from '../../web/src/ui/Note';
 import { Modal } from '../../web/src/ui/Modal';
 import { Badge } from '../../web/src/ui/Badge';
 import { useRead } from '../../web/src/shared/useRead';
-import { navigate } from '../../web/src/app/hashRoute';
+import { adminEventMode, navigate } from '../../web/src/app/hashRoute';
 import { labelTime, names, shieldStructureLabel, trimNumber, type ApiClient, type Commands, type Person } from '../../web/src/shared/api';
 import { labelSecond } from '../../web/src/live/displayTime';
+import { dispositionLabel } from '../../web/src/live/alarmTypes';
 import { AdminPreferences } from '../../web/src/shared/preferences';
 import { isDualGaugeEnabled } from '../../web/src/shared/metricScope';
 import {
@@ -30,6 +32,7 @@ import {
   levelNames,
   localInputToIso,
   logEventNames,
+  logEventTitle,
   moduleNames,
   receiptStatusHints,
   receiptStatusNames,
@@ -75,34 +78,37 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
       CANCELLED: '已取消',
       TRIGGERED: '已触发',
       ACKNOWLEDGED: '已确认',
+      PENDING: '待确认',
+      PROCESSING: '处理中',
+      REVIEWED: '已结案',
+      COMPLETED: '已完成',
       HANDLED: '已处置',
       VERIFIED_CLOSED: '已复核结案',
     };
-    return map[String(v)] || String(v);
+    return map[String(v)] || '状态待核实';
   }
-  if (k === 'density') return v === 'compact' ? '紧凑' : v === 'comfortable' ? '舒适' : String(v);
+  if (k === 'disposition') return dispositionLabel(v) || '处理结论待核实';
+  if (k === 'density') return v === 'compact' ? '紧凑' : v === 'comfortable' ? '舒适' : '显示方式待核实';
   if (k === 'shield_structure') return shieldStructureLabel(String(v));
-  if (k === 'metric_code') return names[String(v)] || String(v);
+  if (k === 'metric_code') return names[String(v)] || '检测项目待核实';
   if (k === 'simultaneous_metrics' && Array.isArray(v)) {
-    return v.length ? v.map(x => names[String(x)] || String(x)).join('、') : '—';
+    return v.length ? v.map(x => names[String(x)] || '检测项目待核实').join('、') : '—';
   }
   if (k === 'specification_ids' && Array.isArray(v)) {
     return v.length ? v.join('、') : '—';
   }
   if (k === 'data_environment') {
-    return v === 'REAL' ? '设备现场采集' : v === 'SIMULATED' ? '模拟测试数据' : String(v);
+    return v === 'REAL' ? '设备现场采集' : v === 'SIMULATED' ? '模拟测试数据' : '来源待核实';
   }
   if (k === 'source_system' || k === 'creation_source') {
     const map: Record<string, string> = {
       PLATFORM: '平台创建',
       MES: 'MES下发',
       ODM_AUTO: '设备自动发现',
-      DEVICE_DISCOVERY: '设备自动建立',
-      AUTO: '自动发现',
       SCAN: '现场扫码',
       MANUAL: '人工录入',
     };
-    return map[String(v)] || String(v);
+    return map[String(v)] || '来源待核实';
   }
   if (k === 'unit') return v === '1' ? '比值' : String(v);
   if (k === 'core_count') return `${v} 芯`;
@@ -113,11 +119,11 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
   if (['delay_ms', 'tolerance_ms'].includes(k)) return `${trimNumber(String(v))} ms`;
   if (k === 'delivery_state') {
     const map: Record<string, string> = { PENDING: '等待推送', DELIVERED: '已送达', FAILED: '推送失败', RETRYING: '重试中' };
-    return map[String(v)] || String(v);
+    return map[String(v)] || '推送状态待核实';
   }
   if (k === 'approval_state') {
     const map: Record<string, string> = { APPROVED: '企业正式标准', TEST_ONLY: '企业配置标准', UNAPPROVED: '待审核' };
-    return map[String(v)] || String(v);
+    return map[String(v)] || '规则状态待核实';
   }
   if (k.endsWith('_at') && typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v)) {
     return labelSecond(v);
@@ -127,7 +133,7 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
       ? v
           .map(
             (r: any) =>
-              `${factoryNames[r.factory_id] || r.factory_id}：${roleNames[r.role_code] || r.role_code}`
+              `${factoryNames[r.factory_id] || '工厂名称待核实'}：${roleNames[r.role_code] || '角色待核实'}`
           )
           .join('；')
       : '无访问权限';
@@ -138,7 +144,7 @@ function formatDiffValue(k: string, v: any, factoryNames: Record<string, string>
   if (typeof v === 'string' && (k.endsWith('_id') || k === 'snapshot_hash') && isLongIdentifier(v)) {
     return <ShortIdCopy value={v} />;
   }
-  return typeof v === 'object' ? format(v) : String(v);
+  return typeof v === 'object' ? '详见下方原始记录' : String(v);
 }
 
 function AuditEventDialog({
@@ -239,7 +245,8 @@ function AuditEventDialog({
     inserted_count: '入库条数',
     fail_count: '超限条数',
     notes: '处置说明',
-    opinion: '复核意见',
+    disposition: '处理结论',
+    opinion: '处理意见',
     result: '处理结果',
     round: '采集轮次',
     credentials_changed: '密码已更新',
@@ -260,13 +267,15 @@ function AuditEventDialog({
   const resourceTypeLabel = formatAuditResource(r.resource_type);
   const actorLabel = formatAdminActor(r.actor_name, r.actor_type, r.actor_id);
   const reasonText = r.details?.reason || (r.details?.code ? ingestionReasonLabel(r.details.code) : '');
-  const hasStructuredDiff = keys.length > 0;
-  const formatFieldLabel = (k: string) => fields[k] || (/^[a-z0-9_]+$/i.test(k) ? `扩展属性（${k}）` : k);
+  const visibleKeys = keys.filter(k => Object.hasOwn(fields, k));
+  const summaryKeys = ['previous_state', 'target_state', 'disposition', 'opinion'].filter(
+    k => !visibleKeys.includes(k) && typeof r.details?.[k] === 'string' && r.details[k].trim()
+  );
 
   return (
     <AdminReadDialog
       title="操作审计详情"
-      subtitle={`${actionLabel} · ${actorLabel} · ${labelSecond(r.occurred_at)}`}
+      subtitle={`${actionLabel} · ${auditResultNames[r.result] || '结果待核实'} · ${actorLabel} · ${labelSecond(r.occurred_at)}`}
       onClose={onClose}
     >
       <div className="receipt-overview-card">
@@ -289,6 +298,12 @@ function AuditEventDialog({
             </div>
           </div>
         )}
+        {summaryKeys.map(k => (
+          <div className="meta-item" key={k} style={k === 'opinion' ? { gridColumn: '1 / -1' } : undefined}>
+            <span className="muted small">{fields[k]}</span>
+            <div>{formatDiffValue(k, r.details[k], factoryNames)}</div>
+          </div>
+        ))}
         {reasonText && (
           <div className="meta-item" style={{ gridColumn: '1 / -1' }}>
             <span className="muted small">变更原因 / 说明</span>
@@ -297,13 +312,13 @@ function AuditEventDialog({
         )}
       </div>
 
-      {hasStructuredDiff && (
+      {visibleKeys.length > 0 && (
         <>
           <h3>变更前后对照</h3>
           <DataTable
             headers={['变更项', '变更前', '变更后']}
-            rows={keys.map(k => [
-              formatFieldLabel(k),
+            rows={visibleKeys.map(k => [
+              fields[k],
               formatDiffValue(k, isArrayDiff ? rawBefore : before[k], factoryNames),
               formatDiffValue(k, isArrayDiff ? rawAfter : after[k], factoryNames),
             ])}
@@ -311,7 +326,8 @@ function AuditEventDialog({
         </>
       )}
 
-      <details className="tech-raw-details" open={!hasStructuredDiff}>
+      {visibleKeys.length < keys.length && <p className="muted small">其他变更项见下方原始记录。</p>}
+      <details className="tech-raw-details">
         <summary>原始记录（运维用）</summary>
         <pre className="admin-json">{format(r)}</pre>
       </details>
@@ -354,7 +370,7 @@ function BatchReceiptDialog({
           <span className="muted small">处理状态</span>
           <div className="receipt-stat-strip">
             <Badge tone={batch.state === 'COMPLETED' ? 'ok' : 'info'}>
-              {batchStateNames[batch.state] || batch.state}
+              {batchStateNames[batch.state] || '状态待核实'}
             </Badge>
             {!hasIssue && batch.state === 'COMPLETED' && (
               <span className="muted small">全部校验完成</span>
@@ -447,20 +463,14 @@ function BatchReceiptDialog({
                 ) : (
                   r.device_id || <span className="muted">未识别设备</span>
                 );
-                const reasonCell = r.error_code ? (
-                  <span title={`原始原因代码：${r.error_code}`}>
-                    {ingestionReasonLabel(r.error_code)}
-                  </span>
-                ) : r.receipt_status === 'DUPLICATE' ? (
-                  <span className="muted small">重复上传已自动去重</span>
-                ) : (
-                  <span className="muted">正常</span>
-                );
+                const reasonCell = r.error_code && r.error_code !== 'NONE'
+                  ? ingestionReasonLabel(r.error_code)
+                  : receiptStatusHints[r.receipt_status] || '原因待核实';
                 return [
                   `第 ${Number(r.input_index) + 1} 条`,
                   <span title={receiptStatusHints[r.receipt_status] || ''}>
                     <Badge tone={statusTone}>
-                      {receiptStatusNames[r.receipt_status] || r.receipt_status}
+                      {receiptStatusNames[r.receipt_status] || '状态待核实'}
                     </Badge>
                   </span>,
                   taskCell,
@@ -480,7 +490,11 @@ function BatchReceiptDialog({
 
       <details className="tech-raw-details">
         <summary>原始记录（运维用）</summary>
-        <pre className="admin-json">{format(batch)}</pre>
+        <pre className="admin-json">{format({
+          ...batch,
+          issues: allReceipts.filter(r => r.receipt_status !== 'STORED' || r.error_code)
+            .map(({ input_index, receipt_status, error_code }) => ({ input_index, receipt_status, error_code })),
+        })}</pre>
       </details>
     </AdminReadDialog>
   );
@@ -559,7 +573,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
   if (!allowed) return <Note>无账号管理权限。</Note>;
   const factoryName = (id: string) => {
     const f = options.value?.factories?.find((x: any) => x.id === id);
-    return f ? f.name : id;
+    return f ? f.name : '工厂名称待核实';
   };
   return (
     <>
@@ -622,7 +636,7 @@ export function AdminUsers({ api, commands, user, params }: Props) {
                 u.roles
                   .map(
                     (r: any) =>
-                      `${options.value?.factories?.find((x: any) => x.id === r.factory_id)?.name || r.factory_id}：${roleNames[r.role_code] || r.role_code}`
+                      `${factoryName(r.factory_id)}：${roleNames[r.role_code] || '角色待核实'}`
                   )
                   .join('；') || '未分配角色';
               return [
@@ -977,12 +991,7 @@ export function AdminSettings({ api, commands, user }: Props) {
 }
 
 export function AdminEvents({ api, user, params }: Props) {
-  const mode =
-      params.get('view') === 'logs'
-        ? 'logs'
-        : params.get('view') === 'diagnostics'
-          ? 'diagnostics'
-          : 'audits',
+  const mode = adminEventMode(params),
     logs = mode === 'logs',
     diag = mode === 'diagnostics';
   const allowed = user.permissions.includes(mode === 'audits' ? 'audit:read' : 'logs:read');
@@ -1037,7 +1046,7 @@ export function AdminEvents({ api, user, params }: Props) {
     request_id: '粘贴完整请求号定位',
     trace_id: '粘贴完整链路号定位',
     resource_id: '输入对象内部编号',
-    code: '如 ACCESS_DENIED',
+    code: '输入排障错误代码',
   };
 
   const devices = result.value?.devices || [];
@@ -1090,7 +1099,7 @@ export function AdminEvents({ api, user, params }: Props) {
       return (
         <select name={k} defaultValue={current}>
           <option value="">全部</option>
-          {!hasCurrent && <option value={current}>{dict[current] || current}</option>}
+          {!hasCurrent && <option value={current}>{dict[current] || '历史筛选项'}</option>}
           {entries.map(([code, text]) => (
             <option key={code} value={code}>
               {text}
@@ -1112,10 +1121,10 @@ export function AdminEvents({ api, user, params }: Props) {
   return (
     <>
       <PageTitle
-        title={logs ? '运行日志' : diag ? '采集诊断' : '操作审计'}
+        title={mode === 'audits' ? '操作审计' : '运行日志'}
         subtitle={
           logs
-            ? '异常、慢请求和管理变更 · 保留 7 天'
+            ? '异常、慢请求、登录和管理变更等 · 保留 7 天'
             : diag
               ? '设备每次上报的入库结果'
               : '人员和系统的业务变更'
@@ -1126,6 +1135,16 @@ export function AdminEvents({ api, user, params }: Props) {
         <Note>无权查看。</Note>
       ) : (
         <>
+          {mode !== 'audits' && (
+            <nav aria-label="日志分类" className="row b3-tabs admin-log-tabs">
+              <HashLink route={logs ? `audit?${params}` : 'audit?view=logs'} aria-current={logs ? 'page' : undefined}>
+                系统运行日志
+              </HashLink>
+              <HashLink route={diag ? `audit?${params}` : 'audit?view=diagnostics'} aria-current={diag ? 'page' : undefined}>
+                数据接收记录
+              </HashLink>
+            </nav>
+          )}
           <form
             className="filters"
             onSubmit={e => {
@@ -1221,14 +1240,11 @@ export function AdminEvents({ api, user, params }: Props) {
               table
               title={logs ? '运行日志列表' : diag ? '数据接收批次列表' : '操作审计记录列表'}
             >
-              {logs && (
+              {logs && (result.value.expired || result.value.available?.earliest) && (
                 <Note>
                   {result.value.expired
                     ? '超出 7 天保留期。'
-                    : result.value.available?.earliest
-                      ? `最早可查：${labelSecond(result.value.available.earliest)}`
-                      : '暂无日志。'}{' '}
-                  普通成功查询与设备心跳默认不落库；仅保留错误、慢请求及管理变更记录。
+                    : `最早可查时间为 ${labelSecond(result.value.available!.earliest)}`}
                 </Note>
               )}
 
@@ -1253,7 +1269,9 @@ export function AdminEvents({ api, user, params }: Props) {
                       ? [
                           <>
                             <span title={labelTime(r.occurred_at)}>{labelSecond(r.occurred_at)}</span>
-                            <div className="muted small">{r.status ? `耗时 ${r.duration_ms ?? 0} ms` : (r.duration_ms ? `耗时 ${r.duration_ms} ms` : '内部事件')}</div>
+                            {r.duration_ms != null && (Boolean(r.status) || r.duration_ms > 0) && (
+                              <div className="muted small">耗时 {r.duration_ms} ms</div>
+                            )}
                           </>,
                           <>
                             <Badge
@@ -1261,17 +1279,12 @@ export function AdminEvents({ api, user, params }: Props) {
                                 r.level === 'ERROR' ? 'danger' : r.level === 'WARN' ? 'warn' : 'info'
                               }
                             >
-                              {levelNames[r.level] || r.level}
+                              {levelNames[r.level] || '级别待核实'}
                             </Badge>
-                            <div className="muted small">{moduleNames[r.module] || r.module || '—'}</div>
+                            <div className="muted small">{moduleNames[r.module] || '其他模块'}</div>
                           </>,
                           <>
-                            <strong>{r.message || logEventNames[r.event] || '请求记录'}</strong>
-                            {(r.method || r.route || r.context?.method || r.context?.route) && (
-                              <div className="muted small">
-                                <code>{`${r.method || r.context?.method || ''} ${r.route || r.context?.route || ''}`.trim()}</code>
-                              </div>
-                            )}
+                            <strong>{logEventTitle(r)}</strong>
                             {r.context_labels?.task_id && (
                               <div className="muted small">任务：{r.context_labels.task_id}</div>
                             )}
@@ -1287,7 +1300,7 @@ export function AdminEvents({ api, user, params }: Props) {
                         ? [
                             <span title={labelTime(r.received_at)}>{labelSecond(r.received_at)}</span>,
                             <Badge tone={r.state === 'COMPLETED' ? 'ok' : 'info'}>
-                              {batchStateNames[r.state] || r.state}
+                              {batchStateNames[r.state] || '状态待核实'}
                             </Badge>,
                             `共 ${r.total} 条 · 入库 ${r.stored} · 重复 ${r.duplicate}`,
                             (r.quarantined || 0) + (r.rejected || 0) > 0 ? (
@@ -1311,7 +1324,7 @@ export function AdminEvents({ api, user, params }: Props) {
                               </div>
                             </>,
                             <Badge tone={r.result === 'SUCCESS' ? 'ok' : 'danger'}>
-                              {auditResultNames[r.result] || r.result}
+                              {auditResultNames[r.result] || '结果待核实'}
                             </Badge>,
                             <ShortIdCopy value={r.request_id} />,
                             <Button onClick={() => setDetail(r)}>查看详情</Button>,
@@ -1326,7 +1339,7 @@ export function AdminEvents({ api, user, params }: Props) {
         </>
       )}
 
-      {detail && logs && <LogDialog record={detail} onClose={() => setDetail(null)} />}
+      {detail && logs && <LogDialog record={detail} devices={devices} onClose={() => setDetail(null)} />}
       {detail && mode === 'audits' && (
         <AuditEventDialog
           record={detail}

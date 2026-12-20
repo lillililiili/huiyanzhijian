@@ -77,6 +77,11 @@ export function isAllMetricsEnabled(raw?: string): boolean {
   return enabledMetrics(raw).length === ALL_METRIC_CODES.length;
 }
 
+export function isWireGapOnlyMode(raw?: string): boolean {
+  const list = enabledMetrics(raw);
+  return list.length === 1 && list[0] === "WIRE_GAP";
+}
+
 export function isMetricEnabled(code: string, raw?: string): boolean {
   return enabledMetrics(raw).includes(code as MetricCode);
 }

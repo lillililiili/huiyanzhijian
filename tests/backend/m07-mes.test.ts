@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 const require = createRequire(resolve('package.json')), { Pool } = require('pg');
 const root = resolve('../..');
@@ -20,19 +22,27 @@ const local = Object.fromEntries(
 const access = JSON.parse(readFileSync(resolve(root, 'runtime/b1/access.json'), 'utf8'));
 
 const name = 'hy_m07_test_' + Date.now();
+const port = Number(process.env.M07_TEST_PORT || 4220);
+assert.ok(Number.isInteger(port) && port > 1024 && port < 65535);
+function testDatabase(connection: string) {
+  const url = new URL(connection);
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(url.hostname), 'M07 tests require a local PostgreSQL fixture');
+  url.pathname = '/' + name;
+  return url.toString();
+}
 const env = {
   ...process.env,
   ...local,
-  DATABASE_URL: local.DATABASE_URL.replace('/huiyan_b1', '/' + name),
-  MIGRATION_DATABASE_URL: local.MIGRATION_DATABASE_URL.replace('/huiyan_b1', '/' + name),
-  PORT: '4220',
+  DATABASE_URL: testDatabase(local.DATABASE_URL),
+  MIGRATION_DATABASE_URL: testDatabase(local.MIGRATION_DATABASE_URL),
+  PORT: String(port),
 };
 
 const evidence = resolve(root, '临时文件夹/M07_MES出站队列与ACK闭环', name);
 mkdirSync(evidence, { recursive: true });
 
 let api: ChildProcess, logs = '';
-const url = 'http://127.0.0.1:4220/api/v1';
+const url = 'http://127.0.0.1:' + port + '/api/v1';
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function req(path: string, b?: any, h: any = {}, key = randomUUID()) {
@@ -72,7 +82,7 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
 
   try {
     // 重新构建 platform 生产代码
-    execFileSync('cmd', ['/c', 'npm', 'run', 'build'], { stdio: 'pipe' });
+    execFileSync(process.execPath, [require.resolve('typescript/bin/tsc')], { stdio: 'pipe' });
 
     api = spawn(process.execPath, ['dist/composition/main.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     api.stdout!.on('data', s => logs += s);
@@ -103,7 +113,7 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
       assert.equal((await req('/mes/enqueue-task', { task_id: 't1' }, viewer)).status, 403);
     });
 
-    let createdTaskId = '';
+    let createdTaskId = '', automaticId = '';
     await t.test('prepare task, spool and measurements for MES outbound', async () => {
       // 1. 创建工单
       const wo = ok(await req('/work-orders', { external_code: 'WO-MES-20261028-01', specification_id: 'SP035-400' }, admin));
@@ -127,47 +137,53 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
       }, admin));
       createdTaskId = task.id;
 
-      // 启动并结束任务以生成完工记录
-      await req(`/tasks/${task.id}:start`, {}, admin);
-      await req(`/tasks/${task.id}:end`, {}, admin);
-
-      // 插入测量数据
-      const r1 = randomUUID(), r2 = randomUUID(), r3 = randomUUID();
-      await owner.query(`
-        INSERT INTO m04.measurement_record(
-          id, factory_id, device_id, source_record_key, capture_session_id, capture_sequence,
-          task_id, sample_kind, sample_time, time_source, position_m, position_quality,
-          source_type, data_environment, data_status, receipt_status, raw_payload, payload_hash, schema_version
-        ) VALUES
-        ($1, 'factory-local', 'HY-DG-01', 'K1', 'S1', 1, $4, 'NEW_SAMPLE', now() - interval '2 minutes', 'DEVICE', 10.0, 'VERIFIED', 'DEVICE', 'SIMULATED', 'VALID', 'STORED', '{}', 'H1', '1.0'),
-        ($2, 'factory-local', 'HY-DG-01', 'K2', 'S1', 2, $4, 'NEW_SAMPLE', now() - interval '1 minute', 'DEVICE', 20.0, 'VERIFIED', 'DEVICE', 'SIMULATED', 'VALID', 'STORED', '{}', 'H2', '1.0'),
-        ($3, 'factory-local', 'HY-DG-01', 'K3', 'S1', 3, $4, 'NEW_SAMPLE', now(), 'DEVICE', 30.0, 'VERIFIED', 'DEVICE', 'SIMULATED', 'VALID', 'STORED', '{}', 'H3', '1.0')
-      `, [r1, r2, r3, task.id]);
-
-      await owner.query(`
-        INSERT INTO m04.measurement_value(record_id, metric_code, value, unit, data_status, source_quality_result, window_definition) VALUES
-        ($1, 'SHIELD_OVERLAP_RATE', 14.5, '%', 'VALID', 'PASS', '{"kind":"POINT"}'),
-        ($2, 'WIRE_GAP', 1.2, 'mm', 'VALID', 'PASS', '{"kind":"POINT"}'),
-        ($3, 'OVALITY', 1.8, '%', 'VALID', 'PASS', '{"kind":"POINT"}')
-      `, [r1, r2, r3]);
-
-      await owner.query(`
-        INSERT INTO m04.measurement_evaluation(record_id, version, quality_result, reason_code, rule_snapshot) VALUES
-        ($1, 1, 'PASS', 'NONE', '{}'),
-        ($2, 1, 'PASS', 'NONE', '{}'),
-        ($3, 1, 'PASS', 'NONE', '{}')
-      `, [r1, r2, r3]);
+      // Bind one simulated task and ingest through M04 so projections and the final report agree.
+      await owner.query("UPDATE m07.mes_endpoint SET base_url=$1 WHERE id='mes-mock-default'", [url+'/mes/mock-receiver']);
+      ok(await req('/tasks/'+task.id+':start', {}, {...admin, 'If-Match': String(task.version)}));
+      const unready = await req('/mes/enqueue-task', {task_id: task.id}, admin);
+      assert.equal(unready.status,422);
+      assert.equal(unready.body.code,'MES_TASK_NOT_ENDED');
+      const device = {Authorization:'Bearer ' + access.device_token};
+      const assignment = ok(await req('/devices/HY-DG-01/assignment',undefined,device)).assignment;
+      const session = ok(await req('/device-sessions',{
+        schema_version:'1.0', device_id:'HY-DG-01', data_environment:'SIMULATED',
+        client_session_id:randomUUID(), producer_version:'test',
+      },device));
+      const capture = randomUUID();
+      ok(await req('/devices/HY-DG-01/assignment-acks',{
+        schema_version:'1.0', ack_id:randomUUID(), connection_id:session.connection_id,
+        binding_id:assignment.binding_id, binding_version:assignment.binding_version,
+        snapshot_hash:assignment.snapshot_hash, result:'APPLIED', effective_at:new Date().toISOString(),
+        capture_session_id:capture, first_capture_sequence:'1', reason_code:null,
+      },device));
+      const records = ['14.5','15','16'].map((value,i)=>({
+        record_id:'mes-'+i, device_id:'HY-DG-01', capture_session_id:capture, capture_sequence:String(i+1),
+        source_record_id:'mes-'+i, source_session_id:null, source_sequence:null, sample_kind:'NEW_SAMPLE',
+        task_id:task.id, binding_id:assignment.binding_id, binding_version:assignment.binding_version,
+        sample_time:new Date().toISOString(), time_source:'SIMULATOR', position_m:String(10+i*10),
+        position_quality:'KNOWN', position_segment_id:'segment-1', source_type:'DEVICE', data_environment:'SIMULATED',
+        data_status:'VALID', recipe_version_id:assignment.recipe_version_id, evidence_refs:[],
+        raw:{schema_version:'overlap-sim.v1',data:{test:true}},
+        values:[{metric_code:'SHIELD_OVERLAP_RATE',value,unit:'%',data_status:'VALID',
+          source_quality_result:'NOT_EVALUATED',method_id:'test-dg',reason_code:null,
+          window:{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null}}],
+      }));
+      const batch = ok(await req('/measurements:ingest',{
+        schema_version:'1.0', batch_id:randomUUID(), sent_at:new Date().toISOString(), records,
+      },device));
+      assert.deepEqual(batch.items.map((x:any)=>x.receipt_status),['STORED','STORED','STORED']);
+      const current = ok(await req('/tasks/'+task.id,undefined,admin));
+      const end = ok(await req('/tasks/'+task.id+':end',{reason:'测试完工'},{...admin,'If-Match':String(current.version)}));
+      assert.equal(end.auto_report.final_result,'PASS');
+      assert.equal(end.auto_mes.status,'ACKNOWLEDGED');
+      automaticId = end.auto_mes.delivery_id;
     });
 
     let deliveryId = '';
     await t.test('enqueue task quality result to MES outbox, compute HMAC signature and handshake ACK', async () => {
-      // 确保默认端点 URL 指向当前进程的端口
-      await owner.query(
-        "UPDATE m07.mes_endpoint SET base_url = 'http://127.0.0.1:4220/api/v1/mes/mock-receiver' WHERE id = 'mes-mock-default'"
-      );
-
-      // 将完工任务推入出站通道并立即投递
+      // Replaying completion reuses the original delivery and frozen ACK.
       const res = ok(await req('/mes/enqueue-task', { task_id: createdTaskId }, admin));
+      assert.equal(res.delivery_id,automaticId);
       assert.ok(res.delivery_id, '必须生成 delivery_id');
       assert.equal(res.state, 'SENT');
       assert.equal(res.status, 'ACKNOWLEDGED');
@@ -183,7 +199,15 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
       assert.equal(item.status, 'ACKNOWLEDGED');
       assert.equal(item.business_ack, res.ack_code);
       assert.equal(item.attempt_count, 1);
-      assert.ok(item.payload.metric_results.length >= 3, '出站报文必须完整组装指标数据');
+      assert.equal(item.payload.metric_results.length,1);
+      assert.equal(item.payload.metric_results[0].metric_code,'SHIELD_OVERLAP_RATE');
+      assert.equal(item.payload.metric_results[0].sample_count,3);
+      assert.equal(item.payload.metric_results[0].mean_value,15.167);
+      assert.equal(item.payload.inspection_scope.effective_coverage_m,20);
+      assert.equal(item.payload.delivery_id,deliveryId);
+      assert.equal(item.payload.overall_verdict,'PASS');
+      const replay = await Promise.all(Array.from({length:12},()=>req('/mes/enqueue-task',{task_id:createdTaskId},admin)));
+      for (const r of replay) assert.equal(ok(r).delivery_id,deliveryId);
 
       // 验证兼容视图 m07.measurement_outbox
       const viewRes = await owner.query('SELECT * FROM m07.measurement_outbox WHERE id = $1', [deliveryId]);
@@ -195,6 +219,10 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
       const retryRes = ok(await req(`/mes/outbox/${deliveryId}/retry`, {}, admin));
       assert.equal(retryRes.status, 'ACKNOWLEDGED');
       assert.ok(retryRes.ack_code);
+      const done = ok(await req('/mes/deliveries?task_id='+createdTaskId,undefined,admin));
+      assert.equal(done.items.length,1);
+      assert.equal(done.items[0].attempt_count,1);
+      assert.equal(done.items[0].business_ack,retryRes.ack_code);
 
       // 2. 模拟网络异常或故障端点
       const fakeDeliveryId = randomUUID();
@@ -204,26 +232,33 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
           state, attempt_count, max_attempts, payload, payload_hash, next_attempt_at
         ) VALUES(
           $1, 'factory-local', 'mes-mock-default', $2, 'TASK-QC:fake-01', 'INSPECTION_REPORT',
-          'FAILED', 1, 5, '{"spool_code":"SP-ERR"}'::jsonb, 'hash-fake', now()
+          'FAILED', 1, 5, jsonb_build_object('spool_code','SP-ERR','delivery_id',$1::uuid), 'hash-fake', now()
         )
       `, [fakeDeliveryId, createdTaskId]);
 
-      // 将端点改为一个无效地址以触发网络故障
-      await owner.query("UPDATE m07.mes_endpoint SET base_url = 'http://127.0.0.1:59999/unreachable' WHERE id = 'mes-mock-default'");
+      // Only contact our own fault receiver; an unused-looking port might belong to another process.
+      const drop = createServer(req => req.socket.destroy());
+      drop.listen(port+1,'127.0.0.1');
+      await once(drop,'listening');
+      try {
+        await owner.query("UPDATE m07.mes_endpoint SET base_url=$1 WHERE id='mes-mock-default'", ['http://127.0.0.1:' + (port+1) + '/unreachable']);
 
-      const failRetry = ok(await req(`/mes/outbox/${fakeDeliveryId}/retry`, {}, admin));
-      assert.equal(failRetry.state, 'FAILED');
-      assert.equal(failRetry.status, 'RETRYING', '失败但未超最大重试次数应标记为 RETRYING');
+        const failRetry = ok(await req(`/mes/outbox/${fakeDeliveryId}/retry`, {}, admin));
+        assert.equal(failRetry.state, 'FAILED');
+        assert.equal(failRetry.status, 'RETRYING', '失败但未超最大重试次数应标记为 RETRYING');
 
-      // 检查指数退避 next_attempt_at 确实被写入
-      const failRow = await owner.query('SELECT attempt_count, next_attempt_at FROM m07.mes_delivery WHERE id = $1', [fakeDeliveryId]);
-      assert.equal(failRow.rows[0].attempt_count, 2);
-      assert.ok(failRow.rows[0].next_attempt_at, '指数退避重试时间必须被设置');
+        // 检查指数退避 next_attempt_at 确实被写入
+        const failRow = await owner.query('SELECT attempt_count, next_attempt_at FROM m07.mes_delivery WHERE id = $1', [fakeDeliveryId]);
+        assert.equal(failRow.rows[0].attempt_count, 2);
+        assert.ok(failRow.rows[0].next_attempt_at, '指数退避重试时间必须被设置');
+      } finally {
+        drop.close();
+      }
 
       // 3. 模拟业务拒绝（如 400 Bad Request）
       // 将端点恢复为 mock receiver，但修改 payload 使得缺失 spool_code
-      await owner.query("UPDATE m07.mes_endpoint SET base_url = 'http://127.0.0.1:4220/api/v1/mes/mock-receiver' WHERE id = 'mes-mock-default'");
-      await owner.query("UPDATE m07.mes_delivery SET payload = '{\"bad\":\"no_spool\"}'::jsonb WHERE id = $1", [fakeDeliveryId]);
+      await owner.query("UPDATE m07.mes_endpoint SET base_url=$1 WHERE id='mes-mock-default'", [url + '/mes/mock-receiver']);
+      await owner.query("UPDATE m07.mes_delivery SET payload = payload - 'spool_code' WHERE id = $1", [fakeDeliveryId]);
 
       const rejectRetry = ok(await req(`/mes/outbox/${fakeDeliveryId}/retry`, {}, admin));
       assert.equal(rejectRetry.state, 'FAILED');
@@ -233,7 +268,7 @@ test('M07 Customer MES Outbound Queue, HMAC-SHA256 Delivery, Business ACK & Retr
     await t.test('outbox worker batch polling process', async () => {
       // 触发 Worker 批量处理接口
       const procRes = ok(await req('/mes/outbox/process', { batch_size: 5 }, admin));
-      assert.ok(typeof procRes.processed === 'number');
+      assert.equal(procRes.processed,0,'已拒收和已确认任务不得自动补发');
       assert.ok(typeof procRes.success === 'number');
       assert.ok(typeof procRes.failed === 'number');
     });

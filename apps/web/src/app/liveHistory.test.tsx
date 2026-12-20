@@ -16,9 +16,9 @@ afterEach(async () => { if(root)await act(async()=>root.unmount()); container?.r
 const row = (id: string, position="1.0"): Measurement => ({id,ingest_order:id,value:"8.0000000001",unit:"%",metric_code:"OVALITY",quality_result:"FAIL",evaluation_reason:null,receipt_status:"STORED",eligibility:"TEST_ONLY",position_eligibility:"UNVERIFIED",received_at:"2026-10-26T00:00:00.123456Z",raw_payload:{task_id:"task",device_id:"HY-BY-01",record_id:id,sample_time:"2026-10-26T00:00:00.123456Z",position_m:position,position_quality:"UNKNOWN",data_status:"VALID",data_environment:"SIMULATED",capture_sequence:id,recipe_version_id:null,values:[]}});
 test("history paging shows filtered totals and exports all frozen pages without losing decimals", async () => {
   const api = new ApiClient();
-  const request = vi.spyOn(api,"request").mockImplementation(async path => path.includes("cursor=") ? {items:[row("1")],total:26,has_more:false,next_cursor:null,as_of:"cutoff"} : {items:[row("2")],total:26,has_more:true,next_cursor:"signed-cursor",as_of:"cutoff"});
+  const request = vi.spyOn(api,"request").mockImplementation(async path => path.includes("cursor=") ? {items:[row("1")],total:26,has_more:false,next_cursor:null,as_of:"cutoff"} : {items:Array.from({length:25}, (_,i)=>row(String(26-i))),total:26,has_more:true,next_cursor:"signed-cursor",as_of:"cutoff"});
   await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams("quality=FAIL")}/>);
-  expect(container.textContent).toContain("第1页 · 1条");
+  expect(container.textContent).toContain("第1页 · 25条");
   expect(container.textContent).toContain("第 1 / 2 页 · 共 26 条");
   await click("下一页");
   expect(container.textContent).toContain("第2页 · 1条");
@@ -26,7 +26,7 @@ test("history paging shows filtered totals and exports all frozen pages without 
   await click("导出原始JSON");
   expect(downloadFile).toHaveBeenCalledOnce();
   const payload=JSON.parse(String(vi.mocked(downloadFile).mock.calls[0][1]));
-  expect(payload.records.map((r:Measurement)=>r.id)).toEqual(["2","1"]);
+  expect(payload.records.map((r:Measurement)=>r.id)).toEqual(Array.from({length:26}, (_,i)=>String(26-i)));
   expect(payload.records[0].value).toBe("8.0000000001");
   expect(payload.records[0].raw_payload.sample_time).toBe("2026-10-26T00:00:00.123456Z");
   expect(payload.filters.quality).toBe("FAIL");
@@ -161,7 +161,20 @@ test("history display and CSV keep query-time association when the workspace has
  const data={...emptyWorkspace,tasks:[{id:'task',spool_id:'b',task_code:'202610260003',context_snapshot:{spool_code:'创建盘'}}],spools:[{id:'b',spool_code:'后改盘B',work_order_id:'wb'}]} as any;
  await render(<Measurements api={api} data={data} params={new URLSearchParams()}/>);
  expect(container.textContent).toContain('查询时盘A');await click('导出完整筛选CSV');
- const csv=String(vi.mocked(downloadFile).mock.calls[0][1]);expect(csv).toContain('查询时盘A');expect(csv).toContain('创建盘');expect(csv).not.toContain('后改盘B');
+ const csv=String(vi.mocked(downloadFile).mock.calls[0][1]);expect(csv).toContain('查询时盘A');expect(csv).not.toMatch(/创建盘|后改盘B|工单A|关联盘号/);
+ const [header,values]=csv.replace(/^\uFEFF/,'').split('\r\n');
+ expect(header).toBe('"采样时间（北京时间）","任务单号","设备","指标","来源米数(m)","当时线速度(m/min)","实测值","单位","数据有效性","判定结论","判定说明","接收时间（北京时间）","查询截止（北京时间）","记录编号"');
+ expect(values.split(',')).toHaveLength(14);
+ expect(values.split(',')[1]).toBe('"查询时盘A"');
+});
+
+test("旧范围链接继续按原范围查询，只提示关联任务数量", async()=>{
+ const api=new ApiClient();
+ const request=vi.spyOn(api,'request').mockResolvedValue({items:[],has_more:false,scope:{root_id:'a',members:[{id:'a',spool_code:'盘-A'}],task_count:3}});
+ await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams('spool=a')}/>);
+ expect(request.mock.calls[0][0]).toContain('spool_id=a');
+ expect(container.textContent).toContain('3 个关联任务');
+ expect(container.textContent).not.toMatch(/主盘|归并|盘-A|个身份/);
 });
 
 
@@ -184,7 +197,11 @@ test("ovality detection removes sheath box and illustration, and drawer shows re
             minor_axis_mm: "40.000000",
             average_diameter_mm: "42.000000",
             ovality_difference_mm: "4.000000",
+            axis1_position_pct: 17,
+            axis2_position_pct: 26,
             registers: {
+              tx_frame_hex: "test-tx",
+              rx_frame_hex: "test-rx",
               "0x0200_status_word": "0x0002",
               "0x0201_avg_diameter_001mm": 4200,
               "0x0202_axis1_diameter_001mm": 4000,
@@ -214,12 +231,47 @@ test("ovality detection removes sheath box and illustration, and drawer shows re
   expect(document.body.textContent).not.toContain("线缆不圆度示意图");
   const drawerCard = document.body.querySelector('[data-testid="ovality-drawer-card"]');
   expect(drawerCard).toBeTruthy();
-  expect(drawerCard?.textContent).toContain("170A-2D 双向测径仪观测与椭圆长短轴数据");
+  expect(drawerCard?.textContent).toContain("双向测径仪观测明细");
+  expect(drawerCard?.textContent).not.toMatch(/实报解析|面板状态|Alm\+|Norm|Opmac-170AL2-2D/);
   expect(drawerCard?.textContent).toContain("44 / 40");
   expect(drawerCard?.textContent).toContain("42");
+  expect(drawerCard?.textContent).toContain("光束位置偏移 17%");
+  expect(drawerCard?.textContent).toContain("光束位置偏移 26%");
+  expect(drawerCard?.textContent).not.toMatch(/寄存器|Modbus|TX:|RX:|20[0-5]H|4[123]H/);
+  const technical = document.querySelector<HTMLDetailsElement>('.drawer details.ux-technical')!;
+  expect(technical.open).toBe(false);
+  await act(async () => technical.querySelector('summary')!.click());
+  expect(technical.open).toBe(true);
+  expect(technical.textContent).toContain("202H X径:4000");
+  expect(technical.textContent).toContain("TX: test-tx");
+  expect(technical.textContent).toContain("RX: test-rx");
   await act(async () => detailButtons[1].click());
   const scalarCard = document.body.querySelector('[data-testid="ovality-drawer-card"]');
-  expect(scalarCard?.textContent).toContain("未携带 X/Y 轴两点距离原始观测字段");
+  expect(scalarCard?.textContent).toContain("未记录 X/Y 轴直径");
+  expect(scalarCard?.textContent).not.toMatch(/前端|服务端/);
+  expect(document.querySelector('.drawer details.ux-technical')?.hasAttribute('open')).toBe(false);
+  expect(document.querySelector('.drawer')?.textContent).not.toMatch(/test-tx|test-rx/);
+});
+
+test("观测摘要不把未上报的状态、光束位置或缺失轴径显示为实测值", async () => {
+  const api = new ApiClient();
+  const samples = ["41.0", null].map((x, i) => {
+    const sample = row(String(i + 1));
+    return { ...sample, raw_payload: { ...sample.raw_payload, raw: { data: { observation: {
+      diameter_x_mm: x, diameter_y_mm: "42.0", axis2_position_pct: 0, registers: {},
+    } } } } };
+  });
+  vi.spyOn(api, "request").mockResolvedValue({ items: samples, total: 2, has_more: false, next_cursor: null, as_of: "cutoff" });
+  await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams()} />);
+  const buttons = [...container.querySelectorAll("button")].filter(b => b.textContent === "详情");
+  await act(async () => buttons[0].click());
+  const card = () => document.querySelector('[data-testid="ovality-drawer-card"]')!.textContent!;
+  expect(card()).toContain("X 轴 · 光束位置未上报");
+  expect(card()).toContain("Y 轴 · 光束位置偏移 0%");
+  expect(document.querySelector('.drawer details.ux-technical')?.textContent).not.toContain("0x0002");
+  await act(async () => buttons[1].click());
+  expect(card()).toContain("未记录 X/Y 轴直径");
+  expect(card()).not.toContain("NaN");
 });
 
 
@@ -456,4 +508,93 @@ test("wire gap live table, defect modal, detail drawer, and CSV export expose me
   const csv = String(vi.mocked(downloadFile).mock.calls[0][1]);
   expect(csv).toContain('"来源米数(m)","当时线速度(m/min)","实测值"');
   expect(csv).toContain('"18.5","24.6","3.42"');
+});
+
+test("alarm history and export retain the event scope on every page",async()=>{
+  const api=new ApiClient();
+  const request=vi.spyOn(api,"request").mockImplementation(async path=>path.includes("cursor=")
+    ? {items:[row("1")],total:2,has_more:false,next_cursor:null,as_of:"cutoff"}
+    : {items:[row("2")],total:2,has_more:true,next_cursor:"first",as_of:"cutoff"});
+  await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams("task_id=task&quality=FAIL&alarm_id=event-1")}/>);
+  await click("下一页");
+  await click("导出原始JSON");
+  const queries=request.mock.calls.map(([path])=>new URLSearchParams(path.split("?")[1]));
+  expect(queries.map(q=>q.get("alarm_id"))).toEqual(["event-1","event-1","event-1"]);
+  expect(queries.map(q=>q.get("export"))).toEqual([null,null,"1"]);
+  expect(queries.at(-1)!.get("limit")).toBe("100");
+  expect(container.textContent).toContain("本次报警");
+  expect(container.querySelector("details.ux-advanced summary")?.textContent).toBe("高级筛选");
+  expect(container.textContent).not.toContain("仅显示超限记录");
+  expect(container.textContent).not.toContain("符合规则");
+  expect(JSON.parse(String(vi.mocked(downloadFile).mock.calls[0][1])).filters.alarm_id).toBe("event-1");
+});
+
+test("export paces cursor reads, honours Retry-After and retries the same cursor exactly once",async()=>{
+  vi.useFakeTimers();
+  const page=(id:string,next:string|null)=>new Response(JSON.stringify({code:"OK",data:{items:[row(id)],total:3,has_more:!!next,next_cursor:next,as_of:"cutoff"}}));
+  const send=vi.fn().mockResolvedValueOnce(page("3","a"))
+    .mockResolvedValueOnce(new Response("busy",{status:429,headers:{"Retry-After":"2"}}))
+    .mockResolvedValueOnce(page("2","b")).mockResolvedValueOnce(page("1",null));
+  await render(<Measurements api={new ApiClient(send)} data={emptyWorkspace} params={new URLSearchParams()}/>);
+  await click("导出完整筛选CSV");
+  await act(async()=>vi.advanceTimersByTimeAsync(1999).then(()=>{}));
+  expect(send).toHaveBeenCalledTimes(2);
+  await act(async()=>vi.advanceTimersByTimeAsync(1).then(()=>{}));
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(send.mock.calls[1][0]).toBe(send.mock.calls[2][0]);
+  expect(downloadFile).not.toHaveBeenCalled();
+  await act(async()=>vi.advanceTimersByTimeAsync(1000).then(()=>{}));
+  expect(send).toHaveBeenCalledTimes(4);
+  expect(String(vi.mocked(downloadFile).mock.calls[0][1]).split("\r\n")).toHaveLength(4);
+  expect(container.querySelector("table")).toBeTruthy();
+});
+
+test("cancel export aborts an outstanding page without hiding the table or saving a file",async()=>{
+  const api=new ApiClient();
+  let signal:AbortSignal|undefined;
+  vi.spyOn(api,"request").mockImplementation(async (path,_body,_headers,s)=>{
+    if(!path.includes("cursor="))return {items:[row("1")],total:2,has_more:true,next_cursor:"next"};
+    signal=s;
+    return new Promise((_,reject)=>s?.addEventListener("abort",()=>reject(Error("cancelled"))));
+  });
+  await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams()}/>);
+  await click("导出原始JSON");
+  await click("取消导出");
+  expect(signal?.aborted).toBe(true);
+  expect(downloadFile).not.toHaveBeenCalled();
+  expect(container.querySelector("table")).toBeTruthy();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
+test("never download a truncated or duplicated export",async()=>{
+  const api=new ApiClient();
+  const request=vi.spyOn(api,"request").mockResolvedValueOnce({items:[row("2")],total:2,has_more:true,next_cursor:"a",as_of:"cutoff"});
+  await render(<Measurements api={api} data={emptyWorkspace} params={new URLSearchParams()}/>);
+  for(const items of [[],[row("2")]]){
+    request.mockResolvedValueOnce({items,total:2,has_more:false,next_cursor:null,as_of:"cutoff"});
+    await click("导出原始JSON");
+    expect(downloadFile).not.toHaveBeenCalled();
+    expect(container.querySelector("table")).toBeTruthy();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("导出失败");
+  }
+});
+
+test("persistent rate limits stop after three retries, then allow manual retry on the same table",async()=>{
+  vi.useFakeTimers();
+  const next={items:[row("1")],total:2,has_more:false,next_cursor:null,as_of:"cutoff"};
+  const busy=()=>new Response("busy",{status:429});
+  const send=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({code:"OK",data:{...next,items:[row("2")],has_more:true,next_cursor:"a"}})))
+    .mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy())
+    .mockResolvedValueOnce(new Response(JSON.stringify({code:"OK",data:next})));
+  await render(<Measurements api={new ApiClient(send)} data={emptyWorkspace} params={new URLSearchParams()}/>);
+  await click("导出原始JSON");
+  await act(async()=>{await vi.advanceTimersByTimeAsync(60000);});
+  expect(send).toHaveBeenCalledTimes(5);
+  expect(downloadFile).not.toHaveBeenCalled();
+  expect(container.querySelector("table")).toBeTruthy();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("导出失败");
+  await click("导出原始JSON");
+  expect(send).toHaveBeenCalledTimes(6);
+  expect(downloadFile).toHaveBeenCalledOnce();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
 });

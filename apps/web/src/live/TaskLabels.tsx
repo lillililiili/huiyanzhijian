@@ -18,7 +18,11 @@ export function TaskLabels({api,data,orderId,taskId,close}:{api:ApiClient;data:W
    const fresh={...rawFresh,items:rawFresh.items.filter(t=>isMetricEnabled(t.metric_code))};
    const current=items.map(old=>{const t=fresh.items.find(t=>t.task_id===old.task_id);if(!t)throw Error('任务已移出本工单，请刷新条码列表');return t;});
    const files=[];for(let i=0;i<current.length;i++){setNotice(`正在生成 ${i+1} / ${current.length}`);const t=current[i],blob=await labelPng(t,process(t));files.push({name:labelFilename(t),data:new Uint8Array(await blob.arrayBuffer())});await new Promise(resolve=>setTimeout(resolve,0));}
-   if(batch){files.push({name:'任务清单.json',data:new TextEncoder().encode(JSON.stringify({as_of:fresh.as_of,order:fresh.order,items:current},null,2))});saveLabelFile(zipLabels(files),`工单任务条码_${fresh.order.external_code.replace(/[<>:"/\\|?*]/g,'_')}.zip`);}
+   if(batch){
+    const items=current.map(({specification: _specification,...task})=>task);
+    files.push({name:'任务清单.json',data:new TextEncoder().encode(JSON.stringify({as_of:fresh.as_of,order:fresh.order,items},null,2))});
+    saveLabelFile(zipLabels(files),`工单任务条码_${fresh.order.external_code.replace(/[<>:"/\\|?*]/g,'_')}.zip`);
+   }
    else saveLabelFile(new Blob([files[0].data],{type:'image/png'}),files[0].name);
    setLabels(fresh);setNotice(`已下载 ${current.length} 张条码。`);
   }catch(e){setError((e as Error).message);setNotice('');}finally{setBusy(false);}

@@ -529,7 +529,7 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
                 const matchedTasks = tasks.filter(t => t.spool_id === s.id);
                 return (
                   <option key={s.id} value={s.id}>
-                    {s.spool_code} (关联 {matchedTasks.length} 个任务 · {(s as any).specification_name || '高压电缆'})
+                    {s.spool_code}（关联 {matchedTasks.length} 个任务）
                   </option>
                 );
               })}
@@ -562,7 +562,7 @@ function CreateReportModal({ data, currentUser, onClose, onSubmit }: CreateModal
             />
           </Field>
           <Field label="关联受控模板">
-            <TextInput name="tpl" value="高压电缆检测报告标准模板 · V1.0" readOnly />
+            <TextInput name="tpl" value="线缆质量检测报告标准模板 · V1.0" readOnly />
           </Field>
         </div>
 
@@ -714,7 +714,7 @@ export function ReportLiveView({ api, data, params }: PageProps) {
 
         {/* 标题 */}
         <div className="report-title-section">
-          <h2 className="report-main-title">{tpl.title || '高压电缆出厂质量检测报告'}</h2>
+          <h2 className="report-main-title">{tpl.title || '线缆出厂质量检测报告'}</h2>
           <p className="report-subtitle">{tpl.subtitle || statsList.map(s=>names[s.metric_code]||s.metric_code).join('、')+'检测结果与采样追溯'}</p>
         </div>
 

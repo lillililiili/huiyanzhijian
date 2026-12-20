@@ -1,4 +1,4 @@
-import {names,specificationLabel,taskState,type Specification} from './api';
+import {names,taskState,type Specification} from './api';
 export type TaskLabel={barcode:string;task_id:string;task_code:string;work_order_id:string;order_code:string;spool_code:string;process_id:string;metric_code:string;device_id:string;state:string;data_environment:string;association_version:string;specification:Specification};
 type BarcodeRenderer=(canvas:HTMLCanvasElement,value:string,options:Record<string,unknown>)=>void;
 declare global { interface Window { JsBarcode?:BarcodeRenderer } }
@@ -18,7 +18,7 @@ export async function labelPng(t:TaskLabel,process:string):Promise<Blob>{
  const canvas=document.createElement('canvas');canvas.width=Math.max(1240,bars.width);
  const ctx=canvas.getContext('2d');if(!ctx)throw Error('浏览器不支持条码图片生成');
  const lines:string[]=[];ctx.font='28px sans-serif';
- for(const text of [`工单：${t.order_code}`,`线缆 / 盘号：${t.spool_code}`,`工序：${process}    检测项：${names[t.metric_code]||t.metric_code}`,`设备：${t.device_id}`,`规格：${specificationLabel(t.specification)}`,...(['OVALITY','SHEATH_THICKNESS'].includes(t.metric_code)?['同次采集：不圆度 ＋ 护套厚度；扫描任一任务码同时启停']:[])]){
+ for(const text of [`工单：${t.order_code}`,`线缆 / 盘号：${t.spool_code}`,`工序：${process}    检测项：${names[t.metric_code]||t.metric_code}`,`设备：${t.device_id}`,...(['OVALITY','SHEATH_THICKNESS'].includes(t.metric_code)?['同次采集：不圆度 ＋ 护套厚度；扫描任一任务码同时启停']:[])]){
   let line='';for(const char of text){if(ctx.measureText(line+char).width>canvas.width-80){lines.push(line);line=char;}else line+=char;}lines.push(line);
  }
  canvas.height=110+bars.height+lines.length*44+78;

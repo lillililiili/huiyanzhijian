@@ -1,15 +1,17 @@
 import {randomUUID} from 'node:crypto';
 import type {PoolClient} from 'pg';
+import {parseModelDims} from './cable-model';
+import {inspectLegacyExtDispatchRow,readSimDispatchOrderState} from './sim-dispatch-own';
 import {transaction,lock} from '../../infrastructure/db';
-import {digest} from '../../infrastructure/canonical';
+import {digest,instantMicros} from '../../infrastructure/canonical';
 import {object,idField,requireValue} from '../../infrastructure/errors';
 import {validate} from '../../infrastructure/schema';
 import {IdentityApi,deviceScope,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
-import {RuleApi,unapproved} from '../m03-rules/api';
+import {RuleApi,unapproved,buildWireGapDeviceRuleSnapshot,normalizeWireGapProcessWidthMm} from '../m03-rules/api';
 import {TaskApi} from './api';
 import {parseTaskBarcode} from './task-labels';
-import {pendingSpecSql} from './spec-rule';
+import {latestTaskSampleTime,nextSourceSequence} from '../m04-measurements/storage-api';
 
 /**
  * M02 / ODM04: Automated ODM order (`lineId`) encounter binding for time-window polling.
@@ -114,33 +116,57 @@ export class OdmAutoBinding {
  }
 
  private async resolveRecipe(db:PoolClient,factory:string,device:any,specId:string){
-  return this.rules.resolveForSpecification(factory,device.metric_code,device.data_environment,specId,db);
- }
-
- private parseCableModelNumbers(modelText:string|null|undefined):{voltageKv:number|null;areaMm2:number|null;cores:number|null}{
-  if(!modelText||typeof modelText!=='string')return {voltageKv:null,areaMm2:null,cores:null};
-  // Matches e.g. "YJLW03-64/110kV-1*800", "YJV22-26/35kV-3×400", "110kV 800mm²", "66kV-1x630"
-  const vm=/(?:\/|^|\D)(35|66|110|220)\s*kV/i.exec(modelText);
-  const voltageKv=vm?Number(vm[1]):null;
-  const cm=/(?:[-_\s])([13])\s*[*×xX]\s*(\d{2,4})(?:\D|$)/.exec(modelText);
-  if(cm)return {voltageKv,cores:Number(cm[1]),areaMm2:Number(cm[2])};
-  const am=/(\d{2,4})\s*(?:mm2|mm²|平方)/i.exec(modelText);
-  return {voltageKv,cores:1,areaMm2:am?Number(am[1]):null};
+  const recRow=(await db.query(
+   `SELECT r.id
+    FROM m03.recipe_version r
+    JOIN m03.recipe_metadata m ON m.recipe_version_id=r.id
+    JOIN m03.recipe_state s ON s.recipe_version_id=r.id
+    WHERE r.factory_id=$1 AND r.metric_code=$2 AND s.enabled=true
+      AND (cardinality(m.specification_ids)=0 OR $3=ANY(m.specification_ids))
+      AND (($4='SIMULATED' AND r.approval_state IN ('APPROVED','TEST_ONLY')) OR r.approval_state='APPROVED')
+    ORDER BY (r.approval_state='APPROVED') DESC,($3=ANY(m.specification_ids)) DESC,m.version_number DESC,r.created_at DESC
+    LIMIT 1`,
+   [factory,device.metric_code,specId,device.data_environment]
+  )).rows[0];
+  if(!recRow?.id)return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
+  try{
+   return {recipeVersionId:recRow.id as string,ruleSnapshot:await this.rules.getSnapshot(factory,recRow.id,device.metric_code,device.data_environment,db,specId)};
+  }catch{
+   return {recipeVersionId:null as string|null,ruleSnapshot:structuredClone(unapproved) as any};
+  }
  }
 
  private async resolveIncomingDispatch(db:PoolClient,factory:string,device:any,lineId:string){
   let row:any=null;
+  let legacyExt:{exists:boolean;extRow:any|null;isVerifiedSimOwned:boolean;excludeFromRealErp:boolean;ownerFactoryId:string|null}={
+   exists:false,extRow:null,isVerifiedSimOwned:false,excludeFromRealErp:false,ownerFactoryId:null,
+  };
   try{
-   const hasTable=(await db.query("SELECT to_regclass('ext_read.incoming_dispatch_order') AS reg")).rows[0]?.reg;
-   if(!hasTable)return null;
-   row=(await db.query('SELECT * FROM ext_read.incoming_dispatch_order WHERE line_id=$1',[lineId])).rows[0];
-  }catch{return null;}
+   legacyExt=await inspectLegacyExtDispatchRow(lineId,db);
+  }catch{}
+
+  if(device.data_environment==='REAL'){
+   if(legacyExt.exists&&!legacyExt.excludeFromRealErp){
+    row=legacyExt.extRow;
+   }
+  }else{
+   // SIMULATED: genuine external ERP row takes precedence; otherwise read SIMULATED_DISPATCH_STORE or digest-verified legacy row for this factory.
+   if(legacyExt.exists&&!legacyExt.isVerifiedSimOwned){
+    if(!legacyExt.excludeFromRealErp){
+     row=legacyExt.extRow;
+    }
+   }else{
+    const storeState=await readSimDispatchOrderState(factory,lineId,db);
+    if(storeState.state==='ACTIVE'){
+     row=storeState.record;
+    }else if(storeState.state==='NONE'&&legacyExt.isVerifiedSimOwned&&legacyExt.ownerFactoryId===factory){
+     row=legacyExt.extRow;
+    }
+   }
+  }
   if(!row)return null;
 
   let specId:string|null=null;
-  // TASKNO02: when no specification is matched, keep the plain fact why, so the page can tell the
-  // person what the customer sent and what is missing (not only "pending").
-  let unmatched:Record<string,unknown>|null=null;
   const rawSpecCode=typeof row.specification_code==='string'?row.specification_code.trim():'';
   if(rawSpecCode){
    const byCode=(await db.query(
@@ -152,18 +178,9 @@ export class OdmAutoBinding {
     [factory,device.process_id,device.metric_code,rawSpecCode]
    )).rows[0];
    if(byCode)specId=byCode.id;
-   else{
-    const known=(await db.query(
-     `SELECT s.enabled FROM m01.product_specification s
-      WHERE s.factory_id=$1 AND (lower(s.id)=lower($2) OR lower(s.code)=lower($2) OR lower(COALESCE(s.source_metadata->>'customerCode',''))=lower($2))
-      ORDER BY s.enabled DESC LIMIT 1`,
-     [factory,rawSpecCode]
-    )).rows[0];
-    unmatched={detail_code:!known?'SPEC_CODE_UNKNOWN':!known.enabled?'SPEC_DISABLED':'SPEC_NOT_APPLICABLE',specification_code:rawSpecCode.slice(0,128)};
-   }
   }
 
-  const parsed=this.parseCableModelNumbers(row.cable_model);
+  const parsed=parseModelDims(row.cable_model);
   const vKv=row.voltage_kv!==null&&row.voltage_kv!==undefined?Number(row.voltage_kv):parsed.voltageKv;
   const areaMm2=row.conductor_area_mm2!==null&&row.conductor_area_mm2!==undefined?Number(row.conductor_area_mm2):parsed.areaMm2;
   const cores=row.core_count!==null&&row.core_count!==undefined?Number(row.core_count):(parsed.cores||1);
@@ -173,21 +190,16 @@ export class OdmAutoBinding {
   // specification would silently freeze the wrong limits. Unmatched orders stay "specification pending".
   if(!specId&&vKv&&areaMm2&&Number.isFinite(vKv)&&Number.isFinite(areaMm2)){
    const byDims=(await db.query(
-    `SELECT s.id,s.code FROM m01.product_specification s
+    `SELECT s.id FROM m01.product_specification s
      JOIN m01.specification_applicability a ON a.specification_id=s.id
      WHERE s.factory_id=$1 AND s.enabled=true AND a.process_id=$2 AND a.metric_code=$3
        AND s.voltage_kv=$4 AND s.conductor_area_mm2=$5 AND s.core_count=$6
-     ORDER BY s.created_at ASC,s.id ASC LIMIT 6`,
+     ORDER BY s.created_at ASC,s.id ASC LIMIT 2`,
     [factory,device.process_id,device.metric_code,vKv,areaMm2,cores||1]
    )).rows;
    // Ambiguous dimension matches are not guessed.
-   if(byDims.length===1){specId=byDims[0].id;unmatched=null;}
-   else if(!unmatched){
-    const size={voltage_kv:vKv,conductor_area_mm2:areaMm2,core_count:cores||1};
-    unmatched=byDims.length?{detail_code:'MODEL_AMBIGUOUS',...size,candidates:byDims.map((r:any)=>r.code as string)}:{detail_code:'MODEL_NO_MATCH',...size};
-   }
+   if(byDims.length===1)specId=byDims[0].id;
   }
-  if(!specId&&!unmatched)unmatched={detail_code:'SPEC_INFO_MISSING'};
 
   const workOrderCode=String(row.work_order_code||lineId).trim().slice(0,128);
   const spoolCode=row.spool_code&&String(row.spool_code).trim()?String(row.spool_code).trim().slice(0,128):lineId;
@@ -195,52 +207,61 @@ export class OdmAutoBinding {
    ?String(Number(row.planned_length_m))
    :null;
 
-  return {specId,workOrderCode,spoolCode,plannedLength,unmatched:specId?null:unmatched};
+  return {specId,workOrderCode,spoolCode,plannedLength};
  }
 
- private async createAutoTask(db:PoolClient,ctx:Context,device:any,lineId:string){
+ private async createAutoTask(db:PoolClient,ctx:Context,device:any,lineId:string,processWidthMm:string|null=null){
   const factory=ctx.actor.factory;
+  const isDeviceDrivenWireGap=device.metric_code==='WIRE_GAP';
   const dispatch=await this.resolveIncomingDispatch(db,factory,device,lineId);
   const defaults=await this.resolveDefaults(db,factory,device);
-  // TASKNO01: the task number (lineId) must resolve to a specification through the customer dispatch
-  // table before any PASS/FAIL verdict. Otherwise the device default specification is kept only as a
-  // structural placeholder and the frozen rule is UNAPPROVED, so every record stays NOT_EVALUATED.
   const specMatched=Boolean(dispatch?.specId);
   const specId=specMatched?dispatch!.specId!:defaults.specId;
   let recipeVersionId:string|null=null;
   let ruleSnapshot:any=structuredClone(unapproved);
-  if(specMatched){
+  if(isDeviceDrivenWireGap){
+   recipeVersionId=null;
+   ruleSnapshot=buildWireGapDeviceRuleSnapshot(device.data_environment,processWidthMm);
+  }else if(specMatched){
    const resolved=specId===defaults.specId&&defaults.recipeVersionId
     ?{recipeVersionId:defaults.recipeVersionId,ruleSnapshot:defaults.ruleSnapshot}
     :await this.resolveRecipe(db,factory,device,specId);
    recipeVersionId=resolved.recipeVersionId;
    ruleSnapshot=resolved.ruleSnapshot;
   }
-  const specificationPending:Record<string,unknown>|null=specMatched?null:{
+  const specificationPending=isDeviceDrivenWireGap||specMatched?null:{
    reason_code:dispatch?'DISPATCH_SPEC_UNMATCHED':'DISPATCH_NOT_FOUND',
-   message:dispatch?'客户下发的任务单没有匹配到可用规格':'客户系统里没有查到这个任务单号',
-   ...(dispatch?dispatch.unmatched||{detail_code:'SPEC_INFO_MISSING'}:{detail_code:'TASK_ORDER_NOT_FOUND'}),
+   message:dispatch?'任务单号已下发，但规格未匹配到已启用规格':'未查到该任务单号的派工规格',
   };
-  // Whether this call put the stand-in specification into the work order (shown as "pending" there
-  // and taken out again once a person confirms the real one).
-  let orderSpecificationAdded=false;
   const spec=await this.catalog.getSpecification(factory,specId,db);
   const targetOrderCode=dispatch?.workOrderCode||lineId;
   const targetSpoolCode=dispatch?.spoolCode||lineId;
   const plannedLengthM=dispatch?.plannedLength||null;
 
-  // Reuse an existing master spool if its spool_code matches targetSpoolCode with compatible spec and environment.
+  // Reuse an existing master spool ONLY within the exact target work order (w.external_code=$5) AND matching
+  // source_system namespace so same spool_code across different work orders never cross-attaches!
   let spool=(await db.query(
    `SELECT s.*,w.external_code
     FROM m02.cable_spool s
     JOIN m02.work_order w ON w.id=s.work_order_id
     WHERE s.factory_id=$1 AND s.spool_code=$2 AND s.canonical_spool_id IS NULL AND s.specification_id=$3
+      AND w.external_code=$5
+      AND (($4='SIMULATED' AND w.source_system LIKE 'DEVICE_DISCOVERY_SIM%') OR ($4='REAL' AND w.source_system NOT LIKE 'DEVICE_DISCOVERY_SIM%'))
       AND NOT EXISTS (
         SELECT 1 FROM m02.inspection_task t
-        WHERE t.factory_id=$1 AND (t.spool_id=s.id OR t.spool_id IN (SELECT id FROM m02.cable_spool WHERE canonical_spool_id=s.id))
+        WHERE t.factory_id=$1
           AND t.data_environment<>$4
+          AND (
+            t.work_order_id=s.work_order_id
+            OR t.spool_id IN (
+              SELECT cs.id
+              FROM m02.cable_spool ms
+              JOIN m02.cable_spool cs ON (cs.id=ms.id OR cs.canonical_spool_id=ms.id)
+              WHERE ms.factory_id=$1 AND ms.work_order_id=s.work_order_id
+            )
+          )
       )
-    ORDER BY (w.external_code=$5) DESC,s.created_at DESC LIMIT 1`,
+    ORDER BY (w.source_system='PLATFORM') DESC,s.created_at DESC LIMIT 1`,
    [factory,targetSpoolCode,specId,device.data_environment,targetOrderCode]
   )).rows[0];
 
@@ -251,24 +272,63 @@ export class OdmAutoBinding {
    externalCode=spool.external_code;
   }else{
    let wo=(await db.query(
-    `SELECT * FROM m02.work_order WHERE factory_id=$1 AND external_code=$2 ORDER BY (source_system='PLATFORM') DESC,created_at DESC LIMIT 1 FOR UPDATE`,
-    [factory,targetOrderCode]
+    `SELECT * FROM m02.work_order
+     WHERE factory_id=$1 AND external_code=$2
+       AND (
+         ($3='SIMULATED' AND source_system LIKE 'DEVICE_DISCOVERY_SIM%')
+         OR ($3='REAL' AND source_system NOT LIKE 'DEVICE_DISCOVERY_SIM%')
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM m02.inspection_task st
+         WHERE st.factory_id=$1
+           AND st.data_environment<>$3
+           AND (
+             st.work_order_id=m02.work_order.id
+             OR st.spool_id IN (
+               SELECT cs.id
+               FROM m02.cable_spool ms
+               JOIN m02.cable_spool cs ON (cs.id=ms.id OR cs.canonical_spool_id=ms.id)
+               WHERE ms.factory_id=$1 AND ms.work_order_id=m02.work_order.id
+             )
+           )
+       )
+     ORDER BY (source_system='PLATFORM') DESC,(source_system LIKE 'DEVICE_DISCOVERY_REAL%') DESC,created_at DESC LIMIT 1 FOR UPDATE`,
+    [factory,targetOrderCode,device.data_environment]
    )).rows[0];
-   const addOrderSpecification=async()=>{
-    if(wo.specification_ids.includes(specId))return;
+   if(!wo){
+    const usedSystems=new Set<string>(
+     (await db.query(
+      'SELECT source_system FROM m02.work_order WHERE factory_id=$1 AND external_code=$2',
+      [factory,targetOrderCode]
+     )).rows.map((r:any)=>String(r.source_system))
+    );
+    let targetSourceSystem:string;
+    if(device.data_environment==='REAL'){
+     if(!usedSystems.has('DEVICE_DISCOVERY'))targetSourceSystem='DEVICE_DISCOVERY';
+     else if(!usedSystems.has('DEVICE_DISCOVERY_REAL'))targetSourceSystem='DEVICE_DISCOVERY_REAL';
+     else{
+      let idx=2;
+      while(usedSystems.has(`DEVICE_DISCOVERY_REAL_${idx}`))idx++;
+      targetSourceSystem=`DEVICE_DISCOVERY_REAL_${idx}`;
+     }
+    }else{
+     if(!usedSystems.has('DEVICE_DISCOVERY_SIM'))targetSourceSystem='DEVICE_DISCOVERY_SIM';
+     else{
+      let idx=2;
+      while(usedSystems.has(`DEVICE_DISCOVERY_SIM_${idx}`))idx++;
+      targetSourceSystem=`DEVICE_DISCOVERY_SIM_${idx}`;
+     }
+    }
+    wo=(await db.query(
+     `INSERT INTO m02.work_order(id,factory_id,source_system,external_code,specification_id,specification_ids)
+      VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,
+     [randomUUID(),factory,targetSourceSystem,targetOrderCode,specId,[specId]]
+    )).rows[0];
+   }else if(!wo.specification_ids.includes(specId)){
     wo=(await db.query(
      `UPDATE m02.work_order SET specification_ids=array_append(specification_ids,$2) WHERE id=$1 RETURNING *`,
      [wo.id,specId]
     )).rows[0];
-    orderSpecificationAdded=true;
-   };
-   if(!wo){
-    wo=(await db.query(
-     `INSERT INTO m02.work_order(id,factory_id,source_system,external_code,specification_id,specification_ids)
-      VALUES($1,$2,'DEVICE_DISCOVERY',$3,$4,$5) RETURNING *`,
-     [randomUUID(),factory,targetOrderCode,specId,[specId]]
-    )).rows[0];
-    orderSpecificationAdded=true;
    }
    workOrderId=wo.id;
    externalCode=wo.external_code;
@@ -277,43 +337,49 @@ export class OdmAutoBinding {
     `SELECT * FROM m02.cable_spool WHERE factory_id=$1 AND work_order_id=$2 AND spool_code=$3 FOR UPDATE`,
     [factory,workOrderId,targetSpoolCode]
    )).rows[0];
-   if(existingSpool&&!existingSpool.canonical_spool_id){
+   if(existingSpool&&existingSpool.specification_id===specId&&!existingSpool.canonical_spool_id){
     const mixed=(await db.query(
-     `SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=$2 AND data_environment<>$3 LIMIT 1`,
+     `SELECT 1 FROM m02.inspection_task
+      WHERE factory_id=$1
+        AND (spool_id=$2 OR spool_id IN (SELECT id FROM m02.cable_spool WHERE factory_id=$1 AND canonical_spool_id=$2))
+        AND data_environment<>$3
+      LIMIT 1`,
      [factory,existingSpool.id,device.data_environment]
     )).rowCount;
-    if(!mixed&&existingSpool.specification_id===specId)spool=existingSpool;
-    else if(!mixed){
-     // TASKNO02: the same task number on another device is the same cable, so both tasks share the
-     // cable record even when one of them still waits for its specification. A matched
-     // specification replaces a stand-in on the cable; a confirmed one is never overwritten.
-     const sameOrder=(await db.query(
-      `SELECT 1 FROM m02.odm_order_binding o JOIN m02.inspection_task t ON t.id=o.task_id
-       WHERE o.factory_id=$1 AND o.line_id=$2 AND t.spool_id=$3 LIMIT 1`,
-      [factory,lineId,existingSpool.id]
-     )).rowCount;
-     if(sameOrder){
-      const standIn=(await db.query(
-       `SELECT NOT EXISTS(SELECT 1 FROM m02.inspection_task t WHERE t.factory_id=$1 AND t.spool_id=$2 AND NOT ${pendingSpecSql('t')}) AS only_pending`,
-       [factory,existingSpool.id]
-      )).rows[0].only_pending;
-      if(specMatched&&standIn){
-       await addOrderSpecification();
-       spool=(await db.query('UPDATE m02.cable_spool SET specification_id=$2,version=version+1 WHERE id=$1 RETURNING *',[existingSpool.id,specId])).rows[0];
-      }else spool=existingSpool;
-     }
-    }
+    if(!mixed)spool=existingSpool;
    }
    if(!spool){
-    await addOrderSpecification();
-    const candidateCode=existingSpool?`${targetSpoolCode.slice(0,108)}-${device.id}`.slice(0,128):targetSpoolCode;
-    spool=(await db.query(
-     `INSERT INTO m02.cable_spool(id,factory_id,work_order_id,spool_code,specification_id)
-      VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(factory_id,work_order_id,spool_code) DO UPDATE SET spool_code=EXCLUDED.spool_code
-      RETURNING *`,
-     [randomUUID(),factory,workOrderId,candidateCode,specId]
-    )).rows[0];
+    let candidateCode=existingSpool?`${targetSpoolCode.slice(0,108)}-${device.id}`.slice(0,128):targetSpoolCode;
+    if(existingSpool){
+     const candExisting=(await db.query(
+      `SELECT * FROM m02.cable_spool WHERE factory_id=$1 AND work_order_id=$2 AND spool_code=$3 FOR UPDATE`,
+      [factory,workOrderId,candidateCode]
+     )).rows[0];
+     if(candExisting){
+      if(candExisting.specification_id===specId&&!candExisting.canonical_spool_id){
+       const candMixed=(await db.query(
+        `SELECT 1 FROM m02.inspection_task
+         WHERE factory_id=$1
+           AND (spool_id=$2 OR spool_id IN (SELECT id FROM m02.cable_spool WHERE factory_id=$1 AND canonical_spool_id=$2))
+           AND data_environment<>$3
+         LIMIT 1`,
+        [factory,candExisting.id,device.data_environment]
+       )).rowCount;
+       if(!candMixed)spool=candExisting;
+      }
+      if(!spool){
+       candidateCode=`${targetSpoolCode.slice(0,96)}-${device.id.slice(0,20)}-${randomUUID().slice(0,8)}`.slice(0,128);
+      }
+     }
+    }
+    if(!spool){
+     spool=(await db.query(
+      `INSERT INTO m02.cable_spool(id,factory_id,work_order_id,spool_code,specification_id)
+       VALUES($1,$2,$3,$4,$5)
+       RETURNING *`,
+      [randomUUID(),factory,workOrderId,candidateCode,specId]
+     )).rows[0];
+    }
    }
    await db.query(
     `INSERT INTO m02.material_identity(factory_id,data_environment,material_ref,spool_id)
@@ -332,7 +398,7 @@ export class OdmAutoBinding {
    external_code:externalCode,
    odm_auto_discovered:true,
    odm_line_id:lineId,
-   specification_pending:specificationPending?{...specificationPending,order_specification_added:orderSpecificationAdded}:null,
+   specification_pending:specificationPending,
   };
   const inserted=(await db.query(
    `INSERT INTO m02.inspection_task(
@@ -347,16 +413,35 @@ export class OdmAutoBinding {
   await db.query(
    `INSERT INTO m02.task_transition(id,task_id,from_state,to_state,actor_id,request_id,reason,task_version)
     VALUES($1,$2,NULL,'CREATED',$3,$4,$5,1)`,
-   [randomUUID(),taskId,ctx.actor.id,ctx.requestId,specMatched?'按任务单号匹配派工规格自动建任务':'按任务单号自动建任务（规格待确认，不出判定）']
+   [
+    randomUUID(),
+    taskId,
+    ctx.actor.id,
+    ctx.requestId,
+    isDeviceDrivenWireGap
+     ?'按设备上报任务单号自动建任务（跟随设备标准间隙判定）'
+     :(specMatched?'按任务单号匹配派工规格自动建任务':'按任务单号自动建任务（规格待确认，不出判定）')
+   ]
   );
   await this.identity.audit(ctx,'TASK_CREATED','TASK',taskId,{creation_source:'AUTO',line_id:lineId,dispatch_matched:Boolean(dispatch),specification_matched:specMatched},db);
   return inserted;
  }
 
+ private async advanceSampleTime(db:PoolClient,taskId:string,last:string){
+  await db.query(`INSERT INTO m02.odm_sample_progress AS p(task_id,last_sample_at) VALUES($1,$2)
+   ON CONFLICT(task_id) DO UPDATE SET last_sample_at=excluded.last_sample_at
+   WHERE p.last_sample_at<excluded.last_sample_at`,[taskId,last]);
+ }
+
  async bind(ctx:Context,deviceId:string,b:any){
   deviceScope(ctx.actor,deviceId);
-  object(b,['connection_id','line_id'],['first_sample_time','last_sample_time','capture_session_id']);
+  object(b,['connection_id','line_id'],['first_sample_time','last_sample_time','capture_session_id','process_width_mm']);
   idField(b.connection_id);
+  let processWidthMm:string|null=null;
+  if(b.process_width_mm!==undefined&&b.process_width_mm!==null){
+   processWidthMm=normalizeWireGapProcessWidthMm(b.process_width_mm,'mm');
+   requireValue(processWidthMm!==null,'INVALID_INPUT','设备标准间隙（process_width_mm）须为大于0的合法数值');
+  }
   requireValue(
    typeof b.line_id==='string'&&b.line_id.trim().length>=1&&b.line_id.trim().length<=128&&!/[\x00-\x1f\x7f]/.test(b.line_id),
    'INVALID_INPUT',
@@ -368,7 +453,9 @@ export class OdmAutoBinding {
   const lastSampleTime=b.last_sample_time??firstSampleTime;
   validate('Timestamp',firstSampleTime);
   validate('Timestamp',lastSampleTime);
-  requireValue(Date.parse(firstSampleTime)<=Date.parse(lastSampleTime),'INVALID_INPUT','采样起止时间顺序不合法');
+  requireValue(instantMicros(firstSampleTime)<=instantMicros(lastSampleTime),'INVALID_INPUT','采样起止时间顺序不合法');
+  // Match M04's device clock tolerance. Never move the switch boundary to an invalid future date.
+  requireValue(Date.parse(lastSampleTime)<=Date.now()+5000,'ODM_TIME_CONFLICT','采样时间超前，请核对设备时钟',409);
   if(b.capture_session_id!==undefined&&b.capture_session_id!==null)validate('Id',b.capture_session_id);
 
   const device=await this.catalog.getDevice(ctx.actor.factory,deviceId);
@@ -383,12 +470,18 @@ export class OdmAutoBinding {
 
   return transaction(async db=>{
    const factory=ctx.actor.factory;
+   await lock(db,`sim-dispatch:${lineId}`);
    await lock(db,'production:'+factory);
    await lock(db,'device-task:'+deviceId);
 
-   // 1. Idempotent lookup if (factory, deviceId, lineId) was already bound earlier.
+   // Resolve by the actual sampling interval, not by the time a batch reached the platform.
+   // The same line can have multiple independent executions on this device.
    const existing=(await db.query(
     `SELECT o.line_id,o.task_id,o.binding_id,
+            t.started_at<=$4::timestamptz AS started,
+            t.started_at<=$5::timestamptz AS overlaps_start,
+            t.ended_at<$4::timestamptz AS already_ended,
+            t.ended_at<$5::timestamptz AS crosses_end,
             t.task_code,t.work_order_id,t.spool_id,t.state,t.started_at,t.ended_at,t.recipe_version_id,t.rule_snapshot,t.data_environment,t.metric_code,
             b.binding_version::text AS binding_version,b.snapshot_hash,b.assignment,
             s.spool_code,w.external_code
@@ -397,38 +490,48 @@ export class OdmAutoBinding {
      JOIN m02.task_device_binding b ON b.id=o.binding_id
      JOIN m02.cable_spool s ON s.id=t.spool_id
      JOIN m02.work_order w ON w.id=t.work_order_id
-     WHERE o.factory_id=$1 AND o.device_id=$2 AND o.line_id=$3
+     WHERE o.factory_id=$1 AND o.device_id=$2 AND o.line_id=$3 AND t.data_environment=$6
+     ORDER BY (t.started_at<=$4::timestamptz AND (t.ended_at IS NULL OR t.ended_at>=$4::timestamptz)) DESC,
+              b.binding_version DESC
+     LIMIT 1
      FOR UPDATE OF t`,
-    [factory,deviceId,lineId]
+    [factory,deviceId,lineId,firstSampleTime,lastSampleTime,device.data_environment]
    )).rows[0];
 
    if(existing){
+    requireValue(existing.state==='RUNNING'||existing.state==='ENDED','TASK_STATE_CONFLICT','任务已取消，不能继续接收数据',409);
+    requireValue(existing.started||!existing.overlaps_start,'ODM_SPLIT_REQUIRED','采样跨越两次送检，请按时间分批上报',409);
+    requireValue(existing.started,'ODM_TIME_CONFLICT','采样时间早于可匹配的送检时段，请核对任务单号和采样时间',409);
+    requireValue(!existing.crosses_end||existing.already_ended,'ODM_SPLIT_REQUIRED','采样跨越两次送检，请按时间分批上报',409);
+    requireValue(!existing.already_ended||b.first_sample_time,'ODM_TIME_REQUIRED','再次送检需要提供采样时间',409);
+   }
+   if(existing&&!existing.already_ended){
+    const historical=existing.state==='ENDED';
     const ack=(await db.query(
-     `SELECT capture_session_id,effective_at
+     `SELECT capture_session_id,to_char(effective_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_at
       FROM m02.binding_ack
       WHERE factory_id=$1 AND device_id=$2 AND binding_id=$3 AND result='APPLIED'
       ORDER BY first_capture_sequence DESC,recorded_at DESC LIMIT 1`,
      [factory,deviceId,existing.binding_id]
     )).rows[0];
-    const captureSessionId=ack?.capture_session_id||b.capture_session_id||('odm-auto-'+existing.binding_id.replaceAll('-','').slice(0,20));
-    const effectiveMs=Math.min(Date.now(),Date.parse(firstSampleTime),ack?.effective_at?Date.parse(ack.effective_at):Infinity);
-    const effectiveIso=new Date(effectiveMs).toISOString();
-
-    if(!existing.started_at||Date.parse(existing.started_at)>Date.parse(firstSampleTime)){
-     await db.query('UPDATE m02.inspection_task SET started_at=LEAST(COALESCE(started_at,$2::timestamptz),$2::timestamptz) WHERE id=$1',[existing.task_id,firstSampleTime]);
+    requireValue(ack?.capture_session_id&&instantMicros(ack.effective_at)<=instantMicros(firstSampleTime),
+     'ODM_TIME_CONFLICT','采样未落在已确认的设备绑定时段内',409);
+    const captureSessionId=ack.capture_session_id;
+    let effectiveRuleSnapshot=existing.rule_snapshot;
+    if(
+     !historical&&
+     existing.metric_code==='WIRE_GAP'&&
+     processWidthMm&&
+     !existing.rule_snapshot?.comparison&&
+     existing.rule_snapshot?.parameters?.source==='DEVICE_PROCESS_WIDTH'
+    ){
+     effectiveRuleSnapshot=buildWireGapDeviceRuleSnapshot(existing.data_environment,processWidthMm);
+     await db.query('UPDATE m02.inspection_task SET rule_snapshot=$2 WHERE id=$1',[existing.task_id,JSON.stringify(effectiveRuleSnapshot)]);
     }
-    if(existing.ended_at&&Date.parse(lastSampleTime)>Date.parse(existing.ended_at)){
-     await db.query('UPDATE m02.inspection_task SET ended_at=GREATEST(ended_at,$2::timestamptz) WHERE id=$1',[existing.task_id,lastSampleTime]);
-    }
-    if(!ack||Date.parse(ack.effective_at)>Date.parse(firstSampleTime)){
-     await this.insertAck(db,factory,deviceId,b.connection_id,existing.binding_id,existing.binding_version,existing.snapshot_hash,captureSessionId,effectiveIso);
-    }
-    const maxSeq=(await db.query(
-     'SELECT COALESCE(MAX(capture_sequence),0)::text AS n FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND capture_session_id=$3',
-     [factory,deviceId,captureSessionId]
-    )).rows[0].n;
+    if(!historical)await this.advanceSampleTime(db,existing.task_id,lastSampleTime);
     return {
      reused:true,
+     historical,
      device_id:deviceId,
      line_id:lineId,
      data_environment:existing.data_environment,
@@ -443,21 +546,21 @@ export class OdmAutoBinding {
      binding_version:String(existing.binding_version),
      snapshot_hash:existing.snapshot_hash,
      recipe_version_id:existing.recipe_version_id,
-     method_id:existing.rule_snapshot?.method_id??null,
-     rule_snapshot:existing.rule_snapshot,
+     method_id:effectiveRuleSnapshot?.method_id??null,
+     rule_snapshot:effectiveRuleSnapshot,
      capture_session_id:captureSessionId,
-     effective_at:effectiveIso,
-     next_capture_sequence:(BigInt(maxSeq)+1n).toString(),
+     effective_at:ack.effective_at,
+     next_capture_sequence:await nextSourceSequence(db,factory,deviceId,captureSessionId),
      ended_task_id:null,
     };
    }
 
-   // 2. New (factory, deviceId, lineId): inspect currently running task on this device.
+   // A new line, or a new run of a closed one. Never switch backwards on late delivery.
    let parsedBarcode:{id:string;revision:string}|null=null;
    try{parsedBarcode=parseTaskBarcode(lineId);}catch{parsedBarcode=null;}
 
    const running=(await db.query(
-    `SELECT t.*,s.spool_code,w.external_code,
+    `SELECT t.*,s.spool_code,w.external_code,t.started_at::text AS started_precise,
             EXISTS(SELECT 1 FROM m02.odm_order_binding o WHERE o.task_id=t.id) AS has_odm_binding
      FROM m02.inspection_task t
      JOIN m02.cable_spool s ON s.id=t.spool_id
@@ -480,6 +583,14 @@ export class OdmAutoBinding {
     if(matchesRunning){
      targetTask=running;
     }else{
+     const latest=await latestTaskSampleTime(db,factory,running.id);
+     const window=(await db.query(`SELECT
+      $2::timestamptz > edge AS after_edge, $3::timestamptz > edge AS ends_after_edge
+      FROM (SELECT greatest($4::timestamptz,$5::timestamptz,
+       (SELECT last_sample_at FROM m02.odm_sample_progress WHERE task_id=$1)) AS edge) bounds`,
+      [running.id,firstSampleTime,lastSampleTime,running.started_precise,latest])).rows[0];
+     requireValue(window.after_edge||!window.ends_after_edge,'ODM_SPLIT_REQUIRED','采样跨越换单时间，请按时间分批上报',409);
+     requireValue(window.after_edge,'ODM_TIME_CONFLICT','旧采样未匹配到原送检时段，不能切换当前任务',409);
      const ended=await this.tasks.transitionInTransaction(
       ctx,
       running.id,
@@ -489,16 +600,25 @@ export class OdmAutoBinding {
       db
      );
      await db.query(
-      `UPDATE m02.inspection_task
-       SET ended_at=GREATEST(ended_at,started_at,COALESCE((SELECT MAX(sample_time) FROM m04.measurement_record WHERE factory_id=$2 AND task_id=$1),ended_at))
-       WHERE id=$1`,
-      [ended.id,factory]
+      `UPDATE m02.inspection_task SET ended_at=GREATEST(started_at,$2::timestamptz-interval '1 microsecond')
+       WHERE id=$1 AND factory_id=$3`,
+      [ended.id,firstSampleTime,factory]
      );
      endedTaskId=ended.id;
     }
+   }else{
+    const closed=await db.query(`SELECT 1 FROM m02.inspection_task t
+     WHERE t.factory_id=$1 AND t.device_id=$2 AND t.state='ENDED' AND t.ended_at>=$3::timestamptz
+       AND t.data_environment=$4 AND t.acquisition_source_task_id IS NULL LIMIT 1`,
+     [factory,deviceId,firstSampleTime,device.data_environment]);
+    requireValue(!closed.rowCount,'ODM_TIME_CONFLICT','历史采样未匹配到原送检时段，不能启动新一轮任务',409);
    }
 
    // 3. Resolve target task from barcode, pre-created CREATED task, or automatic discovery creation.
+   if(!targetTask&&existing){
+    const source=await this.tasks.get(ctx.actor,existing.task_id,db);
+    targetTask=await this.tasks.repeatScanInTransaction(ctx,source,db);
+   }
    if(!targetTask&&parsedBarcode){
     const bt=(await db.query(
      'SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND id=$2 FOR UPDATE',
@@ -532,15 +652,26 @@ export class OdmAutoBinding {
    }
 
    if(!targetTask){
-    targetTask=await this.createAutoTask(db,ctx,device,lineId);
+    targetTask=await this.createAutoTask(db,ctx,device,lineId,processWidthMm);
    }
 
+   if(
+    targetTask.metric_code==='WIRE_GAP'&&
+    processWidthMm&&
+    !targetTask.recipe_version_id&&
+    !targetTask.rule_snapshot?.comparison
+   ){
+    const filled=buildWireGapDeviceRuleSnapshot(device.data_environment,processWidthMm);
+    targetTask=(await db.query('UPDATE m02.inspection_task SET rule_snapshot=$2 WHERE id=$1 RETURNING *',[targetTask.id,JSON.stringify(filled)])).rows[0];
+   }
    if(targetTask.state==='CREATED'){
     targetTask=await this.tasks.transitionInTransaction(ctx,targetTask.id,'start',{},String(targetTask.version),db);
    }
 
-   const effectiveIso=new Date(Math.min(Date.now(),Date.parse(firstSampleTime))).toISOString();
-   await db.query('UPDATE m02.inspection_task SET started_at=LEAST(started_at,$2::timestamptz) WHERE id=$1',[targetTask.id,effectiveIso]);
+   const effectiveIso=firstSampleTime;
+   if(targetTask.id!==running?.id){
+    await db.query('UPDATE m02.inspection_task SET started_at=$2::timestamptz WHERE id=$1',[targetTask.id,effectiveIso]);
+   }
 
    const bindingRow=(await db.query(
     'SELECT * FROM m02.task_device_binding WHERE task_id=$1 AND device_id=$2 ORDER BY binding_version DESC LIMIT 1',
@@ -553,7 +684,8 @@ export class OdmAutoBinding {
     [factory,deviceId,lineId,targetTask.id,bindingRow.id,device.metric_code]
    );
 
-   const captureSessionId=b.capture_session_id||('odm-auto-'+bindingRow.id.replaceAll('-','').slice(0,20));
+   await this.advanceSampleTime(db,targetTask.id,lastSampleTime);
+   const captureSessionId=(!existing&&b.capture_session_id)||('odm-auto-'+bindingRow.id.replaceAll('-','').slice(0,20));
    await this.insertAck(db,factory,deviceId,b.connection_id,bindingRow.id,String(bindingRow.binding_version),bindingRow.snapshot_hash,captureSessionId,effectiveIso);
 
    const bc=(await this.tasks.businessContexts(ctx.actor,[targetTask.id],db))[0];
@@ -568,6 +700,7 @@ export class OdmAutoBinding {
 
    return {
     reused:false,
+    historical:false,
     device_id:deviceId,
     line_id:lineId,
     data_environment:targetTask.data_environment,
@@ -611,12 +744,10 @@ export class OdmAutoBinding {
     return {ended:false,task_id:current.id,state:current.state,ended_task_id:null};
    }
    const ended=await this.tasks.transitionInTransaction(ctx,current.id,'end',{reason},String(current.version),db);
-   await db.query(
-    `UPDATE m02.inspection_task
-     SET ended_at=GREATEST(ended_at,started_at,COALESCE((SELECT MAX(sample_time) FROM m04.measurement_record WHERE factory_id=$2 AND task_id=$1),ended_at))
-     WHERE id=$1`,
-    [ended.id,factory]
-   );
+   const latest=await latestTaskSampleTime(db,factory,ended.id);
+   await db.query(`UPDATE m02.inspection_task SET ended_at=GREATEST(ended_at,started_at,$3::timestamptz,
+    (SELECT last_sample_at FROM m02.odm_sample_progress WHERE task_id=$1))
+    WHERE id=$1 AND factory_id=$2`,[ended.id,factory,latest]);
    return {ended:true,task_id:ended.id,state:'ENDED',ended_task_id:ended.id};
   });
  }

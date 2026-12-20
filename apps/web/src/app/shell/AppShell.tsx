@@ -10,28 +10,28 @@ import { HashLink } from "../../ui/HashLink";
 import { Icon } from "../../ui/Icon";
 import { Note } from "../../ui/Note";
 import { trapFocus, visibleFocusables } from "../../ui/focusTrap";
-import { breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
-import { businessGroupByKey, businessLinkActive, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, businessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
-import { isDualGaugeEnabled, sidebarMetricTagline } from "../../shared/metricScope";
+import { adminEventMode, breadcrumbTitle, businessBreadcrumbTitle, navigate, type ParsedHash } from "../hashRoute";
+import { businessGroupByKey, businessLinkActive, businessSubActive, groupActive, groupByKey, groupsForRoute, linkActive, navEntries, visibleBusinessNavEntries, pendingBusinessRoutes, reservedBusinessRoutes, subActive } from "../nav";
+import { isDualGaugeEnabled } from "../../shared/metricScope";
 
-class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { message: string }> {
-  state = { message: "" };
+class PageBoundary extends Component<{ resetKey: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
 
-  static getDerivedStateFromError(error: Error) {
-    return { message: error.message || "页面加载失败" };
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
 
   componentDidUpdate(previous: { resetKey: string }) {
-    if (previous.resetKey !== this.props.resetKey && this.state.message) this.setState({ message: "" });
+    if (previous.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false });
   }
 
   render() {
-    if (!this.state.message) return this.props.children;
+    if (!this.state.failed) return this.props.children;
     return (
       <>
         <h1>页面加载失败</h1>
-        <p>{this.state.message}</p>
-        <Button onClick={() => this.setState({ message: "" })}>重新加载</Button>
+        <p>请重新加载页面。若仍无法打开，请联系管理员。</p>
+        <Button onClick={() => this.setState({ failed: false })}>重新加载</Button>
       </>
     );
   }
@@ -207,6 +207,9 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
   const [roleLabel, roleTone] = roleBadge(session.role);
   const organization = state.settings.organization || state.settings.company || "山东沉积岩信息科技有限公司";
   const navOpen = mobile && mobileOpen;
+  const adminActiveRoute = parsed.route === "audit" && adminEventMode(parsed.params) !== "audits"
+    ? "audit?view=logs"
+    : parsed.route;
 
   return (
     <div className="app">
@@ -215,16 +218,26 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         <button className="icon-button mobile-nav-close" type="button" aria-label="关闭主导航" onClick={() => { mobileOpenRef.current = false; setMobileOpen(false); applyNavVisibility(true, false); document.querySelector<HTMLElement>(".mobile-menu")?.focus({ preventScroll: true }); }}>
           <Icon name="x" />
         </button>
-        <HashLink route={application === "admin" ? "settings" : "dashboard"}>
+        <HashLink route={application === "admin" ? "settings" : application === "business" ? "monitor" : "dashboard"}>
           <img className="sidebar-logo" src="assets/images/logo.png" alt="慧眼智检 AI线缆智能检测装备" width={204} height={68} />
         </HashLink>
         <div className="sidebar-platform">{state.settings.platformName || "线缆质量管控平台"}</div>
         <nav className="nav-scroll">
           {application === "admin" && <>
-            {([["users","用户角色与权限","user"],["audit","操作审计","clipboard"],["audit?view=logs","运行日志","history"],["audit?view=diagnostics","采集诊断","connect"],...(isDualGaugeEnabled()?[["initialization","初始化配置","adjustments"]]:[]),["settings","系统设置","settings"]] as string[][]).map(([route,label,icon])=><HashLink key={route} route={route} className={parsed.route+(parsed.params.get('view')?'?view='+parsed.params.get('view'):'')===route?'nav-item active':'nav-item'}><Icon name={icon}/><span>{label}</span></HashLink>)}
-            <a className="nav-item" href={applicationUrl('business','dashboard')}><Icon name="home"/><span>返回业务平台</span></a>
+            {[
+              ["users", "用户角色与权限", "user"],
+              ["audit", "操作审计", "clipboard"],
+              ["audit?view=logs", "运行日志", "history"],
+              ...(isDualGaugeEnabled() ? [["initialization", "初始化配置", "adjustments"]] : []),
+              ["settings", "系统设置", "settings"]
+            ].map(([route, label, icon]) => (
+              <HashLink key={route} route={route} className={adminActiveRoute === route ? "nav-item active" : "nav-item"}>
+                <Icon name={icon}/><span>{label}</span>
+              </HashLink>
+            ))}
+            <a className="nav-item" href={applicationUrl('business','monitor')}><Icon name="home"/><span>返回业务平台</span></a>
           </>}
-          {(application === "admin" ? [] : application === "business" ? businessNavEntries : navEntries).map(entry => {
+          {(application === "admin" ? [] : application === "business" ? visibleBusinessNavEntries() : navEntries).map(entry => {
             if(application === "business" && entry.type === "group" && entry.key === "system") return (!onLogout || session.role === "admin") ? <a className="nav-item" key="admin" href={applicationUrl('admin','settings')}><Icon name="settings"/><span>管理后台</span></a> : null;
             if (entry.type === "link") {
               if(entry.route==="workorders"&&!onLogout)return null;
@@ -237,9 +250,9 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
               );
             }
             const group = application === "business" ? businessGroupByKey(entry.key) : groupByKey(entry.key);
-            if (application === "business" && group.key === "detection" && group.items.length === 1) {
+            if (application === "business" && group.items.length === 1) {
               const [singleRoute, singleLabel] = group.items[0];
-              const singleActive = parsed.route === "detection";
+              const singleActive = groupActive(group, parsed.route);
               return (
                 <HashLink key={singleRoute} route={singleRoute} className={singleActive ? "nav-item active" : "nav-item"}>
                   <Icon name={group.icon} />
@@ -269,8 +282,12 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
         </nav>
         <div className="sidebar-bottom">
           <strong>慧眼智检 · 质见未来</strong>
-          <div className="voltage">35–220kV 高压电缆</div>
-          <div>{application ? sidebarMetricTagline() : "聚焦四项关键量测指标"}</div>
+          {!application && (
+            <>
+              <div className="voltage">35–220kV 高压电缆</div>
+              <div>聚焦四项关键量测指标</div>
+            </>
+          )}
           <div>{organization}</div>
         </div>
       </aside>

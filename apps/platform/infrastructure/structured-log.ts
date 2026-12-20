@@ -3,6 +3,7 @@ import {randomBytes,randomUUID} from 'node:crypto';
 import {hostname} from 'node:os';
 
 export type LogLevel='DEBUG'|'INFO'|'WARN'|'ERROR';
+export const SLOW_REQUEST_MS=1000;
 export type LogContext={request_id:string;trace_id:string;span_id:string;parent_span_id:string|null;factory_id:string|null;actor_id:string|null;actor_kind:string|null;method:string|null;route:string|null;module:string;context:Record<string,unknown>};
 export type LogRecord=LogContext & {schema_version:1;id:string;occurred_at:string;service:string;instance:string;level:LogLevel;event:string;message:string;status:number|null;code:string|null;duration_ms:number|null;error:ReturnType<typeof safeError>};
 const storage=new AsyncLocalStorage<LogContext>();
@@ -14,7 +15,7 @@ messages.ADMIN_COMMAND_SUCCEEDED='管理操作成功';messages.ADMIN_COMMAND_REJ
 export function requestEvent(status:number,method:string,route:string,duration:number){
  if(route==='/api/v1/auth/login')return status>=400?'LOGIN_FAILED':'LOGIN_SUCCEEDED';
  if(method==='POST'&&commands[route])return status>=500?'ADMIN_COMMAND_FAILED':status>=400?'ADMIN_COMMAND_REJECTED':'ADMIN_COMMAND_SUCCEEDED';
- return status>=500?'HTTP_FAILED':status>=400?'HTTP_REJECTED':duration>=1000?'HTTP_SLOW':'HTTP_REQUEST';
+ return status>=500?'HTTP_FAILED':status>=400?'HTTP_REJECTED':duration>=SLOW_REQUEST_MS?'HTTP_SLOW':'HTTP_REQUEST';
 }
 export function safeId(v:unknown){return typeof v==='string'&&ids.test(v)?v:null;}
 export function newLogContext(requestId:string,method:string,route:string,traceparent?:string):LogContext{
@@ -53,7 +54,11 @@ export function safeError(err:unknown):{type:string;code:string|null;frames:stri
  return result;
 }
 export function enabled(level:LogLevel){const configured=process.env.LOG_LEVEL as LogLevel;return ranks[level]>=ranks[configured in ranks?configured:'INFO'];}
-export function requestLevel(status:number,method:string,route:string,duration:number):LogLevel{if(status>=500)return 'ERROR';if(status>=400||duration>=1000)return 'WARN';if(method==='GET'||method==='HEAD'||/heartbeat$/.test(route))return 'DEBUG';return 'INFO';}
+export function requestLevel(status:number,method:string,route:string,duration:number):LogLevel{
+ if(status>=500)return 'ERROR';
+ if(status>=400||duration>=SLOW_REQUEST_MS)return 'WARN';
+ return requestEvent(status,method,route,duration)==='HTTP_REQUEST'?'DEBUG':'INFO';
+}
 function boundedContext(value:Record<string,unknown>){
  const out:Record<string,unknown>={};
  for(const [key,v] of Object.entries(value)){
@@ -72,4 +77,10 @@ export function makeLog(event:string,level:LogLevel,extra:{status?:number;code?:
 let sink:((record:LogRecord)=>Promise<void>)|undefined;
 export function registerLogSink(fn:(record:LogRecord)=>Promise<void>){sink=fn;}
 export function stdoutLog(record:LogRecord){const line=JSON.stringify(record);if(record.level==='ERROR')console.error(line);else if(record.level==='WARN')console.warn(line);else console.log(line);}
-export async function logEvent(event:string,level:LogLevel,extra:Parameters<typeof makeLog>[2]={}){if(!enabled(level))return;const record=makeLog(event,level,extra);stdoutLog(record);if(sink&&record.factory_id)await sink(record);}
+export async function logEvent(event:string,level:LogLevel,extra:Parameters<typeof makeLog>[2]={}){
+ if(!enabled(level))return;
+ const record=makeLog(event,level,extra);
+ stdoutLog(record);
+ // Ordinary requests are stdout-only even when DEBUG is enabled.
+ if(sink&&record.factory_id&&event!=='HTTP_REQUEST')await sink(record);
+}

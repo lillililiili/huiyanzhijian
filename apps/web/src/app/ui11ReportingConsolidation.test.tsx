@@ -97,7 +97,95 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     vi.restoreAllMocks();
   });
 
-  it("TASKNO01 task-number report requires a task number, previews by line_id and shows the matched specification", async () => {
+  describe("UI18 铜丝间隙报告精简", () => {
+    beforeEach(() => { vi.stubEnv("VITE_ENABLED_METRICS", "WIRE_GAP"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label);
+    async function openReport(count = 1, archiveTotal = 0, query = "kind=TASK_ORDER&line_id=RW-1") {
+      const api = new ApiClient();
+      const tasks = Array.from({length: count}, (_, i) => ({
+        ...sampleSnapshot.tasks[0], id: "t-" + (i + 1), odm_line_id: "RW-1",
+        context_snapshot: {scan_execution: {round: i + 1}},
+      }));
+      const request = vi.spyOn(api, "request").mockImplementation(async (path, body) => {
+        if (path === "/reporting/preview") return {
+          ...sampleSnapshot, tasks,
+          scope: {...sampleSnapshot.scope, ...(body as object), label: query.includes("line_id") ? "任务单 RW-1" : "日报"},
+          taskStats: tasks.map(t => ({...sampleSnapshot.taskStats[0], task_id: t.id})),
+        };
+        if (path.startsWith("/reporting/reports?")) return {
+          items: archiveTotal ? [{...sampleSnapshot, id: "archived", kind: "DAILY", created_at: sampleSnapshot.captured_at}] : [],
+          total: archiveTotal,
+        };
+        throw Error(path);
+      });
+      await act(async () => root.render(<ReportingReports api={api} user={writerUser} data={emptyWorkspace} params={new URLSearchParams(query)} />));
+      return request;
+    }
+
+    it("单次任务单报保留结论和数值，不重复展示任务单汇总", async () => {
+      await openReport();
+      expect(host.textContent).toContain("任务单 RW-1");
+      expect(host.textContent).toContain("指标数值统计");
+      expect(host.textContent).not.toContain("任务单检测结果汇总");
+    });
+
+    it("同一任务单多轮检测保留每一轮，恰好 10 项不显示翻页", async () => {
+      await openReport(10);
+      expect(host.textContent).toContain("RW-1 · 第 1 轮");
+      expect(host.textContent).toContain("RW-1 · 第 10 轮");
+      expect(host.textContent).not.toMatch(/每页 10 项|上一页|下一页|1 \/ 1/);
+    });
+
+    it("周期报告仍可追溯唯一任务单", async () => {
+      await openReport(1, 0, "kind=DAILY");
+      expect(host.textContent).toContain("任务单检测结果汇总");
+      expect(host.textContent).toContain("RW-1");
+      expect(button("下一页")).toBeUndefined();
+    });
+
+    it("任务汇总和归档可以翻页，归档翻页按 20 条请求", async () => {
+      const request = await openReport(11, 21);
+      await act(async () => button("下一页")!.click());
+      expect(host.textContent).toContain("RW-1 · 第 11 轮");
+      expect(host.textContent).toContain("2 / 2");
+      await act(async () => button("已归档报告（21）")!.click());
+      await act(async () => button("下一页")!.click());
+      expect(request.mock.calls.some(([path]) => path.startsWith("/reporting/reports?page=2&"))).toBe(true);
+      expect(host.textContent).toContain("2 / 2");
+    });
+
+    it.each([0, 20])("归档列表共 %i 条隐藏单页控件，保留空态或详情", async total => {
+      await openReport(1, total, "tab=archived");
+      expect(host.textContent).toContain(total ? "查看与导出" : "暂无归档报告");
+      expect(host.textContent).not.toMatch(/上一页|下一页|1 \/ 1/);
+    });
+
+    it("A4 预览从第二页缩减到一页，仍显示报告并隐藏页码，恢复多页后可翻页", async () => {
+      await openReport();
+      await act(async () => button("A4 报告编制与预览")!.click());
+      await act(async () => button("下一页")!.click());
+      expect(host.textContent).toContain("[A4:2/2");
+      const details = host.querySelector<HTMLInputElement>(".rp-check-secondary input")!;
+      await act(async () => details.click());
+      expect(host.textContent).toContain("[A4:1/1");
+      expect(host.querySelector(".rp-preview")?.textContent).not.toMatch(/共 1 页|上一页|下一页/);
+      expect(host.querySelector('[aria-label="预览页码"]')).toBeNull();
+      expect(button("生成并归档")).toBeDefined();
+      await act(async () => details.click());
+      expect(host.querySelectorAll('[aria-label="预览页码"] option')).toHaveLength(2);
+    });
+
+    it("多指标单任务仍按原样显示汇总和分页", async () => {
+      vi.stubEnv("VITE_ENABLED_METRICS", "ALL");
+      await openReport();
+      expect(host.textContent).toContain("任务单检测结果汇总");
+      expect(host.textContent).toContain("1 / 1");
+    });
+  });
+
+  it("TASKNO01 task-number report requires a task number and previews by line_id without product details", async () => {
     const api = new ApiClient();
     vi.spyOn(api, "all").mockResolvedValue([]);
     const reqSpy = vi.spyOn(api, "request").mockImplementation(async (path, body) => {
@@ -131,11 +219,16 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect((call[1] as any).kind).toBe("TASK_ORDER");
     expect((call[1] as any).line_id).toBe("RW-0001");
     expect(host.textContent).toContain("任务单 RW-0001");
-    expect(host.textContent).toContain("SP110-1000（110kV 1×1000）");
-    // TASKNO02：规格卡片只说规格（任务单号上一张卡片已写）；待确认的任务给出去处。
-    expect(host.textContent).toContain("规格SP110-1000（110kV 1×1000）；另有 1 个任务待确认 · 去确认规格");
-    expect(host.textContent!.match(/任务单 RW-0001/g)?.length).toBe(1);
-    expect(host.querySelector<HTMLAnchorElement>('.rp-conclusion a')!.getAttribute("href")).toBe("#tasks?q=RW-0001&spec_pending=true");
+    expect(host.textContent).not.toMatch(/规格：|SP110-1000|110kV 1×1000/);
+    expect(host.querySelectorAll(".rp-conclusion")).toHaveLength(1);
+    const monthly = [...host.querySelectorAll("button")].find(b => b.textContent === "月报")!;
+    await act(async () => { monthly.click(); });
+    expect(host.querySelector('[aria-label="任务单号"]')).toBeNull();
+    expect(host.querySelector('[aria-label="工单范围"]')).toBeNull();
+    await act(async () => { queryBtn.click(); });
+    const monthRequest = reqSpy.mock.calls.filter(([path])=>path==="/reporting/preview").at(-1)!;
+    expect(monthRequest[1]).toMatchObject({kind:"MONTHLY", order_id:"", line_id:""});
+    expect(api.all).not.toHaveBeenCalled();
   });
 
   it("replaces two-item reports group in business sidebar with a single direct link while keeping prototype nav intact", () => {
@@ -201,7 +294,12 @@ describe("UI11 reporting & analytics entry consolidation", () => {
     expect(host.textContent).toContain("统计分析与报告编制");
     expect(host.textContent).toContain("已归档报告（1）");
     expect(host.textContent).toContain("在线统计视图");
-    expect(host.textContent).toMatch(/线缆(四项检测|检测结果)矩阵/);
+    expect(host.textContent).toContain("任务单检测结果汇总");
+    expect(host.textContent).toContain("按任务单或周期统计，生成质量报告。");
+    expect([...host.querySelectorAll('.rp-tabs button')].map(b => b.textContent)).toEqual(["任务单报","日报","周报","月报","季报","年报"]);
+    expect(host.querySelector('.rp-filter-row select')).toBeNull();
+    expect(host.querySelector('.rp-filter-row input[type="date"]')).toBeTruthy();
+    expect(api.all).not.toHaveBeenCalled();
     expect(host.textContent).toContain("指标数值统计");
 
     // Mode bar keeps only the two-mode switcher without duplicate right-hand button

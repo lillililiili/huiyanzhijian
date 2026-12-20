@@ -5,6 +5,20 @@ import {pool} from '../../infrastructure/db';
 import {ApiError} from '../../infrastructure/errors';
 import {isSampleReference,ovalityTimeseries} from './timeseries';
 
+/** Caller already holds the device lock. Never borrow another connection during an order change. */
+export async function nextSourceSequence(db:Pick<PoolClient,'query'>,factory:string,device:string,session:string){
+ const {rows}=await db.query(`SELECT capture_sequence::text AS seq FROM m04.measurement_record
+  WHERE factory_id=$1 AND device_id=$2 AND capture_session_id=$3 AND derived_from_record_id IS NULL
+  ORDER BY capture_sequence DESC LIMIT 1`,[factory,device,session]);
+ return (BigInt(rows[0]?.seq??0)+1n).toString();
+}
+export async function latestTaskSampleTime(db:Pick<PoolClient,'query'>,factory:string,taskId:string){
+ // Only a trusted sample may move the switch boundary. The summary also counts quarantined clocks.
+ const {rows}=await db.query(`SELECT sample_time::text AS latest FROM m04.measurement_record
+  WHERE factory_id=$1 AND task_id=$2 AND receipt_status='STORED' ORDER BY sample_time DESC,id LIMIT 1`,[factory,taskId]);
+ return (rows[0]?.latest??null) as string|null;
+}
+
 export async function hydrateCalculatedValues(factory:string,rows:any[],db:Pick<PoolClient,'query'>=pool){
  if(!rows.length)return rows;
  const result=await db.query(`SELECT p.* FROM m04.measurement_projection p
@@ -25,12 +39,14 @@ export async function hydrateMeasurementRows(factory:string,rows:any[],db:Pick<P
  await hydrateCalculatedValues(factory,rows,db);
  return rows;
 }
-export async function readTaskStatistics(factory:string,ids:string[],db:Pick<PoolClient,'query'>=pool,includeQuarantined=false){
+export async function readTaskStatistics(factory:string,ids:string[],db:Pick<PoolClient,'query'>=pool,includeQuarantined=false,verifyProjection=true){
  if(!ids.length)return [];
- const missing=await db.query(`SELECT 1 FROM m04.measurement_record r
- WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND NOT EXISTS
- (SELECT 1 FROM m04.measurement_projection p WHERE p.record_id=r.id) LIMIT 1`,[factory,ids]);
- if(missing.rowCount)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果未就绪，请联系管理员');
+ if(verifyProjection){
+  const missing=await db.query(`SELECT 1 FROM m04.measurement_record r
+  WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND NOT EXISTS
+  (SELECT 1 FROM m04.measurement_projection p WHERE p.record_id=r.id) LIMIT 1`,[factory,ids]);
+  if(missing.rowCount)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果未就绪，请联系管理员');
+ }
  const prefix=includeQuarantined?'all_':'';
  const result=await db.query(`SELECT task_id,total::int,valid::int,invalid::int,passed::int,failed::int,unevaluated::int,quarantined::int,
  to_char(first_sample_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS first_sample_at,

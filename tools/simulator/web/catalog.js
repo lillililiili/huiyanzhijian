@@ -21,7 +21,7 @@ refreshModels=async function(){
   if(epoch!==catalogEpoch)return;
   catalogPage=result.page;catalogTotal=result.total;catalogRows=result.items;models={cables:[...result.items,...pinned].map(cableModel),detectors:result.devices.map(detectorModel)};
   if(catalogError&&$('global-error').textContent===catalogError)error('');catalogError='';
-  $('connection-pill').textContent='后端已连接';$('connection-pill').className='pill good';
+  $('connection-pill').textContent='平台接口已连通';$('connection-pill').className='pill good';
   catalogFresh=true;catalogLoading=false;lastModels=Date.now();options('cable-edit',models.cables,'请选择线缆');options('detector-edit',models.detectors,'请选择设备');options('feed-cable',models.cables,'请选择线缆（当前目录页）');options('feed-detector',models.detectors,'请选择设备');renderCatalogs();
  }catch(e){if(epoch!==catalogEpoch)return;catalogError=e.message;$('connection-pill').textContent='平台同步异常';$('connection-pill').className='pill bad';$('cable-count').textContent='同步失败：'+e.message+'。点击刷新重试，旧目录不可用于新送料。';$('catalog-prev').disabled=true;$('catalog-next').disabled=true;renderDeviceRuntime();throw e;}
  finally{if(epoch===catalogEpoch){catalogLoading=false;previewFeed();}}

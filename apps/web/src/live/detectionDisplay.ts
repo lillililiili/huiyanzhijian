@@ -1,6 +1,42 @@
 import type { Rule } from './api';
 import { formatDisplayUnit, formatMeasured, formatMeter, minDecimalsForUnit } from '../shared/numericFormat';
 
+function shiftPositiveDecimal(raw: string, shiftRight: number): string | null {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(raw.trim());
+  if (!m) return null;
+  const intPart = m[1];
+  const fracPart = m[2] || '';
+  if (shiftRight === 0) return fracPart ? `${intPart}.${fracPart}` : intPart;
+  const paddedFrac = fracPart.padEnd(shiftRight, '0');
+  const nextInt = (intPart + paddedFrac.slice(0, shiftRight)).replace(/^0+(?=\d)/, '');
+  const nextFrac = paddedFrac.slice(shiftRight).replace(/0+$/, '');
+  return nextFrac ? `${nextInt}.${nextFrac}` : nextInt;
+}
+
+export function extractMeasurementProcessWidth(rawPayload: unknown): string | null {
+  const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
+  if (!rawData || typeof rawData !== 'object') return null;
+  let candidate: unknown = rawData.process_width;
+  if ((candidate === undefined || candidate === null) && typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('processWidth')) {
+    try {
+      const parsed = JSON.parse(rawData.vendor_record_json) as Record<string, unknown>;
+      const rawPw = parsed?.processWidth;
+      if (rawPw !== null && rawPw !== undefined && rawPw !== '') {
+        if (rawData.gap_unit === 'UNKNOWN') return null;
+        const shift = rawData.gap_unit === 'cm' ? 1 : rawData.gap_unit === 'm' ? 3 : 0;
+        candidate = shiftPositiveDecimal(String(rawPw), shift);
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (candidate === null || candidate === undefined || candidate === '') return null;
+  const text = String(candidate).trim();
+  if (!/^\d+(\.\d+)?$/.test(text) || Number(text) <= 0) return null;
+  const compact = compactDecimal(text);
+  return compact === '—' ? null : compact;
+}
+
 export function extractMeasurementCoreSpeed(rawPayload: unknown): string | null {
   const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
   if (!rawData || typeof rawData !== 'object') return null;
@@ -53,7 +89,7 @@ export function formatMeasuredWithUnit(value: string | null | undefined, unit?: 
 
 export function detectionLimit(rule: Rule | undefined, unit: string): string {
   const c = rule?.comparison;
-  if (!c) return '仅采集';
+  if (!c) return rule?.parameters?.source === 'DEVICE_PROCESS_WIDTH' ? '按设备标准间隙' : '仅采集';
   const u = formatDisplayUnit(unit);
   const suffix = u ? ` ${u}` : '';
   if (c.operator === 'GE' && c.lower != null) return `≥ ${compactDecimal(c.lower)}${suffix}`;

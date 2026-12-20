@@ -24,7 +24,7 @@ function showScannerTarget(target){
  $('scanner-stop').hidden=true;$('scanner-retry').hidden=true;scannerPending=null;
 }
 async function refreshScanner(){
- if(activeTab!=='scanner'||scannerPollBusy||scannerBusy||$('app-view').hidden||!scannerTarget)return;
+ if(document.hidden||activeTab!=='scanner'||scannerPollBusy||scannerBusy||$('app-view').hidden||!scannerTarget)return;
  scannerPollBusy=true;const target=scannerTarget;
  try{const result=await api('/scanner/state'+(target.adapter==='ODM'?'?device_id='+encodeURIComponent(target.device_id):''));if(target===scannerTarget)renderScanner(result);}
  catch(e){if(target===scannerTarget){$('scanner-edge-state').textContent='无法连接';$('scanner-health').textContent=e.message;}}

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -126,6 +128,8 @@ test('WP4.2: renders M05 workbench tabs, KPIs and alarm item with defect meters'
   // 1. 验证 Tabs 切换入口
   expect(container.textContent).toContain('报警事件（1）');
   expect(container.textContent).toContain('超限采样明细');
+  expect(container.textContent).toContain('每 5 秒自动刷新');
+  expect(container.textContent).not.toContain('后台轮询');
 
   // 2. 验证 KPI 卡片
   expect(container.textContent).toContain('待确认响应');
@@ -139,6 +143,25 @@ test('WP4.2: renders M05 workbench tabs, KPIs and alarm item with defect meters'
   expect(container.textContent).toContain('2 m ~ 3.5 m');
   expect(container.textContent).toContain('共包含 4 个超限测点');
   expect(container.textContent).toContain('5.00 %');
+});
+
+test('ALM03: 报警状态卡每项独占一个等宽列，没有空列和重复状态说明', async () => {
+  await renderComponent(setup(), [
+    sampleAlarm,
+    { ...sampleAlarm, id: 'processing', handling_state: 'PROCESSING' },
+    { ...sampleAlarm, id: 'handled', handling_state: 'HANDLED' },
+    { ...sampleAlarm, id: 'closed', handling_state: 'REVIEWED' },
+  ]);
+  const style = document.createElement('style');
+  style.textContent = readFileSync(resolve(__dirname, '../live/alarms.css'), 'utf8');
+  container.append(style);
+
+  const row = container.querySelector('.alarm-kpis')!;
+  const cards = Array.from(row.querySelectorAll('.kpi'));
+  expect(cards.map(card => card.querySelector('.kpi-label')?.textContent)).toEqual(['待确认响应', '处理中', '已结案']);
+  expect(cards.map(card => card.querySelector('.kpi-value')?.textContent)).toEqual(['1', '2', '1']);
+  expect(getComputedStyle(row).gridTemplateColumns.replace(/\s/g, '')).toBe(`repeat(${cards.length},minmax(0,1fr))`);
+  expect(Array.from(row.querySelectorAll('.kpi-note:not(:empty)'), note => note.textContent)).toEqual(['已确认，待结案']);
 });
 
 test('WP4.2: operator can acknowledge alarm via one-click Ack', async () => {

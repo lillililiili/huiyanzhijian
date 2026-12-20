@@ -24,9 +24,9 @@ function assignment(){
 }
 async function refreshDevices(){
   const result=await api('/devices');lastDevices=Date.now();connected=result.connected;devices=result.devices;
-  $('connection-pill').textContent=connected?'后端已连接':'后端不可用';$('connection-pill').className='pill '+(connected?'good':'bad');
+  $('connection-pill').textContent=connected?'平台接口已连通':'平台未连通';$('connection-pill').className='pill '+(connected?'good':'bad');
   $('connection-banner').className='banner'+(connected?'':' offline');$('connection-banner').hidden=connected;
-  $('connection-banner').textContent=connected?'通过独立设备接口读取平台分配。先在平台准备任务，再开始模拟；所有数据均标记为 SIMULATED。':result.message+'。暂停、停止和历史查询仍可使用。';
+  $('connection-banner').textContent=connected?'':'主平台接口暂未连通：'+result.message+'。设备接口产出记录保留在本地队列，恢复后自动补传。';
   const selectedDevice=$('device').value;
   const html=devices.map(d=>`<option value="${escape(d.device_id)}">${escape(labels[d.metric_codes[0]]||d.metric_codes[0])} · ${escape(d.device_id)}</option>`).join('')||'<option value="">暂无可用设备</option>';
   if($('device').innerHTML!==html){$('device').innerHTML=html;if(devices.some(d=>d.device_id===selectedDevice))$('device').value=selectedDevice;}
@@ -114,7 +114,7 @@ $('run-list').addEventListener('click',async event=>{
 $('refresh').addEventListener('click',()=>refresh(true));
 $('older').addEventListener('click',()=>{if(nextBefore){before=nextBefore;detail().catch(e=>error(e.message));}});
 $('latest').addEventListener('click',()=>{before=0;detail().catch(e=>error(e.message));});
-setInterval(()=>{if(Date.now()-lastPollAt>=pollMs){lastPollAt=Date.now();void refresh();}updateFreshness();},250);
+setInterval(()=>{if(!document.hidden&&activeTab!=='workbench'&&Date.now()-lastPollAt>=pollMs){lastPollAt=Date.now();void refresh();}updateFreshness();},250);
 api('/session').then(result=>{csrf=result.csrf;signedIn(true);refresh(true);}).catch(()=>signedIn(false));
 
 const productionForm=$('production-form');

@@ -1,4 +1,4 @@
-import {type Snapshot,type MetricStats,metrics,metricShortLabels,activeReportMetrics,kinds,num,rate,time,groupKey,conclusion,ruleText,alarmReviewText,taskOrderSpecText} from './model';
+import {type Snapshot,type MetricStats,metrics,metricShortLabels,activeReportMetrics,kinds,num,rate,time,groupKey,conclusion,ruleText,alarmReviewText,reportTasks,reportOrderCount,reportTaskCountLabel,type Stats} from './model';
 import {formatAlarmActor} from '../alarmTypes';
 import {canvasBlob,pdfFile,save,zipFile} from './files';
 const W=595,H=842,M=32,CW=W-2*M,FONT='"Microsoft YaHei","Noto Sans CJK SC",sans-serif';
@@ -6,7 +6,7 @@ const C={navy:'#123354',blue:'#1966B5',ink:'#243C53',muted:'#63788D',line:'#D6E3
 const tint=(color:string)=>color===C.red?'#FFF0F2':color===C.green?'#EDF8F4':color===C.amber?'#FFF6E7':color===C.gray?'#F2F4F6':'#F1F6FC';
 type Cell={text:string;color:string;bg?:string;bold?:boolean};
 const display=(v:unknown)=>v&&typeof v==='object'&&'text' in v?String((v as Cell).text):String(v??'—');
-function stateOf(s:MetricStats){return s.failed?{color:C.red,label:'存在超限'}:s.invalid+s.unevaluated?{color:C.amber,label:'需核查'}:s.passed?{color:C.green,label:'记录符合'}:{color:C.gray,label:'无有效记录'};}
+function stateOf(s:Stats){return s.failed?{color:C.red,label:'存在超限'}:s.invalid+s.unevaluated?{color:C.amber,label:'需核查'}:s.passed?{color:C.green,label:'记录符合'}:{color:C.gray,label:'无有效记录'};}
 function extremeColor(value:number|null|undefined,tasks:any[]){const r=commonRule(tasks);return value!=null&&r&&((r.lower!=null&&value<Number(r.lower))||(r.upper!=null&&value>Number(r.upper)))?C.red:C.ink;}
 function formatExtreme(value:number|null|undefined,tasks:any[]){
  if(value==null||!Number.isFinite(value))return '—';
@@ -17,7 +17,7 @@ function formatExtreme(value:number|null|undefined,tasks:any[]){
  }
  return base;
 }
-type Panel={spool:any;tasks:any[];stats:MetricStats;series:NonNullable<Snapshot['taskSeries']>;label:string};
+type Panel={tasks:any[];stats:MetricStats;series:NonNullable<Snapshot['taskSeries']>;label:string};
 type PeriodSlot={key:string;tick:string;label:string;total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;minimum:number|null;maximum:number|null;average:number|null};
 export type Page={type:'summary'|'matrix'|'metric'|'issues'|'tasks'|'sign';title:string;rows?:any[][];panels?:Panel[];rowPanels?:Panel[];periodSlots?:PeriodSlot[];showPeriodTrend?:boolean;metric?:MetricStats;first?:boolean;sign?:boolean;focus?:Panel;issueNote?:boolean;issueChartTotal?:number};
 const isPeriodicKind=(k:string)=>k==='WEEKLY'||k==='MONTHLY'||k==='QUARTERLY'||k==='YEARLY';
@@ -26,35 +26,47 @@ function lines(value:unknown,width:number,size=8.5,bold=false){measure||=documen
 function rowHeight(row:any[],widths:number[],min=27,size=8){return Math.max(min,...row.map((v,i)=>lines(v,widths[i]-12,size,!!(v && typeof v === 'object' && v.bold)).length*size*1.5+13));}
 function tableHeight(rows:any[][],widths:number[],min=27,size=8){return 26+rows.reduce((n,r)=>n+rowHeight(r,widths,min,size),0);}
 function chunks(rows:any[][],widths:number[],height:number,min=27,size=8){const out:any[][][]=[];let page:any[][]=[],used=26;for(const r of rows){const h=rowHeight(r,widths,min,size);if(page.length&&used+h>height){out.push(page);page=[];used=26;}page.push(r);used+=h;}if(page.length)out.push(page);return out;}
-const metricWidths=[150,73,73,73,68,94],periodWidths=[105,70,70,70,62,74,80],issueWidths=[113,79,100,66,90,83],taskWidths=[111,114,78,76,55,46,51];
+const metricWidths=[150,73,73,73,68,94],periodWidths=[105,70,70,70,62,74,80],issueWidths=[113,79,100,66,90,83],taskWidths=[148,104,106,63,52,58];
 function matrixWidthsFor(count:number):number[]{if(count===4)return [135,99,99,99,99];if(count===1)return [231,300];if(count===2)return [171,180,180];if(count===3)return [141,130,130,130];const col=Math.floor((CW-135)/Math.max(1,count));return [CW-col*count,...Array(count).fill(col)];}
 function combined(list:MetricStats[],metric:MetricStats):MetricStats{const s={...metric,total:0,valid:0,passed:0,failed:0,invalid:0,unevaluated:0,quarantined:0,minimum:null as number|null,maximum:null as number|null,average:null as number|null,sum:0};for(const r of list){for(const k of ['total','valid','passed','failed','invalid','unevaluated','quarantined'] as const)s[k]+=r[k];s.sum+=r.sum??(r.average??0)*r.valid;if(r.minimum!=null)s.minimum=s.minimum==null?r.minimum:Math.min(s.minimum,r.minimum);if(r.maximum!=null)s.maximum=s.maximum==null?r.maximum:Math.max(s.maximum,r.maximum);}s.average=s.valid?s.sum/s.valid:null;return s;}
-function panelsFor(s:Snapshot,m:MetricStats){return s.spools.map(spool=>{const tasks=s.tasks.filter(t=>t.spool_id===spool.id&&t.metric_code===m.metric_code&&(!s.taskStats.some(r=>r.task_id===t.id)||s.taskStats.some(r=>r.task_id===t.id&&groupKey(r)===groupKey(m))));const ids=new Set(tasks.map(t=>t.id));return {spool,tasks,label:spool.spool_code,stats:combined(s.taskStats.filter(r=>ids.has(r.task_id)&&groupKey(r)===groupKey(m)),m),series:(s.taskSeries||[]).filter(t=>ids.has(t.task_id)&&groupKey(t as any)===groupKey(m))};});}
+function panelsFor(s:Snapshot,m:MetricStats){
+ const key=groupKey(m),series=new Map<string,Panel['series']>();
+ for(const item of s.taskSeries||[]){
+  if(groupKey(item as any)!==key)continue;
+  if(!series.has(item.task_id))series.set(item.task_id,[]);
+  series.get(item.task_id)!.push(item);
+ }
+ return reportTasks(s).flatMap(({task,label,stats})=>{
+  if(task.metric_code!==m.metric_code)return [];
+  const values=stats.filter(r=>groupKey(r)===key);
+  if(stats.length&&!values.length)return [];
+  return [{tasks:[task],label,stats:combined(values,m),series:series.get(task.id)||[]}];
+ });
+}
 const panelHeight=(p:Panel)=>147+Math.max(0,lines(p.label,239,10,true).length-1)*14;
 const panelRows=(p:Panel[])=>p.map(p=>[p.label,{text:formatExtreme(p.stats.minimum,p.tasks),color:extremeColor(p.stats.minimum,p.tasks),bold:extremeColor(p.stats.minimum,p.tasks)===C.red},{text:num(p.stats.average,3),color:C.ink},{text:formatExtreme(p.stats.maximum,p.tasks),color:extremeColor(p.stats.maximum,p.tasks),bold:extremeColor(p.stats.maximum,p.tasks)===C.red},{text:num(p.stats.failed,0),color:p.stats.failed?C.red:p.stats.total?C.green:C.gray,bg:p.stats.failed?tint(C.red):undefined,bold:true},num(p.stats.total,0)]);
 function panelsHeight(p:Panel[]){let h=0;for(let i=0;i<p.length;i+=2)h+=Math.max(...p.slice(i,i+2).map(panelHeight))+(i?12:0);return h;}
 function commonRule(tasks:any[]){const rules=tasks.map(t=>t.rule_snapshot?.comparison);if(!rules.length||rules.some(r=>!r))return null;const norm=(c:any)=>JSON.stringify({op:c.operator||'',lo:c.lower==null?null:Number(c.lower),hi:c.upper==null?null:Number(c.upper)});const key=norm(rules[0]);return rules.every(r=>norm(r)===key)?rules[0]:null;}
-function limits(tasks:any[],u:string){const r=commonRule(tasks);return r?ruleText({comparison:r,approval_state:tasks.some(t=>t.rule_snapshot?.approval_state==='TEST_ONLY')?'TEST_ONLY':undefined},u):tasks.some(t=>t.rule_snapshot?.comparison)?'按任务冻结限值':'缺少判定规则';}
+function limits(tasks:any[],u:string){const r=commonRule(tasks);return r?ruleText({comparison:r,approval_state:tasks.some(t=>t.rule_snapshot?.approval_state==='TEST_ONLY')?'TEST_ONLY':undefined},u):tasks.some(t=>t.rule_snapshot?.comparison)?'按任务冻结限值':tasks.some(t=>t.rule_snapshot?.parameters?.source==='DEVICE_PROCESS_WIDTH')?'按设备标准间隙判定':'缺少判定规则';}
 function metricGroups(s:Snapshot){return Object.keys(activeReportMetrics()).flatMap(code=>{const groups=s.metrics.filter(m=>m.metric_code===code);return groups.length?groups:[{metric_code:code,unit:code==='SHIELD_OVERLAP_RATE'||code==='OVALITY'?'%':'mm',method_id:'',total:0,valid:0,passed:0,failed:0,invalid:0,unevaluated:0,quarantined:0} as MetricStats];});}
 function matrixRows(s:Snapshot){
- const activeCodes=Object.keys(activeReportMetrics());
- if(!isPeriodicKind(s.scope.kind))return s.spools.map(sp=>[sp.spool_code,...activeCodes.map(code=>{const m=metricGroups(s).find(m=>m.metric_code===code)!;const ids=new Set(s.tasks.filter(t=>sp.id===t.spool_id&&t.metric_code===code).map(t=>t.id));const r=combined(s.taskStats.filter(t=>ids.has(t.task_id)),m);const state=stateOf(r);return {text:!r.total?'无记录':`${rate(r)}\n超限 ${num(r.failed,0)}${r.invalid+r.unevaluated?` / 待核 ${num(r.invalid+r.unevaluated,0)}`:''}`,color:state.color,bg:tint(state.color),bold:true};})]);
- const entries=(s.orders.length?s.orders:[{id:'',external_code:'未归属工单'}]).map(ord=>{
-  const spList=s.orders.length?s.spools.filter(sp=>sp.work_order_id===ord.id):s.spools;
-  const spIds=new Set(spList.map(sp=>sp.id));
-  const perCode=activeCodes.map(code=>{const m=metricGroups(s).find(m=>m.metric_code===code)!;const ids=new Set(s.tasks.filter(t=>spIds.has(t.spool_id)&&t.metric_code===code).map(t=>t.id));return combined(s.taskStats.filter(t=>ids.has(t.task_id)),m);});
-  const hasIssue=perCode.some(r=>r.failed+r.invalid+r.unevaluated>0);
-  return {ord,spCount:spList.length,perCode,hasIssue};
- }).filter(e=>e.spCount>0||e.perCode.some(r=>r.total>0));
- const cellOf=(r:MetricStats)=>{const state=stateOf(r);return {text:!r.total?'无记录':`${rate(r)}\n超限 ${num(r.failed,0)}${r.invalid+r.unevaluated?` / 待核 ${num(r.invalid+r.unevaluated,0)}`:''}`,color:state.color,bg:tint(state.color),bold:true};};
- if(entries.length<=8)return entries.map(e=>[`${e.ord.external_code}\n${e.spCount} 根线缆`,...e.perCode.map(cellOf)]);
- const flagged=entries.filter(e=>e.hasIssue),clean=entries.filter(e=>!e.hasIssue);
- const keepClean=Math.max(0,7-flagged.length),shown=[...flagged,...clean.slice(0,keepClean)],rest=clean.slice(keepClean);
- const out=shown.map(e=>[`${e.ord.external_code}\n${e.spCount} 根线缆`,...e.perCode.map(cellOf)]);
- if(rest.length){
-  const restSpools=rest.reduce((n,e)=>n+e.spCount,0);
-  out.push([`其余 ${rest.length} 个全符合工单\n共 ${restSpools} 根线缆`,...activeCodes.map((code,idx)=>cellOf(combined(rest.map(e=>e.perCode[idx]),metricGroups(s).find(m=>m.metric_code===code)!)))]);
- }
+ const groups=metricGroups(s),templates=Object.keys(activeReportMetrics()).map(code=>groups.find(m=>m.metric_code===code)!);
+ const entries=reportTasks(s).map(({label,stats})=>{
+  const perCode=templates.map(m=>combined(stats.filter(t=>t.metric_code===m.metric_code),m));
+  return {label,perCode,clean:perCode.some(r=>r.passed>0)&&perCode.every(r=>r.total===r.passed)};
+ });
+ const cellOf=(r:MetricStats)=>{
+  const state=stateOf(r);
+  const text=!r.total?'无记录':rate(r)+'\n超限 '+num(r.failed,0)+(r.invalid+r.unevaluated?' / 待核 '+num(r.invalid+r.unevaluated,0):'');
+  return {text,color:state.color,bg:tint(state.color),bold:true};
+ };
+ const row=(e:typeof entries[number])=>[e.label,...e.perCode.map(cellOf)];
+ if(!isPeriodicKind(s.scope.kind)||entries.length<=8)return entries.map(row);
+ // 超限、未判定、无记录的任务单保留明细，只合并全部符合的任务单。
+ const flagged=entries.filter(e=>!e.clean),clean=entries.filter(e=>e.clean);
+ const keepClean=Math.max(0,7-flagged.length),rest=clean.slice(keepClean);
+ const out=[...flagged,...clean.slice(0,keepClean)].map(row);
+ if(rest.length)out.push(['其余 '+rest.length+(reportOrderCount(s)<s.tasks.length?' 次检测均符合':' 个全符合任务单'),...templates.map((m,idx)=>cellOf(combined(rest.map(e=>e.perCode[idx]),m)))]);
  return out;
 }
 function periodSlotsFor(s:Snapshot,m:MetricStats):PeriodSlot[]{
@@ -94,22 +106,24 @@ function periodRowsFor(slots:PeriodSlot[],tasks:any[]):any[][]{
  ]);
 }
 function taskRowsFor(s:Snapshot):any[][]{
- const mapRow=(t:any)=>{const stats=s.taskStats.filter(r=>r.task_id===t.id),failed=stats.reduce((n,r)=>n+r.failed,0),other=stats.reduce((n,r)=>n+r.invalid+r.unevaluated,0),total=stats.reduce((n,r)=>n+r.total,0);return {t,failed,other,total,row:[t.task_code,s.spools.find(sp=>sp.id===t.spool_id)?.spool_code||t.context_snapshot?.spool_code,metrics[t.metric_code],t.device_id,num(total,0),{text:num(failed,0),color:failed?C.red:C.gray,bold:Boolean(failed)},t.state==='ENDED'?'已结束':t.state==='RUNNING'?'进行中':'待开始']};};
- const items=s.tasks.map(mapRow);
+ const items=reportTasks(s).map(({task:t,label,stats})=>{
+  const failed=stats.reduce((n,r)=>n+r.failed,0),other=stats.reduce((n,r)=>n+r.invalid+r.unevaluated,0),total=stats.reduce((n,r)=>n+r.total,0);
+  return {failed,other,total,row:[label,metrics[t.metric_code],t.device_id,num(total,0),{text:num(failed,0),color:failed?C.red:C.gray,bold:Boolean(failed)},t.state==='ENDED'?'已结束':t.state==='RUNNING'?'进行中':'待开始']};
+ });
  if(!isPeriodicKind(s.scope.kind)||items.length<=16)return items.map(i=>i.row);
- const flagged=items.filter(i=>i.failed+i.other>0),clean=items.filter(i=>i.failed+i.other===0);
+ const flagged=items.filter(i=>!i.total||i.failed+i.other>0),clean=items.filter(i=>i.total&&i.failed+i.other===0);
  const keepClean=Math.max(0,15-flagged.length),shown=[...flagged,...clean.slice(0,keepClean)],rest=clean.slice(keepClean);
  const rows=shown.map(i=>i.row);
  if(rest.length){
-  const restSpools=new Set(rest.map(i=>i.t.spool_id)).size,restRecords=rest.reduce((n,i)=>n+i.total,0);
-  rows.push([`其余 ${rest.length} 项任务`,`共 ${restSpools} 根线缆`,'同周期合格项','—',num(restRecords,0),{text:'0',color:C.green,bold:false},'均无超限']);
+  const restRecords=rest.reduce((n,i)=>n+i.total,0);
+  rows.push([`其余 ${rest.length} ${reportOrderCount(s)<s.tasks.length?"次检测":"个任务单"}`,'同周期合格项','—',num(restRecords,0),{text:'0',color:C.green,bold:false},'均无超限']);
  }
  return rows;
 }
 function taskSheets(rows:any[][]){const sheets=chunks(rows,taskWidths,620,27,7.5);if(sheets.length&&tableHeight(sheets.at(-1)!,taskWidths,27,7.5)>385)sheets.push([]);const limit=(i:number)=>i===sheets.length-1?385:620;for(let pass=0;pass<rows.length;pass++){let moved=false;for(let i=sheets.length-2;i>=0;i--){const left=sheets[i],right=sheets[i+1];if(left.length<2)continue;const row=left.at(-1)!,h=rowHeight(row,taskWidths,27,7.5),a=tableHeight(left,taskWidths,27,7.5),b=tableHeight(right,taskWidths,27,7.5);if(b+h<=limit(i+1)&&Math.abs((a-h)/limit(i)-(b+h)/limit(i+1))<Math.abs(a/limit(i)-b/limit(i+1))){right.unshift(left.pop()!);moved=true;}}if(!moved)break;}return sheets.filter(p=>p.length);}
 export function planPages(s:Snapshot):Page[]{
  const periodic=isPeriodicKind(s.scope.kind),activeCodes=Object.keys(activeReportMetrics()),mw=matrixWidthsFor(activeCodes.length);
- const matrixTitle=periodic?(activeCodes.length===4?'工单 / 四项检测总览':'工单 / 检测结果总览'):(activeCodes.length===4?'线缆 / 四项检测总览':'线缆 / 检测结果总览');
+ const matrixTitle=activeCodes.length===4?'任务单 / 四项检测总览':'任务单 / 检测结果总览';
  const pages:Page[]=[{type:'summary',title:'线缆质量检测报告'}];const mr=matrixRows(s),first:any[][]=[];while(mr.length&&tableHeight([...first,mr[0]],mw,43)<=385)first.push(mr.shift()!);if(first.length)pages.push({type:'matrix',title:matrixTitle,rows:first,first:true});for(const rows of chunks(mr,mw,590,43))pages.push({type:'matrix',title:matrixTitle,rows});
  const matrixPages=pages.filter(p=>p.type==='matrix');for(let i=0;i<matrixPages.length-1;i++){const a=matrixPages[i].rows!,b=matrixPages[i+1].rows!;while(a.length>1){const row=a.at(-1)!,h=rowHeight(row,mw,43),ha=tableHeight(a,mw,43)+(i===0?228:0),hb=tableHeight(b,mw,43);if(hb+h>590||Math.abs(ha-h-(hb+h))>=Math.abs(ha-hb))break;b.unshift(a.pop()!);}}
  for(const metric of metricGroups(s)){
@@ -127,7 +141,7 @@ export function planPages(s:Snapshot):Page[]{
   const linked=panelsFor(s,metric).filter(p=>p.tasks.length||p.stats.total),real=linked.filter(p=>p.stats.valid>0),empty=linked.filter(p=>!p.stats.valid);
   const fits=(charts:Panel[],rows:Panel[])=>(s.presentation.trends?panelsHeight(charts)+20:0)+tableHeight(panelRows(rows),metricWidths)+24<=485;
   while(real.length){let n=Math.min(s.presentation.trends?4:20,real.length);while(n>1&&!fits(real.slice(0,n),real.slice(0,n)))n--;const panels=real.splice(0,n),rows=[...panels];while(empty.length&&fits(panels,[...rows,empty[0]]))rows.push(empty.shift()!);pages.push({type:'metric',title:metrics[metric.metric_code]+' / 检测结果分析',metric,panels,rowPanels:rows,rows:panelRows(rows)});}
-  if(!linked.length)empty.push({spool:{},label:'本范围无关联检测任务',tasks:[],stats:metric,series:[]});
+  if(!linked.length)empty.push({label:'本范围无关联检测任务',tasks:[],stats:metric,series:[]});
   while(empty.length){const rows=[empty.shift()!];while(empty.length&&fits([],rows.concat(empty[0])))rows.push(empty.shift()!);pages.push({type:'metric',title:metrics[metric.metric_code]+' / 检测结果分析',metric,panels:[],rowPanels:rows,rows:panelRows(rows)});}
   const last=pages.at(-1)!,prev=pages.at(-2);if(s.presentation.trends&&pages.length-metricStart>1&&last.type==='metric'&&!last.panels?.length&&prev?.type==='metric'&&(prev.panels?.length||0)>1){let n=Math.min(2,prev.panels!.length-1);while(n>0&&!fits(prev.panels!.slice(-n),[...prev.panels!.slice(-n),...last.rowPanels!]))n--;if(n){const moved=prev.panels!.splice(-n);prev.rowPanels=prev.rowPanels!.filter(p=>!moved.includes(p));prev.rows=panelRows(prev.rowPanels);last.panels=moved;last.rowPanels=[...moved,...last.rowPanels!];last.rows=panelRows(last.rowPanels);}}
  }
@@ -184,7 +198,25 @@ export function renderPage(s:Snapshot,p:Page,index:number,total:number,scale=2.4
   let lo=all?.minimum??panel.stats.minimum??0,hi=all?.maximum??panel.stats.maximum??1;for(const v of [rule?.lower,rule?.upper])if(v!=null&&Number.isFinite(Number(v))){lo=Math.min(lo,Number(v));hi=Math.max(hi,Number(v));}const pad=(hi-lo||Math.abs(hi)*.1||1)*.16;lo=lo>=0?Math.max(0,lo-pad):lo-pad;hi+=pad;const times=[...new Set(panel.series.flatMap(t=>t.points.map(p=>p.at)))].sort(),rank=new Map(times.map((t,i)=>[t,i])),start=Date.parse(times[0]),end=Date.parse(times.at(-1)!),px=(t:string)=>left+(right-left)*(times.length===1?.5:rank.get(t)!/(times.length-1)),py=(v:number)=>bottom-(v-lo)/(hi-lo)*(bottom-top);
   for(const [key,bound] of [['lower',rule?.lower],['upper',rule?.upper]] as const){if(bound==null)continue;const yy=py(Number(bound));if(yy>=top&&yy<=bottom)rect(left,key==='upper'?top:yy,right-left,key==='upper'?yy-top:bottom-yy,'#FFF1F3');}for(let i=0;i<4;i++){const v=lo+(hi-lo)*i/3,yy=py(v);line(left,yy,right-left);text(num(v,2),left-5,yy+2,6,C.muted,false,'right');}text(panel.stats.unit,x+12,top-4,6,C.muted);
   for(const [key,label] of [['lower','下限'],['upper','上限']] as const){if(rule?.[key]==null)continue;const value=Number(rule[key]);g.setLineDash([3,3]);line(left,py(value),right-left,C.red);g.setLineDash([]);text(`${label} ${num(value,3)}${panel.stats.unit}`,right,py(value)-4,6,C.red,false,'right');}
-  panel.series.forEach(t=>{g.beginPath();g.strokeStyle=panel.stats.metric_code==='SHEATH_THICKNESS'?'#139DA4':C.blue;g.lineWidth=.85;let pen=false;t.points.forEach(point=>{if(point.value==null){pen=false;return;}if(pen)g.lineTo(px(point.at),py(point.value));else g.moveTo(px(point.at),py(point.value));pen=true;});g.stroke();t.points.filter(p=>p.value!=null&&p.result==='FAIL').forEach(point=>{g.fillStyle=C.red;g.beginPath();g.arc(px(point.at),py(point.value!),1.35,0,Math.PI*2);g.fill();});});
+  panel.series.forEach(({points})=>{
+   const color=panel.stats.metric_code==='SHEATH_THICKNESS'?'#139DA4':C.blue;
+   g.beginPath();g.strokeStyle=color;g.lineWidth=.85;
+   let pen=false;
+   for(const point of points){
+    if(point.value==null){pen=false;continue;}
+    if(pen)g.lineTo(px(point.at),py(point.value));else g.moveTo(px(point.at),py(point.value));
+    pen=true;
+   }
+   g.stroke();
+   points.forEach((point,i)=>{
+    if(point.value==null)return;
+    // 单点以及两段缺测之间的有效点没有线段，单独落点，不能把缺测连起来。
+    const isolated=points[i-1]?.value==null&&points[i+1]?.value==null;
+    if(!isolated&&point.result!=='FAIL')return;
+    g.fillStyle=point.result==='FAIL'?C.red:point.result==='NOT_EVALUATED'?C.amber:color;
+    g.beginPath();g.arc(px(point.at),py(point.value),isolated?2.5:1.35,0,Math.PI*2);g.fill();
+   });
+  });
   [start,(start+end)/2,end].forEach((t,i)=>{const val=i===1?'采样顺序 · 非等时距':time(new Date(t).toISOString()).split(' ').at(-1)||'';text(val,left+(right-left)*i/2,bottom+15,6,C.muted,false,i===0?'left':i===2?'right':'center');});
  };
  const periodPlot=(slots:PeriodSlot[],m:MetricStats,tasks:any[],x:number,y:number,w:number,h:number)=>{
@@ -230,20 +262,20 @@ export function renderPage(s:Snapshot,p:Page,index:number,total:number,scale=2.4
  if(p.type==='summary'){
   const active=activeReportMetrics(),activeCodes=Object.keys(active),summaryTag=activeCodes.length===4?'四项质量结果汇总':activeCodes.length===1?`${active[activeCodes[0]]}结果汇总`:`${activeCodes.length}项质量结果汇总`;
   if(hero)g.drawImage(hero,0,5,W,245);else rect(0,5,W,245,C.pale);if(logo)g.drawImage(logo,M,18,126,41.6);text('慧眼智检 · 质量数据报告',W-M,36,9,C.navy,true,'right');const completed=s.tasks.filter(t=>t.state==='ENDED').length;rect(M,78,240,20,'#EAF2FD','',3);text(`${kinds[s.scope.kind]}综合检测  /  ${summaryTag}`,M+8,92,8,C.blue,true);
-  const coverTitle=s.presentation.title||'线缆质量检测报告';let titleSize=27;while(titleSize>16&&lines(coverTitle,CW,titleSize,true).length>2)titleSize--;const titleLines=lines(coverTitle,CW,titleSize,true).length;wrap(coverTitle,M,titleLines>1?121:137,CW,titleSize,C.navy,true);text(activeCodes.length===4?'金属屏蔽搭盖率 · 铜丝间隙 · 不圆度 · 护套厚度':Object.values(active).join(' · '),M,178,10,C.blue,true);{
-   // TASKNO02：任务单报在封面写明规格（另起一行）；两行放不下时缩小字号，不压到下面的报告编号。
-   const scopeText=s.scope.kind==='WORK_ORDER'?`订单：${s.orders[0]?.external_code||s.scope.order_id}`:`统计范围：${s.scope.label}${s.task_order?`\n规格：${taskOrderSpecText(s.task_order)}`:''}`;
-   let scopeSize=8.5;while(scopeSize>6.5&&lines(scopeText,CW,scopeSize,true).length>2)scopeSize-=0.5;
-   wrap(scopeText,M,196,CW,scopeSize,C.navy,true);
-  }text(`报告编号 ${s.report_code||'生成后分配'} · 编制日期 ${time(s.captured_at).split(' ')[0]}`,M,223,7.5,C.muted);
+  const coverTitle=s.presentation.title||'线缆质量检测报告';let titleSize=27;while(titleSize>16&&lines(coverTitle,CW,titleSize,true).length>2)titleSize--;const titleLines=lines(coverTitle,CW,titleSize,true).length;wrap(coverTitle,M,titleLines>1?121:137,CW,titleSize,C.navy,true);text(activeCodes.length===4?'金属屏蔽搭盖率 · 铜丝间隙 · 不圆度 · 护套厚度':Object.values(active).join(' · '),M,178,10,C.blue,true);wrap(s.scope.kind==='WORK_ORDER'?`订单：${s.orders[0]?.external_code||s.scope.order_id}`:`统计范围：${s.scope.label}`,M,196,CW,8.5,C.navy,true);text(`报告编号 ${s.report_code||'生成后分配'} · 编制日期 ${time(s.captured_at).split(' ')[0]}`,M,223,7.5,C.muted);
   if(s.presentation.supplier||s.presentation.recipient){wrap(`出具：${s.presentation.supplier||'—'}`,M,235,(CW-16)/2,7,C.muted);wrap(`接收：${s.presentation.recipient||'—'}`,M+(CW+16)/2,235,(CW-16)/2,7,C.muted);}else text(`数据截止 ${time(s.captured_at)}`,M,239,7.5,C.muted);
-  const width=(CW-30)/4;[[num(s.spools.length,0),'检测线缆','根',`${s.orders.length} 个工单`,C.blue],[num(s.tasks.length,0),'检测任务','项',`${completed} 项已结束`,C.blue],[num(s.totals.total,0),'检测结果','条',`${num(s.totals.valid,0)} 条有效记录`,C.blue],[num(s.totals.failed,0),'超限记录','条','按任务冻结界限统计',C.red]].forEach(([v,l,u,n,c],i)=>kpi(M+i*(width+10),269,width,l,v,u,n,c,l==='超限记录'&&s.totals.failed>0));
+  const width=(CW-30)/4;[
+   [num(reportOrderCount(s),0),'检测任务单','单',completed+' 次检测已结束',C.blue],
+   [num(s.totals.total,0),'检测记录','条',num(s.totals.valid,0)+' 条有效记录',C.blue],
+   [rate(s.totals),'记录符合率','',num(s.totals.passed,0)+' 条符合规则',stateOf(s.totals).color],
+   [num(s.totals.failed,0),'超限记录','条','按冻结限值判定',C.red]
+  ].forEach(([v,l,u,n,c],i)=>kpi(M+i*(width+10),269,width,l,v,u,n,c,l==='超限记录'&&s.totals.failed>0));
   section(377,'01','质量结论','检测结果 · 问题追溯');wrap(conclusion(s),M+3,422,CW-6,9.5);let barX=M+3;const breakdown=[[s.totals.passed,C.green,'符合'],[s.totals.failed,C.red,'超限'],[s.totals.unevaluated,C.amber,'未判定'],[s.totals.invalid,C.gray,'无效 / 隔离']] as const;breakdown.forEach(([count,color,label],i)=>{const width=(CW-6)*count/Math.max(1,s.totals.total);if(width)rect(barX,467,width,5,color);barX+=width;rect(M+3+i*CW/4,480,5,5,color,'',1);text(`${label} ${num(count,0)}`,M+12+i*CW/4,485,6.5,C.muted);});{const pend=s.alarm_review?s.alarm_review.pending:s.totals.failed;if(pend||s.totals.unevaluated)wrap(s.alarm_review?'待处理的超限和未判定项需复核。':'超限和未判定项需复核。',M+3,501,CW-6,8.5,pend?C.red:C.blue);}
-  activeCodes.forEach((code,i)=>{const m=combined(s.metrics.filter(m=>m.metric_code===code),metricGroups(s).find(m=>m.metric_code===code)!);const single=activeCodes.length===1,x=single?M:M+i%2*(CW+12)/2,y=535+Math.floor(i/2)*100,w=single?CW:(CW-12)/2,h=single?96:88,state=stateOf(m);rect(x,y,w,h,tint(state.color),C.line,7);rect(x,y+12,3,20,state.color,'',1);text(`0${i+1}  ${metrics[code]}`,x+13,y+18,9,C.navy,true);rect(x+w-65,y+9,53,15,state.color,'',4);text(state.label,x+w-38.5,y+19,6.5,'#FFFFFF',true,'center');text(rate(m),x+13,y+48,22,state.color,true);text(`记录符合率 / 超限 ${num(m.failed,0)} 条${m.invalid+m.unevaluated?` / 待核 ${num(m.invalid+m.unevaluated,0)}`:''}`,x+13,y+64,7.5,C.muted);text(`检测限值：${limits(s.tasks.filter(t=>t.metric_code===code),m.unit)}`,x+13,y+79,7,C.muted);});const dirText=isPeriodicKind(s.scope.kind)?(activeCodes.length===4?'报告目录：工单总览 ｜ 四项周期趋势 ｜ 异常复核 ｜ 追溯签审':'报告目录：工单总览 ｜ 周期趋势分析 ｜ 异常复核 ｜ 追溯签审'):(activeCodes.length===4?'报告目录：线缆总览 ｜ 四项检测分析 ｜ 异常复核 ｜ 追溯签审':'报告目录：线缆总览 ｜ 检测结果分析 ｜ 异常复核 ｜ 追溯签审');text(dirText,M,760,8,C.muted);text('交付结论由出具单位质量审核确认。',M,783,7.5,C.muted);
+  activeCodes.forEach((code,i)=>{const m=combined(s.metrics.filter(m=>m.metric_code===code),metricGroups(s).find(m=>m.metric_code===code)!);const single=activeCodes.length===1,x=single?M:M+i%2*(CW+12)/2,y=535+Math.floor(i/2)*100,w=single?CW:(CW-12)/2,h=single?96:88,state=stateOf(m);rect(x,y,w,h,tint(state.color),C.line,7);rect(x,y+12,3,20,state.color,'',1);text(`0${i+1}  ${metrics[code]}`,x+13,y+18,9,C.navy,true);rect(x+w-65,y+9,53,15,state.color,'',4);text(state.label,x+w-38.5,y+19,6.5,'#FFFFFF',true,'center');text(rate(m),x+13,y+48,22,state.color,true);text(`记录符合率 / 超限 ${num(m.failed,0)} 条${m.invalid+m.unevaluated?` / 待核 ${num(m.invalid+m.unevaluated,0)}`:''}`,x+13,y+64,7.5,C.muted);text(`检测限值：${limits(s.tasks.filter(t=>t.metric_code===code),m.unit)}`,x+13,y+79,7,C.muted);});const dirText=isPeriodicKind(s.scope.kind)?(activeCodes.length===4?'报告目录：任务单总览 ｜ 四项周期趋势 ｜ 异常复核 ｜ 追溯签审':'报告目录：任务单总览 ｜ 周期趋势分析 ｜ 异常复核 ｜ 追溯签审'):(activeCodes.length===4?'报告目录：任务单总览 ｜ 四项检测分析 ｜ 异常复核 ｜ 追溯签审':'报告目录：任务单总览 ｜ 检测结果分析 ｜ 异常复核 ｜ 追溯签审');text(dirText,M,760,8,C.muted);text('交付结论由出具单位质量审核确认。',M,783,7.5,C.muted);
  }
  if(p.type==='matrix'){
   const periodic=isPeriodicKind(s.scope.kind),activeCodes=Object.keys(activeReportMetrics()),mw=matrixWidthsFor(activeCodes.length);
-  section(130,'02',periodic?'工单批次检测总览':'线缆检测结果矩阵','记录符合率 / 超限数');text(periodic?'有问题的工单在前，全部符合的合并列示。':'各项分开统计。',M,170,6.3,C.muted);const end=table(175,[periodic?'工单批次（关联线缆）':'线缆编号',...activeCodes.map(c=>metricShortLabels[c])],mw,p.rows||[],43);if(p.first){const y=end+32;section(y,'03','判定界限与质量关注点','各任务冻结规则');const rows=activeCodes.map(code=>{const ms=s.metrics.filter(m=>m.metric_code===code),count=ms.reduce((n,m)=>n+m.failed,0);return [metrics[code],limits(s.tasks.filter(t=>t.metric_code===code),ms[0]?.unit||''),{text:num(count,0),color:count?C.red:C.gray,bold:count>0},count?{text:'详见异常汇总',color:C.red}:ms.some(m=>m.invalid+m.unevaluated)?{text:'有未判定或无效记录',color:C.amber}:'保留完整检测追溯'];});table(y+42,['检测项目','检测限值','超限记录','质量关注'],[145,174,70,142],rows,32,8);}
+  section(130,'02','任务单检测结果总览','记录符合率 / 超限数');text(periodic&&s.tasks.length>8?'超限和待核查任务单优先列示，部分全符合任务单合并展示。':'各项分开统计。',M,170,6.3,C.muted);const end=table(175,['任务单号',...activeCodes.map(c=>metricShortLabels[c])],mw,p.rows||[],43);if(p.first){const y=end+32;section(y,'03','判定界限与质量关注点','各任务冻结规则');const rows=activeCodes.map(code=>{const ms=s.metrics.filter(m=>m.metric_code===code),count=ms.reduce((n,m)=>n+m.failed,0);return [metrics[code],limits(s.tasks.filter(t=>t.metric_code===code),ms[0]?.unit||''),{text:num(count,0),color:count?C.red:C.gray,bold:count>0},count?{text:'详见异常汇总',color:C.red}:ms.some(m=>m.invalid+m.unevaluated)?{text:'有未判定或无效记录',color:C.amber}:'保留完整检测追溯'];});table(y+42,['检测项目','检测限值','超限记录','质量关注'],[145,174,70,142],rows,32,8);}
  }
  if(p.type==='metric'){
   const m=p.metric!,w=(CW-30)/4,taskIds=new Set(s.taskStats.filter(r=>groupKey(r)===groupKey(m)).map(r=>r.task_id)),metricTasks=s.tasks.filter(t=>taskIds.has(t.id)),state=stateOf(m);[[num(m.minimum,3),'最小值',m.unit,`${num(m.valid,0)} 条有效记录`,extremeColor(m.minimum,metricTasks)===C.red?C.red:C.blue],[num(m.average,3),'平均值',m.unit,'按有效记录数加权统计',C.blue],[num(m.maximum,3),'最大值',m.unit,`${num(m.total,0)} 条完整统计`,extremeColor(m.maximum,metricTasks)===C.red?C.red:C.blue],[rate(m),'记录符合率','',`超限 ${num(m.failed,0)} 条`,state.color]].forEach(([v,l,u,n,c],i)=>kpi(M+i*(w+10),130,w,l,v,u,n,c));
@@ -254,22 +286,25 @@ export function renderPage(s:Snapshot,p:Page,index:number,total:number,scale=2.4
    const end=table(y+16,['统计时段','最小值','平均值','最大值','超限数','有效记录','符合率'],periodWidths,p.rows||[],24.5,7.6);
    note(end+8,`${metrics[m.metric_code]}周期趋势说明`,'折线为均值，竖线为最小至最大值，红点为超限。',C.blue,48);
   }else{
-   let y=235;const panels=p.panels||[];if(s.presentation.trends){for(let i=0;i<panels.length;i+=2){const pair=panels.slice(i,i+2),extra=Math.max(0,Math.min(130,(485-tableHeight(p.rows||[],metricWidths)-44-panelsHeight(panels))/Math.ceil(panels.length/2))),h=Math.max(...pair.map(panelHeight))+extra;pair.forEach((panel,j)=>seriesPlot(panel,M+j*(CW+12)/2,y,pair.length===1?CW:(CW-12)/2,h,m));y+=h+12;}}text('分线缆统计',M,y+12,10,C.navy,true);text('红色：超限  ·  琥珀色：待核查',W-M,y+12,6.8,C.muted,false,'right');const end=table(y+28,['线缆','最小值','平均值','最大值','超限数','记录数'],metricWidths,p.rows||[]);note(end+18,`${metrics[m.metric_code]}结果复核`,s.taskSeries?'横轴按采样顺序（非等时距），红点为超限。':'旧版报告仅含极值与均值。',C.blue,55);
+   let y=235;const panels=p.panels||[];if(s.presentation.trends){for(let i=0;i<panels.length;i+=2){const pair=panels.slice(i,i+2),extra=Math.max(0,Math.min(130,(485-tableHeight(p.rows||[],metricWidths)-44-panelsHeight(panels))/Math.ceil(panels.length/2))),h=Math.max(...pair.map(panelHeight))+extra;pair.forEach((panel,j)=>seriesPlot(panel,M+j*(CW+12)/2,y,pair.length===1?CW:(CW-12)/2,h,m));y+=h+12;}}text('分任务单统计',M,y+12,10,C.navy,true);text('红色：超限  ·  琥珀色：待核查',W-M,y+12,6.8,C.muted,false,'right');const end=table(y+28,['任务单号','最小值','平均值','最大值','超限数','记录数'],metricWidths,p.rows||[]);note(end+18,`${metrics[m.metric_code]}结果复核`,s.taskSeries?'横轴按采样顺序（非等时距），红点为超限。':'旧版报告仅含极值与均值。',C.blue,55);
   }
  }
  if(p.type==='issues'){
   let y=122;
   if(p.rows?.length){
    wrap(`超限 ${num(s.totals.failed,0)} 条，需核查 ${num(s.totals.invalid+s.totals.unevaluated,0)} 条。`,M,122,CW,8,C.muted);
-   const end=table(145,['线缆','检测项','首末超限采样','超限 / 待核','有效值范围','检测界限'],issueWidths,p.rows,38,7.7);
+   const end=table(145,['任务单号','检测项','首末超限采样','超限 / 待核','有效值范围','检测界限'],issueWidths,p.rows,38,7.7);
    text('首末超限时间仅表示跨度，不代表连续缺陷。',M,end+15,7,C.muted);
    y=end+28;
   }
   const panels=p.panels||[];
   if(panels.length){
    const totalFailed=p.issueChartTotal||panels.length;
-   text('超限线缆曲线复核',M,y+8,10,C.navy,true);
-   text(totalFailed>8?`超限最多的前 8 根（共 ${totalFailed} 根）`:`共 ${totalFailed} 根超限线缆 · 红点标识超限采样`,W-M,y+8,6.8,C.muted,false,'right');
+   text('超限任务单曲线复核',M,y+8,10,C.navy,true);
+   const countLabel=reportOrderCount(s)<s.tasks.length
+    ?(totalFailed>8?`超限最多的前 8 次检测（共 ${totalFailed} 次）`:`共 ${totalFailed} 次检测超限 · 红点标识超限采样`)
+    :(totalFailed>8?`超限最多的前 8 个任务单（共 ${totalFailed} 个）`:`共 ${totalFailed} 个超限任务单 · 红点标识超限采样`);
+   text(countLabel,W-M,y+8,6.8,C.muted,false,'right');
    y+=16;
    for(let i=0;i<panels.length;i+=2){
     const pair=panels.slice(i,i+2),h=Math.max(...pair.map(pl=>142+Math.max(0,lines(pl.label,239,10,true).length-1)*14));
@@ -279,10 +314,9 @@ export function renderPage(s:Snapshot,p:Page,index:number,total:number,scale=2.4
   }
   if(p.issueNote!==false){const rv=alarmReviewText(s);if(s.alarm_review&&rv)note(y+4,'报警处理结果',`${rv}。${s.alarm_review.pending?'待处理的超限请到“报警事件”处理，再重新生成报告。':''}`,s.alarm_review.pending?C.red:C.green,52);else note(y+4,'质量处置要求','登记原因、责任人和处置措施，经质量审核确认。',C.red,52);}
  }
- // withSpec：本页没有“追溯项目”表时，规格写进这句话里（表里已有“规格”一行时不重复）。
- const sign=(y:number,withSpec=false)=>{text('报告范围与统计说明',M,y,10,C.navy,true);let yy=wrap(`${s.scope.label}；${withSpec&&s.task_order?`规格 ${taskOrderSpecText(s.task_order)}；`:''}共 ${s.spools.length} 根线缆、${s.tasks.length} 个任务、${num(s.totals.total,0)} 条记录；符合率 ${rate(s.totals)}（按已判定记录计）。`,M,y+22,CW,8.5);yy=wrap(`数据截止 ${time(s.captured_at)}；生成账号 ${formatAlarmActor((s as any).generated_by_name,s.generated_by)}。`,M,yy+8,CW,8);yy=wrap(`内容校验值：${s.snapshot_hash||'归档生成后保存'}`,M,yy+9,CW,6.5,C.muted);yy+=19;text('审核意见：_________________________________________________________',M,yy,9);yy+=22;rect(M,yy,CW,74,C.pale,C.line,7);for(let i=1;i<3;i++){g.strokeStyle=C.line;g.beginPath();g.moveTo(M+i*CW/3,yy+13);g.lineTo(M+i*CW/3,yy+61);g.stroke();}['编制','审核','批准'].forEach((label,i)=>{const x=M+18+i*CW/3;text(label,x,yy+21,10,C.navy,true);line(x+34,yy+25,CW/3-65);text('日期：',x,yy+51,8,C.muted);line(x+32,yy+58,CW/3-63);});};
- if(p.type==='tasks'){const end=table(130,['任务编号','线缆','检测项','设备','记录数','超限','状态'],taskWidths,p.rows||[],27,7.5);if(p.sign)sign(end+30,true);else text('任务清单续上页。',M,end+20,7.5,C.muted);}
- if(p.type==='sign'){section(132,'04','报告追溯与质量签审');const rows=[['报告编号',s.report_code||'生成后分配'],['报告范围',s.scope.label],...(s.task_order?[['规格',taskOrderSpecText(s.task_order)]]:[]),['最近采样',time(s.trace.last_sample||'')]];const end=table(179,['追溯项目','内容'],[135,CW-135],rows,34,9);sign(end+38);}
+ const sign=(y:number)=>{text('报告范围与统计说明',M,y,10,C.navy,true);let yy=wrap(`${s.scope.label}；共 ${reportTaskCountLabel(s)}，${num(s.totals.total,0)} 条记录；符合率 ${rate(s.totals)}（按已判定记录计）。`,M,y+22,CW,8.5);yy=wrap(`数据截止 ${time(s.captured_at)}；生成账号 ${formatAlarmActor((s as any).generated_by_name,s.generated_by)}。`,M,yy+8,CW,8);yy=wrap(`内容校验值：${s.snapshot_hash||'归档生成后保存'}`,M,yy+9,CW,6.5,C.muted);yy+=19;text('审核意见：_________________________________________________________',M,yy,9);yy+=22;rect(M,yy,CW,74,C.pale,C.line,7);for(let i=1;i<3;i++){g.strokeStyle=C.line;g.beginPath();g.moveTo(M+i*CW/3,yy+13);g.lineTo(M+i*CW/3,yy+61);g.stroke();}['编制','审核','批准'].forEach((label,i)=>{const x=M+18+i*CW/3;text(label,x,yy+21,10,C.navy,true);line(x+34,yy+25,CW/3-65);text('日期：',x,yy+51,8,C.muted);line(x+32,yy+58,CW/3-63);});};
+ if(p.type==='tasks'){const end=table(130,['任务单号','检测项','设备','记录数','超限','状态'],taskWidths,p.rows||[],27,7.5);if(p.sign)sign(end+30);else text('任务清单续上页。',M,end+20,7.5,C.muted);}
+ if(p.type==='sign'){section(132,'04','报告追溯与质量签审');const rows=[['报告编号',s.report_code||'生成后分配'],['报告范围',s.scope.label],['最近采样',time(s.trace.last_sample||'')]];const end=table(179,['追溯项目','内容'],[135,CW-135],rows,34,9);sign(end+38);}
  line(M,800,CW);text(`${s.report_code||'预览'}  |  V2.2  |  慧眼智检线缆质量管控平台`,M,817,7,C.muted);rect(W-M-56,805,56,18,C.navy,'',4);text(`${String(index+1).padStart(2,'0')} / ${String(total).padStart(2,'0')}`,W-M-28,817,8,'#FFFFFF',true,'center');return canvas;
 }
 export async function exportReport(s:Snapshot,format:'pdf'|'png',progress:(s:string)=>void){

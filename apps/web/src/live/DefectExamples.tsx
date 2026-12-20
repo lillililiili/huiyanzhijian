@@ -5,9 +5,9 @@ import {Badge} from '../ui/Badge';
 import {Panel} from '../ui/Panel';
 import {useDialog} from '../ui/useDialog';
 import {matchDefect} from './defectMatch';
-import {DefectRecordGraphic,exactDistance} from './DefectRecordGraphic';
+import {exactDistance} from './DefectRecordGraphic';
 import {ShortIdCopy} from './ShortIdCopy';
-import {compactDecimal,detectionLimit,formatMeasuredValue} from './detectionDisplay';
+import {compactDecimal,detectionLimit,extractMeasurementProcessWidth,formatMeasuredValue} from './detectionDisplay';
 import {formatDisplayUnit,minDecimalsForUnit,precisionHoverTitle} from '../shared/numericFormat';
 import {labelTime,names,type ApiClient,type Task,type Measurement,type Page} from './api';
 import './defect-examples.css';
@@ -22,7 +22,6 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  const [failedImageIds,setFailedImageIds]=useState<Record<string,boolean>>({});
  const [photoUrls,setPhotoUrls]=useState<Record<string,string>>({});
  const [photoLoading,setPhotoLoading]=useState(false);
- const [viewMode,setViewMode]=useState<'photo'|'graphic'>('photo');
  const ref=useRef<HTMLElement>(null),active=useRef(true),lock=useRef(false),controller=useRef<AbortController|null>(null),objectUrlsRef=useRef<string[]>([]);
  useDialog(true,onClose,ref,'button');
  useEffect(()=>()=>{if(typeof URL.revokeObjectURL==='function'){for(const u of objectUrlsRef.current)URL.revokeObjectURL(u);}objectUrlsRef.current=[];},[]);
@@ -36,7 +35,6 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   return()=>{active.current=false;abort.abort();};
  },[api,path,record,retry]);
  const rows=record?[record]:pages.flatMap(p=>p.items),current=rows[selected],last=pages[pages.length-1],match=current?matchDefect(current,task):null;
- useEffect(()=>{setViewMode('photo');},[current?.id]);
 
  const currentId=current?.id;
  const currentHasImage=Boolean(current?.has_image);
@@ -44,7 +42,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  const cachedPhotoUrl=currentId?photoUrls[currentId]:undefined;
 
  useEffect(()=>{
-  if(!currentId||!currentHasImage||currentFailed||cachedPhotoUrl||viewMode!=='photo'){
+  if(!currentId||!currentHasImage||currentFailed||cachedPhotoUrl){
    setPhotoLoading(false);
    return;
   }
@@ -64,7 +62,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
     setPhotoLoading(false);
    });
   return()=>abort.abort();
- },[api,currentId,currentHasImage,currentFailed,cachedPhotoUrl,viewMode]);
+ },[api,currentId,currentHasImage,currentFailed,cachedPhotoUrl]);
 
  async function next(){
   if(lock.current||busy)return;
@@ -82,17 +80,21 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
 
  const hasArchivedPhoto=currentHasImage;
  const photoLoadFailed=currentFailed;
- const showingPhoto=Boolean(current&&hasArchivedPhoto&&!photoLoadFailed&&viewMode==='photo');
+ const showingPhoto=Boolean(current&&hasArchivedPhoto&&!photoLoadFailed);
  const isRealCameraCapture=current?.raw_payload.data_environment==='REAL';
- const photoBadgeLabel=isRealCameraCapture?'设备现场抓拍':'接口归档图像';
+ const photoLabel=isRealCameraCapture?'设备现场抓拍':'设备示意图';
  const dispUnit=current?formatDisplayUnit(current.unit):'';
  const minDec=current?minDecimalsForUnit(current.unit):2;
  const formattedVal=current?.value!=null?formatMeasuredValue(current.value,minDec):'—';
  const valHover=current?.value!=null?precisionHoverTitle(current.value,formattedVal,current.unit):undefined;
- const ruleDisplay=task&&current?detectionLimit(task.rule_snapshot,current.unit):'不可用';
- const boundaryVal=match?.direction&&task?(match.direction==='LOW'?task.rule_snapshot.comparison?.lower:task.rule_snapshot.comparison?.upper):null;
- const deltaText=current?.value!=null&&boundaryVal!=null&&match?.direction
-  ?`${match.direction==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(current.value,boundaryVal))} ${current.unit==='%'?'个百分点':dispUnit}`
+ const perRecordGapLimit=current?.metric_code==='WIRE_GAP'?extractMeasurementProcessWidth(current.raw_payload):null;
+ const ruleDisplay=perRecordGapLimit
+  ?`≤ ${perRecordGapLimit} ${dispUnit||'mm'}`
+  :(task&&current?detectionLimit(task.rule_snapshot,current.unit):'不可用');
+ const boundaryVal=perRecordGapLimit||(match?.direction&&task?(match.direction==='LOW'?task.rule_snapshot.comparison?.lower:task.rule_snapshot.comparison?.upper):null);
+ const deltaDirection=perRecordGapLimit?'HIGH':match?.direction;
+ const deltaText=current?.value!=null&&boundaryVal!=null&&deltaDirection
+  ?`${deltaDirection==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(current.value,boundaryVal))} ${current.unit==='%'?'个百分点':dispUnit}`
   :'';
  const deviceLabel=current
   ?(task?.context_snapshot?.device?.id===current.raw_payload.device_id&&task?.context_snapshot?.device?.name
@@ -110,11 +112,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  <div className="row defect-status-bar">
   <Badge tone="red">{names[current.metric_code]||current.metric_code} · 超限</Badge>
   <strong>{match?.name||'异常超限记录'}</strong>
-  {hasArchivedPhoto&&!photoLoadFailed
-   ?<Badge tone="green">{showingPhoto?photoBadgeLabel:'本条实值绘图'}</Badge>
-   :photoLoadFailed
-    ?<Badge tone="amber">抓拍图读取失败 · 显示实值图</Badge>
-    :<Badge tone="blue">本条实值绘图</Badge>}
+  {showingPhoto&&isRealCameraCapture&&<Badge tone="green">{photoLabel}</Badge>}
   {deltaText&&<span className="defect-delta-pill">{deltaText}</span>}
  </div>
  <dl className="defect-facts">
@@ -123,7 +121,6 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
   <div><dt>检测值</dt><dd title={valHover}><strong className="text-red">{formattedVal} {dispUnit}</strong></dd></div>
   <div><dt>任务冻结规则</dt><dd>{ruleDisplay}</dd></div>
  </dl>
- {photoLoadFailed&&<p role="status" className="defect-disclaimer">抓拍图读取失败，改为按实测值绘图。</p>}
  {showingPhoto?(
   <>
    <div className={'defect-stage defect-stage-photo'+(zoom?' defect-stage-zoom':'')}>
@@ -134,32 +131,27 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
        <img
         key={current.id}
         src={cachedPhotoUrl}
-        alt={`${match?.name||names[current.metric_code]||'异常记录'}${photoBadgeLabel}（检测值 ${formattedVal} ${dispUnit}）`}
+        alt={`${match?.name||names[current.metric_code]||'异常记录'}${photoLabel}（检测值 ${formattedVal} ${dispUnit}）`}
         onError={()=>setFailedImageIds(prev=>({...prev,[current.id]:true}))}
        />
       )}
      </div>
      <figcaption className="defect-photo-caption">
-      <strong>{isRealCameraCapture?'设备抓拍图':'设备示意图（非实拍）'} · {ruleDisplay} ｜ 本条测量 {formattedVal} {dispUnit}{deltaText?`（${deltaText}）`:''}</strong>
-      <span>{timeOnly?'原比例':'原比例'}</span>
+      <strong>{isRealCameraCapture?'设备抓拍图':'设备示意图（非实拍）'}</strong>
+      <span>{zoom?'放大 150%':'原比例'}</span>
      </figcaption>
     </figure>
    </div>
    <div className="row defect-toolbar">
-    <Button onClick={()=>setZoom(v=>!v)}>{zoom?'适应窗口':'放大查看'}</Button>
-    {match?.direction&&<Button onClick={()=>{setViewMode('graphic');setZoom(false);}}>查看实值比例对照</Button>}
+    <Button disabled={photoLoading&&!cachedPhotoUrl} onClick={()=>setZoom(v=>!v)}>{zoom?'适应窗口':'放大查看'}</Button>
    </div>
   </>
- ):match?.direction?(
-  <>
-   <div className={'defect-stage'+(zoom?' defect-stage-zoom':'')}><DefectRecordGraphic key={current.id} record={current} task={task} timeOnly={timeOnly}/></div>
-   <div className="row defect-toolbar">
-    <Button onClick={()=>setZoom(v=>!v)}>{zoom?'适应窗口':'放大查看'}</Button>
-    {hasArchivedPhoto&&!photoLoadFailed&&<Button onClick={()=>{setViewMode('photo');setZoom(false);}}>返回{photoBadgeLabel}</Button>}
-   </div>
-  </>
- ):<p role="status" className="defect-disclaimer">{match?.reason}</p>}
- <p className="muted small defect-context">记录ID：<ShortIdCopy value={current.id}/> · {deviceLabel}{!hasArchivedPhoto&&current.vendor_pic_path?' · 设备抓拍路径待HTTP归档':''}</p>
+ ):(
+  <p role="status" className="defect-disclaimer">
+   {photoLoadFailed?'抓拍图读取失败。':current.vendor_pic_path?'本条记录抓拍图待归档，暂不可预览。':'本条记录无抓拍图。'}
+  </p>
+ )}
+ <p className="muted small defect-context">记录ID：<ShortIdCopy value={current.id}/> · {deviceLabel}</p>
  </>}
  </div>
  {!record&&<div className="row defect-toolbar"><Button disabled={busy||selected===0} onClick={()=>{setSelected(n=>n-1);setZoom(false);setError('');}}>上一条异常</Button><span>{rows.length?`第 ${selected+1} 条 · 已加载 ${rows.length} 条`:''}{last?.has_more?' · 还有更多':''}</span><Button disabled={busy||(!last?.has_more&&selected+1>=rows.length)} onClick={()=>void next()}>{busy?'正在查询…':'下一条异常'}</Button></div>}
@@ -173,8 +165,8 @@ export function DefectExamples({api,task,record,failed,total,context,compact=fal
  if(failed===undefined)return compact?null:<p className="muted">异常摘要暂不可用。</p>;
  if(failed<=0)return compact?null:<p className="muted">{total===0?'尚无采样，暂无异常图片。':'当前范围暂无超限记录。'}</p>;
  const trigger=<button type="button" className={`defect-preview-link${compact?' compact':''}`} onClick={()=>onPreview?onPreview():setOpen(true)} aria-label={`查看异常图片：${context}`} title={`${failed} 条超限`}>
- <span aria-hidden="true" className="defect-record-icon">▤</span><span>异常图片{compact?<b className="defect-count">({failed})</b>:<span className="muted small">{failed}条超限 · 设备抓拍与实值对照</span>}</span></button>;
+ <span aria-hidden="true" className="defect-record-icon">▤</span><span>异常图片{compact?<b className="defect-count">({failed})</b>:<span className="muted small">{failed} 条超限</span>}</span></button>;
  const viewer=open?<DefectExampleViewer {...{api,task,record,context,timeOnly}} onClose={()=>setOpen(false)}/>:null;
- return compact?<div className="defect-compact">{trigger}{viewer}</div>:<Panel core title="异常图片预览" tools={<Badge tone="blue">设备抓拍与实值对照</Badge>}>
- <div className="row">{trigger}<span className="muted">有抓拍图显示抓拍图，否则按实测值绘图。</span></div>{viewer}</Panel>;
+ return compact?<div className="defect-compact">{trigger}{viewer}</div>:<Panel core title="异常图片预览">
+ <div className="row">{trigger}</div>{viewer}</Panel>;
 }

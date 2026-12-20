@@ -10,14 +10,11 @@ export function shortIdText(value?: string | null, prefix = "#"): string {
 export function ShortIdCopy({
   value,
   prefix = "#",
-  fallback = "—",
-  kind = "内部编号"
+  fallback = "—"
 }: {
   value?: string | null;
   prefix?: string;
   fallback?: string;
-  /** 这串编号叫什么（默认“内部编号”）；任务单号等业务编号要说清，免得被当成系统内部的东西。 */
-  kind?: string;
 }) {
   const [copied, setCopied] = useState(false);
   const raw = String(value || "").trim();
@@ -38,7 +35,7 @@ export function ShortIdCopy({
   }
 
   return (
-    <span className="short-id-pill" title={`完整${kind}：${raw}`}>
+    <span className="short-id-pill" title={`完整内部编号：${raw}`}>
       <code>{short}</code>
       <button
         type="button"
