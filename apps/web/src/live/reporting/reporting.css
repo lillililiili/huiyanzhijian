@@ -45,6 +45,7 @@
 .rp-scroll table{min-width:650px}
 .rp-good{color:#138b75}
 .rp-bad{color:#d5465e}
+.rp small.rp-bad{color:#d5465e}
 .rp-muted{color:#9b7b3e}
 .rp-actions{display:flex;align-items:center;justify-content:flex-end;gap:14px;flex-wrap:wrap;margin-top:20px}
 .rp-actions label{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:#35567a;cursor:pointer}

@@ -1,5 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, emptyWorkspace, type Person, type Task, type TaskActivity } from "../live/api";
 import { ActivityStatus, TaskExecutionStatus } from "../live/ActivityStatus";
@@ -150,6 +152,13 @@ describe("TASKNO03 任务单报：任务单号超过 128 个字要提示，不�
     await act(async () => {});
     expect(previews()).toHaveLength(1);
     expect((previews()[0][1] as { line_id: string }).line_id).toBe(exact);
+  });
+
+  it("超长提示是红色：不能被报告页小字的灰色盖住", () => {
+    // 提示是 <small class="rp-bad">；`.rp small`（灰）比单独的 `.rp-bad`（红）更具体，需要一条更具体的红色规则。
+    const css = readFileSync(resolve(__dirname, "../live/reporting/reporting.css"), "utf8");
+    expect(css).toContain(".rp small{color:#8296ae;font-size:12px}");
+    expect(css).toContain(".rp small.rp-bad{color:#d5465e}");
   });
 
   it("从链接带进来的超长任务单号不会自动查询", async () => {
