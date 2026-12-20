@@ -173,6 +173,9 @@ export function TaskProcess({api,task,primaryNo,technicalDetails}: {api:ApiClien
   { step: 2, title: '启动采集', doneLabel: task.state === 'RUNNING' ? '采集中' : '已执行', pendingLabel: '待扫码/启动' },
   { step: 3, title: task.state === 'CANCELLED' ? '任务取消' : '检测结束', doneLabel: task.state === 'CANCELLED' ? '已取消' : '已结束', pendingLabel: '待结束归档' }
  ];
+ // TASKNO03：建任务那条记录（无来源状态 → 待开始）已由下面的“任务创建”一行表示，不再列成“待开始 → 待开始”；
+ // 状态没有变化的记录同样不列。
+ const moves=(value?.transitions||[]).filter(t=>t.from_state&&t.from_state!==t.to_state);
  const plan=value?.plan;
  const planLabel=plan?<HashLink route={`tasks?view=plans&plan=${plan.id}`}>{plan.name}</HashLink>:'独立任务';
  const sourceLabel=task.creation_source==='AUTO'?'自动发现':'手动 / 计划';
@@ -188,13 +191,13 @@ export function TaskProcess({api,task,primaryNo,technicalDetails}: {api:ApiClien
  })}
 </div>
 <div className="alarm-timeline">
- <div className={`timeline-item is-occurred HANDLE${value.transitions.length === 0 && doneSteps < 3 ? ' leads-to-pending' : ''}`}>
+ <div className={`timeline-item is-occurred HANDLE${moves.length === 0 && doneSteps < 3 ? ' leads-to-pending' : ''}`}>
   <div className="timeline-header"><span><span className="timeline-stage-tag done">已记录</span>任务创建 · {task.creation_source === 'AUTO' ? '自动发现引擎' : '生产派工'}</span><span className="timeline-time" title={labelTime(task.created_at)}>{labelSecond(task.created_at)}</span></div>
   <div className="timeline-flow"><span>初始状态：</span><span className="badge amber">待开始</span></div>
   <div className="timeline-opinion">已建立检测任务，冻结规格与判定标准快照。</div>
  </div>
- {value.transitions.map((t, idx) => {
-  const leadsToPending = idx === value.transitions.length - 1 && doneSteps < 3;
+ {moves.map((t, idx) => {
+  const leadsToPending = idx === moves.length - 1 && doneSteps < 3;
   const toneClass = t.to_state === 'ENDED' ? 'REVIEW' : t.to_state === 'CANCELLED' ? 'TRIGGER' : 'HANDLE';
   return <div key={idx} className={`timeline-item is-occurred ${toneClass}${leadsToPending ? ' leads-to-pending' : ''}`}>
    <div className="timeline-header"><span><span className="timeline-stage-tag done">已记录</span>{taskState[t.to_state] || '状态待确认'} · {formatAlarmActor(t.actor_name, t.actor_id, task.device_id)}</span><span className="timeline-time" title={labelTime(t.occurred_at)}>{labelSecond(t.occurred_at)}</span></div>

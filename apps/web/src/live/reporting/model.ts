@@ -92,8 +92,14 @@ export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无�
  // 说人话：短句、一事一说，只给数字和要做的事。
  const head=`共 ${num(t.total,0)} 条记录（${reportTaskCountLabel(s)}）。`;
  if(!judged)return head+'均未判定，不计算符合率。';
+ // TASKNO03：没有超限时“全部符合”就是结论，不再接一句“符合率 100.00%”（符合率在指标卡里）。
+ if(!t.failed)return head+(review?`已判定 ${num(judged,0)} 条，全部符合。未判定 ${num(review,0)} 条。`:'全部符合。');
  const review_=alarmReviewText(s);
- return head+(t.failed?(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`):'全部符合。')+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
+ return head+(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`)+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
 }
 
 export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}
+/** 任务单号最长 128 个字（与设备上报、后端校验一致）。 */
+export const LINE_ID_MAX=128;
+/** TASKNO03：任务单报里填的任务单号超长。输入框不再悄悄截断，由页面提示并停用查询。 */
+export function lineIdTooLong(s:Pick<ScopeInput,'kind'|'line_id'>):boolean{return s.kind==='TASK_ORDER'&&(s.line_id||'').trim().length>LINE_ID_MAX;}
