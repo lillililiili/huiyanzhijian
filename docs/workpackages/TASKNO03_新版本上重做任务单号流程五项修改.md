@@ -49,7 +49,7 @@ TASKNO02（2026-12-10，19 项修改，PR 3）一直没有合并。12 月 18 日
 ## 没有跑的
 
 - `tests/backend/taskno01-task-order.test.ts` 需要数据库的那一项（未设 `TASKNO01_DATABASE_URL`，跳过）。
-- `tests/odm01/integration.cjs`、`collector-pg.cjs` 和 `tests/backend/integration.test.ts`（后者在主干上就因 `SHEATH_RULE_REQUIRED` 失败）。
+- `tests/odm01/integration.cjs`、`collector-pg.cjs` 和 `tests/backend/integration.test.ts`。后者 12 月 10 日在当时的主干上因 `SHEATH_RULE_REQUIRED` 失败，这次没有重跑，现在是否仍失败没有确认。
 - 管理后台 4182 没有改动，没有重跑。
 
 ## 遗留
