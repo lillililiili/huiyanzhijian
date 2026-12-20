@@ -146,6 +146,7 @@ export class WorkbenchManager {
  private lastActualPollHttp=new Map<string,{polled_at:string;request_query:any;summary:any}>();
  private needsCheckDevices=new Map<string,Metric>();
  private bgTimer:ReturnType<typeof setInterval>|null=null;
+ private idlePollAt=new Map<string,number>();
  private bgBusy=false;
  private bgPromise:Promise<void>|null=null;
  private closing=false;
@@ -1550,7 +1551,11 @@ export class WorkbenchManager {
      const earliestUnpolled=this.syncHandledFlags(deviceId,metric,collector);
      const pendingOutbox=Number((collector.db.prepare("SELECT count(*) AS n FROM outbox WHERE state='PENDING'").get() as any)?.n||0);
      const pendingImg=this.collectorPendingImgCount(collector);
-     if(earliestUnpolled!==null||pendingOutbox>0||pendingImg>0){
+     // FT01: while the device still has an open task, keep polling every 30 s so the collector can end it after the idle time.
+     const openLine=Boolean(collector.getMeta('active_line_id'));
+     const idlePollDue=openLine&&Date.now()-(this.idlePollAt.get(deviceId)||0)>=30000;
+     if(earliestUnpolled!==null||pendingOutbox>0||pendingImg>0||idlePollDue){
+      this.idlePollAt.set(deviceId,Date.now());
       await this.pollNow(deviceId,metric).catch(()=>{});
      }
      if(this.closing||this.collectorPaused)break;
@@ -1565,7 +1570,7 @@ export class WorkbenchManager {
      const afterUnpolled=this.syncHandledFlags(deviceId,metric,collectorAfterSync);
      const afterOutbox=Number((collectorAfterSync.db.prepare("SELECT count(*) AS n FROM outbox WHERE state='PENDING'").get() as any)?.n||0);
      const afterImg=this.collectorPendingImgCount(collectorAfterSync);
-     if(legacyReady&&afterUnpolled===null&&afterOutbox===0&&afterImg===0&&unresolvedVerdicts===0){
+     if(legacyReady&&afterUnpolled===null&&afterOutbox===0&&afterImg===0&&unresolvedVerdicts===0&&!collectorAfterSync.getMeta('active_line_id')){
       this.needsCheckDevices.delete(deviceId);
      }
     }
