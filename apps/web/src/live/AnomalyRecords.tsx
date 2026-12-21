@@ -59,6 +59,13 @@ import "./alarms.css";
 
 const FILTERS = ["metric_code", "task_id", "spool_id", "device_id", "from", "to"] as const;
 
+/** 结案后要打开的下一条：当前列表里排在后面的第一条未结案报警，没有就从头找。 */
+export function nextOpenAlarm<T extends { id: string; handling_state?: string }>(list: readonly T[], closedId: string): T | undefined {
+  const at = list.findIndex(a => a.id === closedId);
+  const open = (a: T) => a.id !== closedId && a.handling_state !== "REVIEWED";
+  return list.slice(at + 1).find(open) ?? list.slice(0, Math.max(at, 0)).find(open);
+}
+
 function receiptLabel(status: string) {
   return status === "STORED" ? "已存储" : status === "QUARANTINED" ? "隔离" : "接收状态待确认";
 }
@@ -1019,21 +1026,26 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
           "If-Match": expectedVersion
         }
       );
-      setActionMessage(`报警 ${shortIdText(targetId)} 已结案：${dispositionLabel(disposition)}`);
       setAlarmReload(v => v + 1);
       window.dispatchEvent(new Event("huiyan-alarms-changed"));
-      if (session === drawerSessionRef.current) {
+      // 结案后直接打开列表里下一条未结案的报警；没有了就关掉窗口。
+      const next = session === drawerSessionRef.current ? nextOpenAlarm(alarms, targetId) : undefined;
+      const done = `报警 ${shortIdText(targetId)} 已结案：${dispositionLabel(disposition)}`;
+      if (session === drawerSessionRef.current && next) {
+        setActionMessage(`${done}。已打开下一条 ${shortIdText(next.id)}。`);
+        openAlarmDetail(next);
+      } else if (session === drawerSessionRef.current) {
+        setActionMessage(`${done}。列表里没有待处理的报警了。`);
+        drawerSessionRef.current += 1;
+        setHandleSubmitting(false);
         handleKeyRef.current = null;
         formDirtyRef.current = false;
-        setReconfirmRecordIds([]);
-        setReconfirmVersion(null);
-        setReconfirmRefreshing(false);
         setDraftDisposition("");
         setDraftOpinion("");
-        const nextVer = String(Number(expectedVersion) + 1);
-        syncReviewVersion(nextVer);
-        setSelectedAlarm(prev => (prev && prev.id === targetId ? { ...prev, handling_state: "REVIEWED", lifecycle: "RECOVERED", disposition, version: Number(nextVer) } : prev));
-        await loadAlarmDetail(targetId, false, session);
+        setSelectedAlarm(null);
+        setAlarmDetail(null);
+      } else {
+        setActionMessage(done);
       }
     } catch (cause) {
       if (session === drawerSessionRef.current) {

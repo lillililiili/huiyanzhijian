@@ -10,6 +10,7 @@ import {SimulationQueries} from '../modules/m02-tasks/simulation';
 import 'reflect-metadata';
 import {AlarmService} from '../modules/m05-alarms/service';
 import {alarmMeasurementScope} from '../modules/m05-alarms/measurement-scope';
+import {alarmDispositionByRecord,falseAlarmCountByTask} from '../modules/m05-alarms/reporting-api';
 import {MesService} from '../modules/m07-mes/service';
 import {QualityReportService} from '../modules/m06-quality/service';
 import {AdminApi} from '../modules/m00-identity/admin';
@@ -469,7 +470,8 @@ class ApiController{
        const result=await production.searchInTransaction(actor,req.query as Record<string,string>,db);
        const summaries=await measurements.taskSummaries(actor,result.items.map((t:any)=>t.id),db);
        const activity=await measurements.taskActivity(actor,result.items.map((t:any)=>t.id),db),connections=await measurements.status(actor,db);
-       return {...result,items:result.items.map((t:any)=>({...t,measurements:summaryFor(t.id,summaries),activity:taskActivity(t,connections.find(c=>c.device_id===t.device_id),activity.find(a=>a.task_id===t.id),result.as_of)}))};
+       const falseAlarms=actor.permissions.includes('alarms:read')?await falseAlarmCountByTask(db,actor.factory,result.items.map((t:any)=>t.id)):new Map<string,number>();
+       return {...result,items:result.items.map((t:any)=>({...t,measurements:summaryFor(t.id,summaries),false_alarm_count:falseAlarms.get(t.id)||0,activity:taskActivity(t,connections.find(c=>c.device_id===t.device_id),activity.find(a=>a.task_id===t.id),result.as_of)}))};
       });
       else if(['/api/v1/production/plans','/api/v1/production/spools'].includes(path)&&method==='GET')data=await transaction(async db=>{
        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -549,7 +551,15 @@ class ApiController{
       else if(/^\/api\/v1\/tasks\/[^/:]+$/.test(path)&&method==='GET')data=await tasks.get(actor,path.split('/')[4]);
       else if((path==='/api/v1/measurements/import:parse'||path==='/api/v1/measurements/import/parse')&&method==='POST')data=await measurementImport.parse(actor,b);
       else if((path==='/api/v1/measurements/import:submit'||path==='/api/v1/measurements/import/submit')&&method==='POST')data=await measurementImport.submit(ctx,b,alarms);
-      else if(path==='/api/v1/measurements'&&method==='GET')data=await measurements.query(actor,req.query as Record<string,string>,alarmMeasurementScope);
+      else if(path==='/api/v1/measurements'&&method==='GET'){
+       data=await measurements.query(actor,req.query as Record<string,string>,alarmMeasurementScope);
+       // FT01: mark over-limit rows that a closed alarm confirmed as false alarms, so history shows what reports leave out.
+       const failed=Array.isArray(data?.items)?data.items.filter((r:any)=>r.quality_result==='FAIL'&&r.task_id):[];
+       if(failed.length&&actor.permissions.includes('alarms:read')){
+        const conclusions=await alarmDispositionByRecord(pool,actor.factory,[...new Set<string>(failed.map((r:any)=>String(r.task_id)))]);
+        for(const r of failed)if(conclusions.get(String(r.id))==='FALSE_ALARM')r.false_alarm=true;
+       }
+      }
       else if(/^\/api\/v1\/measurements\/[^/]+\/image$/.test(path)&&method==='GET'){const img=await measurements.image(actor,decodeURIComponent(path.split('/')[4]));res.setHeader('Content-Type',img.contentType);res.setHeader('Content-Length',String(img.buffer.length));res.setHeader('ETag',`"${img.sha256}"`);res.setHeader('Cache-Control','private, no-store');res.status(200).end(img.buffer);return BINARY_RESPONSE_SENT;}else if(/^\/api\/v1\/measurements\/[^/]+$/.test(path)&&method==='GET')data=await measurements.detail(actor,path.split('/')[4]);
       else if(path==='/api/v1/device-status'&&method==='GET'){const devScope=currentDeviceMetricScope(),rows=await measurements.status(actor);if(devScope){const allowed=new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id));data=rows.filter((r:any)=>allowed.has(r.device_id));}else data=rows;}
       else if(path==='/api/v1/audit-events'&&method==='GET')data=paged(await identity.audits(actor,p.limit+1,p.after),p.limit);
