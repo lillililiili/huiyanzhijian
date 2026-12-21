@@ -313,20 +313,30 @@ test('SHOP01 T03+T05+T07+T08+T10+T15+T16: AutoCollector meter state, same-second
 
   // 2. Patching empty lineId with malformed timestamp NEVER deletes row from skipped_unlabeled;
   //    and Round-2 P0-B: overwriting held DEFAULT_FIXED_LINE_ID ('90002-0', 2.2mm) with empty lineId + 1.1mm MUST throw conflict & preserve 2.2mm!
+  // TASKNO03: the conflict no longer fails the whole poll (that stopped the device). The conflicting copy is set aside
+  // with its reason and the poll goes on; the held 2.2mm row is preserved exactly as before.
   vendorRows = [{ ...row('90002-0', '', secMs, 1.1) }];
-  await assert.rejects(() => c.pollOnce(secMs + 4500), /VENDOR_SOURCE_CONTENT_CONFLICT/);
+  await c.pollOnce(secMs + 4500);
+  assert.equal(c.db.prepare("SELECT reason FROM set_aside_rows WHERE source_id='90002-0'").get().reason, 'VENDOR_SOURCE_CONTENT_CONFLICT');
   assert.equal(JSON.parse(c.db.prepare("SELECT source_json FROM skipped_unlabeled WHERE id='90002-0'").get().source_json).buildWidth, 2.2);
 
+  // TASKNO03: a row that is malformed on its own (here an unreadable sample date) no longer fails the whole poll.
+  // It is set aside with its reason; as before, the held row is NOT deleted from skipped_unlabeled.
   vendorRows = [{ ...row('90001-0', 'PATCHED', secMs, 2.1), dataDate: 'BAD-DATE' }];
-  await assert.rejects(() => c.pollOnce(secMs + 5000));
+  await c.pollOnce(secMs + 5000);
+  assert.equal(c.db.prepare("SELECT reason FROM set_aside_rows WHERE source_id='90001-0'").get().reason, 'VENDOR_DATE_INVALID');
+  assert.ok(!ingested.some(r => r.source_record_id === '90001-0'), 'the malformed patch must not be ingested');
   assert.equal(c.db.prepare('SELECT count(*) n FROM skipped_unlabeled WHERE id=?').get('90001-0').n, 1);
   assert.equal(c.db.prepare("SELECT reason FROM skipped_unlabeled WHERE id='90002-0'").get().reason, 'DEFAULT_FIXED_LINE_ID');
 
   // Round-3 P0: EMPTY_LINE_ID ('90001-0', 2.1mm) cannot be silently overwritten by same ID with mutated buildWidth (whether empty lineId or '1')!
+  // TASKNO03: still never overwritten; each mutated copy is set aside instead of failing the poll.
   vendorRows = [row('90001-0', '', secMs, 5.5)];
-  await assert.rejects(() => c.pollOnce(secMs + 5200), /VENDOR_SOURCE_CONTENT_CONFLICT/);
+  await c.pollOnce(secMs + 5200);
   vendorRows = [row('90001-0', '1', secMs, 5.5)];
-  await assert.rejects(() => c.pollOnce(secMs + 5400), /VENDOR_SOURCE_CONTENT_CONFLICT/);
+  await c.pollOnce(secMs + 5400);
+  assert.equal(c.db.prepare("SELECT count(*) n FROM set_aside_rows WHERE source_id='90001-0' AND reason='VENDOR_SOURCE_CONTENT_CONFLICT'").get().n, 2);
+  assert.ok(!ingested.some(r => r.source_record_id === '90001-0'), 'a mutated copy of a held row must not be ingested');
   assert.equal(JSON.parse(c.db.prepare("SELECT source_json FROM skipped_unlabeled WHERE id='90001-0'").get().source_json).buildWidth, 2.1);
 
   // Valid backfill of ONLY lineId ('90001-0' -> 'PATCHED-OK', keeping 2.1mm intact) succeeds and clears skipped_unlabeled!
@@ -349,8 +359,11 @@ test('SHOP01 T03+T05+T07+T08+T10+T15+T16: AutoCollector meter state, same-second
   assert.equal(c.db.prepare("SELECT state FROM evidence_sync WHERE id='16001-0'").get().state, 'RETRYABLE');
 
   // Device reboot reuses ID '15001-0' for a different 2.0mm row while 5.0mm is still in clock_wait -> must throw conflict & preserve 5.0mm!
+  // TASKNO03: the reused ID is set aside instead of failing the poll; the held 5.0mm row is preserved and still replays below.
   vendorRows = [row('15001-0', 'OTHER-ORDER', secMs + 6000, 2.0)];
-  await assert.rejects(() => c.pollOnce(secMs + 8500), /VENDOR_SOURCE_CONTENT_CONFLICT/);
+  await c.pollOnce(secMs + 8500);
+  assert.equal(c.db.prepare("SELECT reason FROM set_aside_rows WHERE source_id='15001-0'").get().reason, 'VENDOR_SOURCE_CONTENT_CONFLICT');
+  assert.ok(!bindOrder.includes('OTHER-ORDER'), 'the conflicting copy must not open a task');
   const preservedCw = JSON.parse(c.db.prepare("SELECT source_json FROM clock_wait WHERE device_id='HY-JX-01' AND id='15001-0'").get().source_json);
   assert.equal(preservedCw.buildWidth, 5.0);
   assert.equal(preservedCw.lineId, 'FAST-CLK');

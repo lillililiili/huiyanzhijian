@@ -39,8 +39,9 @@ describe("ALM02 / ALM04 report shows alarm conclusions and auto-excludes false a
       alarm_review: { failed: 0, pending: 0, by: {}, false_alarm_excluded: 2 },
       excluded_task_count: 1,
     };
+    // TASKNO03：没有超限时结论只说“全部符合。”，不再接“符合率 100.00%（按已判定 N 条计）”，符合率在指标卡里。
     expect(conclusion(cleanAfterExclude)).toBe(
-      "共 48 条记录（1 个任务单）。全部符合。符合率 100.00%（按已判定 48 条计）。（已剔除确认误报 2 条、已排除作废 1 轮）"
+      "共 48 条记录（1 个任务单）。全部符合。（已剔除确认误报 2 条、已排除作废 1 轮）"
     );
   });
 
@@ -49,8 +50,9 @@ describe("ALM02 / ALM04 report shows alarm conclusions and auto-excludes false a
       ...base,
       totals: { total: 50, valid: 50, passed: 48, failed: 0, invalid: 0, unevaluated: 2, quarantined: 0 },
     };
+    // TASKNO03：同上，不再接符合率；去掉后句里没有已判定条数了，所以写进这一句。
     expect(conclusion(withUnevaluated)).toBe(
-      "共 50 条记录（1 个任务单）。已判定记录均符合，未判定 2 条。符合率 100.00%（按已判定 48 条计）。"
+      "共 50 条记录（1 个任务单）。已判定 48 条均符合，未判定 2 条。"
     );
   });
 
