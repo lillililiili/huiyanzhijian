@@ -6,7 +6,7 @@ import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
 import {isWireGapOnlyMode} from '../../shared/metricScope';
 import {safeRandomUUID} from '../../shared/uuid';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope} from './model';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope,lineIdTooLong,LINE_ID_MAX} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
@@ -31,7 +31,7 @@ function initial(params?:URLSearchParams):ScopeInput{
 function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;busy:boolean}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
   const missingOrder=missingScope(value);
-  const taskOrder=value.kind==='TASK_ORDER';
+  const taskOrder=value.kind==='TASK_ORDER',tooLong=lineIdTooLong(value);
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
@@ -42,8 +42,8 @@ function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:Sc
       <div className="rp-fields rp-filter-row">
         {taskOrder&&(
           <label>任务单号
-            <input type="text" aria-label="任务单号" value={value.line_id||''} maxLength={128} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
-            <small>汇总该单号在各设备的检测</small>
+            <input type="text" aria-label="任务单号" value={value.line_id||''} aria-invalid={tooLong||undefined} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
+            {tooLong?<small className="rp-bad" role="alert">任务单号最多 {LINE_ID_MAX} 个字，现在 {(value.line_id||'').trim().length} 个，请核对。</small>:<small>汇总该单号在各设备的检测</small>}
           </label>
         )}
         {!taskOrder&&(
@@ -53,7 +53,7 @@ function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:Sc
           </label>
         )}
         <div className="rp-query-slot">
-          <Button primary disabled={busy||missingOrder} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
+          <Button primary disabled={busy||missingOrder||tooLong} onClick={onQuery}>{busy?'统计中…':'查询统计'}</Button>
         </div>
       </div>
     </div>
@@ -220,7 +220,7 @@ export function ReportingReports({api,user,params}:Props){
   },[api,page,filter,listTick,activeTab]);
 
   async function query(){
-    if(missingScope(input))return;
+    if(missingScope(input)||lineIdTooLong(input))return;
     setBusy(true);setError('');
     try{
       const next=await api.request<Snapshot>('/reporting/preview',input,{},undefined,60000);
@@ -230,6 +230,8 @@ export function ReportingReports({api,user,params}:Props){
     }catch(e){
       setError((e as Error).message);
       setSnapshot(null);
+      // TASKNO03：刚查过（没查到或出错），范围并没有再改，不再提示“范围已改，请点查询统计”。
+      setScopeDirty(false);
     }finally{
       setBusy(false);
     }
@@ -237,7 +239,7 @@ export function ReportingReports({api,user,params}:Props){
 
   useEffect(()=>{
     if(activeTab!=='workbench'||autoQueried.current)return;
-    if(missingScope(input))return;
+    if(missingScope(input)||lineIdTooLong(input))return;
     autoQueried.current=true;
     void query();
   },[activeTab]);
@@ -284,6 +286,12 @@ export function ReportingReports({api,user,params}:Props){
   }
 
   const subtitle='按任务单或周期统计，生成质量报告。';
+  // TASKNO03：“任务单报”下面只显示任务单报的结果。任务单号没填或超长（查不了）时，或页面上留的还是日报等周期报告的结果时，
+  // 都不显示，免得把别的报告的数字当成这个任务单的。
+  const taskTab=input.kind==='TASK_ORDER';
+  const noLineId=taskTab&&missingScope(input);
+  const cannotQuery=noLineId||lineIdTooLong(input);
+  const showResult=!(taskTab&&(cannotQuery||snapshot?.scope.kind!=='TASK_ORDER'));
   const archivePages=Math.max(1,Math.ceil(list.total/20));
   const hasLegacy=showLegacy||legacy.length>0;
 
@@ -316,13 +324,14 @@ export function ReportingReports({api,user,params}:Props){
       {activeTab==='workbench'?(
         <>
           <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy}/>
-          {missingScope(input)&&!snapshot&&(
+          {(noLineId||(missingScope(input)&&!snapshot))&&(
             <p className="rp-notice">请填写任务单号。</p>
           )}
-          {scopeDirty&&(
+          {/* 任务单号没填或超长时查询按钮是停用的，不再叠一句“请点查询统计”（超长时输入框下另有提示）。 */}
+          {scopeDirty&&!cannotQuery&&(
             <p className="rp-notice">范围已改，请点“查询统计”。</p>
           )}
-          {snapshot&&liveSnapshot&&(
+          {snapshot&&liveSnapshot&&showResult&&(
             <>
               <Summary s={snapshot}/>
               <div className="rp-mode-bar">

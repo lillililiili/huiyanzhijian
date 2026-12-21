@@ -4,13 +4,14 @@
 // persists records durably in SQLite WAL outbox, and ingests into M04 with sliding watermark deduplication.
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
-const {queryAll}=require('./client.cjs');
+const {queryAll,unsafeRowSource}=require('./client.cjs');
 const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist,coerceFiniteNumber,extractGapProcessWidthMm,extractVendorFrameKey}=require('./contract.cjs');
 const {syncRecordEvidence,isRecordRuleFailure}=require('./image-sync.cjs');
 
 const MAX_INGEST_BODY_BYTES=1048576;
 const IMAGE_404_BACKOFF_MS=[5000,15000,45000,120000,300000];
 const canonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+const {createHash}=require('node:crypto');
 
 function compareVendorRowIdAsc(idA,idB){
  const a=String(idA||''),b=String(idB||'');
@@ -137,6 +138,18 @@ class AutoCollector {
     start_row_id TEXT NOT NULL,
     PRIMARY KEY(capture_session_id,segment_no)
    );`);
+  // TASKNO03: rows that are malformed on their own are kept here with the reason instead of failing every poll.
+  this.db.exec(`CREATE TABLE IF NOT EXISTS set_aside_rows(
+    row_key TEXT PRIMARY KEY,
+    source_id TEXT,
+    line_id TEXT,
+    create_time TEXT,
+    reason TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    seen_count INTEGER NOT NULL DEFAULT 1
+   );`);
   {
    const cwCols=this.db.prepare("PRAGMA table_info(clock_wait)").all().map(col=>col.name);
    if(cwCols.length>0&&!cwCols.includes('device_id')){
@@ -169,6 +182,63 @@ class AutoCollector {
 
  setMeta(k,v){
   this.db.prepare('INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=EXCLUDED.v').run(k,String(v));
+ }
+
+ /**
+  * TASKNO03: is this row wrong on its own (as opposed to the response as a whole)? Returns the reason code or null.
+  * Such a row used to fail the whole poll, on every retry, so no other data of the device got through:
+  * a record id that is missing or longer than 128 characters, a task number that is not text, longer than
+  * 128 characters or contains control characters (the platform refuses it), another data type than the one
+  * asked for, a sample time that cannot be read or lies outside the years 0000-9999 (the platform refuses
+  * such a timestamp when the task is bound), a row too large to fit into one upload, a number with more
+  * digits than can be read exactly (its rounded value must never be used).
+  */
+ rowFault(row,query){
+  const c=this.config;
+  if(unsafeRowSource(row)!==undefined)return 'VENDOR_NUMBER_UNSAFE';
+  if(!(row&&typeof row==='object'&&!Array.isArray(row)&&typeof row.id==='string'&&row.id.length>0&&row.id.length<=128))return 'VENDOR_ID_INVALID';
+  if(!(row.lineId===null||row.lineId===undefined||typeof row.lineId==='string'))return 'VENDOR_LINE_INVALID';
+  const lineId=typeof row.lineId==='string'?row.lineId.trim():'';
+  if(lineId.length>128||/[\x00-\x1f\x7f]/.test(lineId))return 'VENDOR_LINE_INVALID';
+  if(c.metric==='WIRE_GAP'&&row.dataType!==query.dataType)return 'VENDOR_TYPE_MISMATCH';
+  // Unlabeled warm-up rows are only recorded in skipped_unlabeled, they are never mapped.
+  if(!lineId)return null;
+  let mapped;
+  try{
+   // The platform only takes timestamps with a four-digit year; a year beyond 9999 is written "+033658-…".
+   if(!/^\d{4}-/.test(new Date(sampleMillis(row,c)).toISOString()))return 'VENDOR_TIMESTAMP_INVALID';
+   // Dry run of the mapping with a stand-in context: whatever fails here is a fault of the row itself.
+   mapped=mapRecord({...row,lineId},{lineId,metric:c.metric,device_id:c.deviceId,capture_session_id:'row-check',capture_sequence:'1'},c);
+  }catch(e){
+   if(!/^VENDOR_(ID|LINE|PITCH|TYPE|TIMESTAMP|DATE|NUMBER|VALUE)_[A-Z0-9_]+$/.test(e?.message||''))throw e;
+   return e.message;
+  }
+  // drain() can never send a record that does not fit into one upload on its own, so it would stay at the head
+  // of the queue for good. The real record is a little longer than this dry run (task and binding ids): 4 KB spare.
+  if(Buffer.byteLength(JSON.stringify(mapped),'utf8')>MAX_INGEST_BODY_BYTES-4096)return 'VENDOR_RECORD_TOO_LARGE';
+  return null;
+ }
+
+ /**
+  * TASKNO03: keep a malformed row with its reason (original text, at most 64 KB) so that the rest of the poll
+  * can go on. The same row seen again in an overlapping window only bumps its counter.
+  * Returns true when the row is new. Call inside one transaction per poll.
+  */
+ setAside(row,reason){
+  // A row with inexact numbers is kept as the source wrote it, not as it was parsed.
+  let text=unsafeRowSource(row);
+  if(typeof text!=='string'){try{text=JSON.stringify(row)??'null';}catch{text='null';}}
+  const key=createHash('sha256').update(text).digest('hex'),now=new Date().toISOString();
+  if(this.db.prepare('SELECT 1 AS n FROM set_aside_rows WHERE row_key=?').get(key)){
+   this.db.prepare('UPDATE set_aside_rows SET last_seen_at=?,seen_count=seen_count+1 WHERE row_key=?').run(now,key);
+   return false;
+  }
+  const str=v=>typeof v==='string'?v.slice(0,256):null;
+  const obj=row&&typeof row==='object'&&!Array.isArray(row)?row:{};
+  this.db.prepare(
+   'INSERT INTO set_aside_rows(row_key,source_id,line_id,create_time,reason,source_json,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)'
+  ).run(key,str(obj.id),str(obj.lineId),str(obj.createTime),String(reason).slice(0,64),text.slice(0,65536),now,now);
+  return true;
  }
 
  vendorHeaders(){
@@ -646,7 +716,7 @@ class AutoCollector {
   const trackSkew=c.environment==='REAL'||c.compensateClockSkew===true;
   const runVendorFetch=async q=>{
    fetchedRows.length=0;
-   await queryAll({...c,autoDiscover:true,headers:this.vendorHeaders()},q,(rows,envelope)=>{
+   await queryAll({...c,autoDiscover:true,rowChecksByCaller:true,headers:this.vendorHeaders()},q,(rows,envelope)=>{
     fetchedRows.push(...rows);
     if(envelope&&typeof envelope.timestamp==='string'&&/^\d{12,15}$/.test(envelope.timestamp)){
      const ts=Number(envelope.timestamp);
@@ -687,6 +757,31 @@ class AutoCollector {
    await this.sendHeartbeat().catch(()=>{});
   }
 
+  // TASKNO03: one malformed row must not stop the whole device. Take such rows out here, keep them in
+  // set_aside_rows with the reason, and let every other row of the poll flow on.
+  const fetchedCount=fetchedRows.length;
+  const setAsideRows=[];
+  let setAsideCount=0,setAsideRepeats=0;
+  const putAside=(row,reason)=>{
+   if(this.setAside(row,reason)){
+    setAsideCount++;
+    if(setAsideRows.length<20)setAsideRows.push({id:typeof row?.id==='string'?row.id.slice(0,64):null,line_id:typeof row?.lineId==='string'?row.lineId.slice(0,64):null,reason});
+   }else setAsideRepeats++;
+  };
+  {
+   const faults=fetchedRows.map(row=>this.rowFault(row,query));
+   if(faults.some(Boolean)){
+    this.db.exec('BEGIN IMMEDIATE');
+    try{
+     faults.forEach((reason,i)=>{if(reason)putAside(fetchedRows[i],reason);});
+     this.db.exec('COMMIT');
+    }catch(e){this.db.exec('ROLLBACK');throw e;}
+    const usable=fetchedRows.filter((_row,i)=>!faults[i]);
+    fetchedRows.length=0;
+    for(const row of usable)fetchedRows.push(row);
+   }
+  }
+
   let skippedUnlabeled=0;
   let duplicateWindowRows=0;
   let maxObservedQueryMs=window.startMs;
@@ -706,7 +801,9 @@ class AutoCollector {
     let oldCw=null;
     try{oldCw=JSON.parse(existingCw.source_json);}catch{}
     if(oldCw&&canonical(normLine(oldCw))!==canonical(normLine(row))){
-     insist(isLatePicBackfillOnly(oldCw,row),'VENDOR_SOURCE_CONTENT_CONFLICT');
+     // TASKNO03: the source changed a row that is held here for a fast device clock (anything but a late picture).
+     // The held version stays as it is, the changed one is set aside; before, this failed every poll and stopped the device.
+     if(!isLatePicBackfillOnly(oldCw,row)){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
      this.db.prepare('UPDATE clock_wait SET source_json=? WHERE device_id=? AND id=?').run(rawText,c.deviceId,row.id);
     }
    }
@@ -735,7 +832,9 @@ class AutoCollector {
       const vr=ep?.raw?.data?.vendor_record_json;
       if(typeof vr==='string')rawVendorTrimCanon=canonical(normLine(JSON.parse(vr)));
      }catch{}
-     insist(rawVendorTrimCanon===canonical(normLine(row)),'VENDOR_SOURCE_CONTENT_CONFLICT');
+     // TASKNO03: the source changed a row that was already taken over. The first version stays as it is,
+     // the changed one is set aside; before, this failed every poll and stopped the device.
+     if(rawVendorTrimCanon!==canonical(normLine(row))){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
      this.db.prepare('UPDATE outbox SET source_json=? WHERE id=?').run(rawText,row.id);
     }
     duplicateWindowRows++;
@@ -746,9 +845,9 @@ class AutoCollector {
    if(existingSkipped){
     let oldSk=null;
     try{oldSk=JSON.parse(existingSkipped.source_json);}catch{}
-    if(oldSk&&!isAllowedSkippedPatch(oldSk,row,existingSkipped.reason)){
-     insist(false,'VENDOR_SOURCE_CONTENT_CONFLICT');
-    }
+    // TASKNO03: likewise for a row held without a usable task number: the held version is never overwritten,
+    // the changed copy is set aside and the rest of the poll goes on.
+    if(oldSk&&!isAllowedSkippedPatch(oldSk,row,existingSkipped.reason)){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
    }
    if(!lineId){
     if(existingSkipped&&existingSkipped.reason==='EMPTY_LINE_ID'){
@@ -1007,11 +1106,13 @@ class AutoCollector {
 
   return {
    window:{startTime:window.startTime,endTime:window.endTime},
-   fetched:fetchedRows.length,
+   fetched:fetchedCount,
    enqueued,
    timeConflicts,
-   duplicateWindowRows,
+   duplicateWindowRows:duplicateWindowRows+setAsideRepeats,
    skippedUnlabeled,
+   setAside:setAsideCount,
+   ...(setAsideRows.length?{setAsideRows}:{}),
    activeLineId:this.getMeta('active_line_id'),
    bindingsUsed,
    idleFinishedTaskId,
