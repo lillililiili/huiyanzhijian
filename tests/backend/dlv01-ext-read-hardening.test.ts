@@ -313,12 +313,18 @@ test('DLV01 031_ext_read_wire_gap_hardening + provision-external-readonly + Meas
       assert.equal(passRow.alarm_conclusion_cn, null);
 
       const tRes = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_tasks');
-      assert.equal(tRes.fields.length, 28, 'v_wire_gap_tasks must expose 28 columns');
+      assert.equal(tRes.fields.length, 34, 'v_wire_gap_tasks must expose 28 original + 6 appended 032 columns');
       assert.equal(tRes.rows.length, 1);
       assert.equal(tRes.rows[0].task_id, 'task-real-unspec');
       assert.equal(tRes.rows[0].specification_code, null);
       assert.equal(Number(tRes.rows[0].round_no), 2);
       assert.equal(Number(tRes.rows[0].false_alarm_samples), 1);
+      // 032: 1 FAIL already confirmed as FALSE_ALARM -> 0 effective fails, 100.00% (same as quality report), verdict PASS
+      assert.equal(Number(tRes.rows[0].effective_failed_samples), 0);
+      assert.equal(Number(tRes.rows[0].pending_alarm_samples), 0);
+      assert.equal(Number(tRes.rows[0].compliance_rate), 100);
+      assert.equal(tRes.rows[0].verdict, 'PASS');
+      assert.equal(tRes.rows[0].verdict_cn, '合格');
 
       // Verify write and internal table accesses are strictly denied
       await assert.rejects(() => readerPool.query('SELECT count(*) FROM ext_read.incoming_dispatch_order'));

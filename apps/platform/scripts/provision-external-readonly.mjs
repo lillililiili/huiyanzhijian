@@ -71,25 +71,35 @@ async function main() {
     if (!ver031.rowCount) {
       throw new Error('Migration 031_ext_read_wire_gap_hardening.sql is not applied yet. Refusing to provision unhardened 022 views.');
     }
+    const ver032 = await pool.query(
+      `SELECT 1 FROM public.hy_schema_migration WHERE version = '032_ext_read_wire_gap_verdict_and_changes.sql'`
+    );
+    if (!ver032.rowCount) {
+      throw new Error('Migration 032_ext_read_wire_gap_verdict_and_changes.sql is not applied yet. Run database migrations first.');
+    }
     const colCheck = await pool.query(
       `SELECT table_name::text AS table_name, array_agg(column_name::text ORDER BY ordinal_position) AS cols
        FROM information_schema.columns
        WHERE table_schema = 'ext_read'
-         AND table_name IN ('v_wire_gap_measurements', 'v_wire_gap_tasks')
+         AND table_name IN ('v_wire_gap_measurements', 'v_wire_gap_tasks', 'v_wire_gap_task_changes')
        GROUP BY table_name`
     );
     const colMap = new Map(colCheck.rows.map(r => [r.table_name, r.cols]));
     const mCols = colMap.get('v_wire_gap_measurements') || [];
     const tCols = colMap.get('v_wire_gap_tasks') || [];
+    const cCols = colMap.get('v_wire_gap_task_changes') || [];
     if (
       mCols.length !== 30 ||
       !mCols.includes('has_archived_image') ||
       !mCols.includes('alarm_conclusion_cn') ||
-      tCols.length !== 28 ||
+      tCols.length !== 34 ||
       !tCols.includes('round_no') ||
-      !tCols.includes('false_alarm_samples')
+      !tCols.includes('false_alarm_samples') ||
+      !tCols.includes('compliance_rate') ||
+      !tCols.includes('verdict_cn') ||
+      !cCols.includes('change_type')
     ) {
-      throw new Error('ext_read views do not match expected hardened 031 column contract (30/28 columns).');
+      throw new Error('ext_read views do not match expected 032 column contract (30/34 columns + task changes view).');
     }
 
     const escapedPwd = password.replaceAll("'", "''");
@@ -112,7 +122,7 @@ async function main() {
     }
     await pool.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ext_read FROM ${roleName}`);
     await pool.query(`GRANT USAGE ON SCHEMA ext_read TO ${roleName}`);
-    await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks TO ${roleName}`);
+    await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks, ext_read.v_wire_gap_task_changes TO ${roleName}`);
 
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     const summary = {
@@ -122,7 +132,7 @@ async function main() {
       database: dbName,
       username: roleName,
       password,
-      readonly_views: ['ext_read.v_wire_gap_measurements', 'ext_read.v_wire_gap_tasks'],
+      readonly_views: ['ext_read.v_wire_gap_measurements', 'ext_read.v_wire_gap_tasks', 'ext_read.v_wire_gap_task_changes'],
       updated_at: new Date().toISOString(),
     };
     fs.writeFileSync(outFile, JSON.stringify(summary, null, 2), 'utf8');
@@ -156,7 +166,7 @@ async function main() {
       }
       await pool.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ext_read FROM ${syncRole}`);
       await pool.query(`GRANT USAGE ON SCHEMA ext_read TO ${syncRole}`);
-      await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks TO ${syncRole}`);
+      await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks, ext_read.v_wire_gap_task_changes TO ${syncRole}`);
       await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ext_read.incoming_dispatch_order TO ${syncRole}`);
       fs.writeFileSync(
         dispatchOutFile,
@@ -195,6 +205,7 @@ async function main() {
     try {
       const mSample = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_measurements ORDER BY ingest_order DESC LIMIT 5');
       const tSample = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_tasks LIMIT 5');
+      const cSample = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_task_changes ORDER BY change_time_bjt DESC, change_id LIMIT 5');
       for (const forbidden of ['m00.app_user', 'm02.inspection_task', 'm04.measurement_record', 'ext_read.incoming_dispatch_order']) {
         let blocked = false;
         try {
@@ -216,6 +227,7 @@ async function main() {
           verified_views: {
             'ext_read.v_wire_gap_measurements_sampled': mSample.rowCount,
             'ext_read.v_wire_gap_tasks_sampled': tSample.rowCount,
+            'ext_read.v_wire_gap_task_changes_sampled': cSample.rowCount,
           },
           internal_and_dispatch_tables_blocked: true,
         })
