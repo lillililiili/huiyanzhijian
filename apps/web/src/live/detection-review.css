@@ -155,6 +155,9 @@
 .detection-record-panel .review-filter-switch button.filter-fail[aria-pressed=true] .filter-count{background:#fedfe3;color:#b73243}
 .detection-record-panel .filter-active-note{display:inline-flex;align-items:center;padding:2px 8px;border-radius:4px;font-size:11px;background:#fff5f6;color:#c54353;border:1px solid #f9d8dd}
 .detection-record-panel .filter-active-note.filter-active-pass{background:#f4faf8;color:#1b7a63;border-color:#d0ede4}
+.detection-record-panel tr:has(.alarm-record-marker) > td{background:#eaf3ff}
+.detection-record-panel tr:has(.alarm-record-marker) > td:first-child{box-shadow:inset 3px 0 #1a5fc2}
+.alarm-record-marker{display:block;width:fit-content;margin-top:3px;padding:1px 6px;border-radius:4px;background:#195bb6;color:#fff;font-size:11px;font-weight:600}
 @media(max-width:900px){.detection-record-panel .panel-tools{margin-left:0;justify-content:flex-start}.detection-record-panel .review-filter-switch{margin-right:0;width:100%;justify-content:space-around}}
 
 /* Measurement detail drawer deduplicated summary */

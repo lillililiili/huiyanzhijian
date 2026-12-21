@@ -1,5 +1,5 @@
 import {startVisiblePolling} from '../shared/refreshPolicy';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { navigate } from "../app/hashRoute";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -120,8 +120,10 @@ function formatGapDuration(seconds: number): string {
   return rm > 0 ? `${h} 小时 ${rm} 分` : `${h} 小时`;
 }
 
-function buildContextWindowRoute(taskId: string, firstAt?: string | null, lastAt?: string | null, back = "alarms"): string {
+function buildContextWindowRoute(taskId: string, firstAt?: string | null, lastAt?: string | null, back = "alarms", focusRecordId?: string | null): string {
   const q = new URLSearchParams({ task_id: taskId, return_to: back });
+  // 只给历史页传定位信息。使用 alarm_id 查询会排除前后的正常采样。
+  if (focusRecordId) q.set("focus_record_id", focusRecordId);
   const startMs = firstAt ? Date.parse(firstAt) : NaN;
   const endMs = lastAt ? Date.parse(lastAt) : startMs;
   if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
@@ -139,6 +141,7 @@ function AlarmPhotoPreview({
   peakRecordId,
   requiredRecordIds,
   reloadSignal = 0,
+  onRecordChange,
   onEvidenceStateChange
 }: {
   api: ApiClient;
@@ -148,6 +151,7 @@ function AlarmPhotoPreview({
   peakRecordId?: string | null;
   requiredRecordIds?: string[];
   reloadSignal?: number;
+  onRecordChange: (record: Measurement | undefined) => void;
   onEvidenceStateChange?: (state: { version: number; ready: boolean; error: boolean; pendingCount: number; hasPhoto?: boolean; pendingArchive?: boolean }) => void;
 }) {
   const noCameraMetric = ["OVALITY", "SHEATH_THICKNESS"].includes(alarm.metric_code);
@@ -306,6 +310,10 @@ function AlarmPhotoPreview({
 
   const current = records[idx];
   const currentId = current?.id;
+  // 切换抓拍时同步更新跳转目标，不等待图片加载或处置校验。
+  useLayoutEffect(() => {
+    onRecordChange(loadedForVersion === alarm.version ? current : undefined);
+  }, [current, loadedForVersion, alarm.version, onRecordChange]);
   const hasImage = Boolean(current?.has_image);
   const isFailed = Boolean(currentId && failedPhotos[currentId]);
   const cachedUrl = currentId ? photoUrls[currentId] : undefined;
@@ -710,6 +718,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
   const [reconfirmRecordIds, setReconfirmRecordIds] = useState<string[]>([]);
   const [reconfirmRefreshing, setReconfirmRefreshing] = useState(false);
   const [evidenceState, setEvidenceState] = useState<{ version: number; ready: boolean; error: boolean; pendingCount: number; hasPhoto?: boolean; pendingArchive?: boolean }>({ version: 0, ready: false, error: false, pendingCount: 0 });
+  const [currentRecord, setCurrentRecord] = useState<Measurement>();
   const [photoReloadSignal, setPhotoReloadSignal] = useState(0);
   const formDirtyRef = useRef(false);
   const [draftDisposition, setDraftDisposition] = useState<AlarmDisposition | "">("");
@@ -1411,12 +1420,15 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             const followUp = detailForActive?.follow_up;
             const nextSample = followUp?.next_sample || null;
             const isClosed = activeAlarm?.handling_state === "REVIEWED";
+            const focusRecordId = currentRecord?.id || detailForActive?.peak_record_id || detailForActive?.record_ids?.[0];
+            const sampleTime = currentRecord?.raw_payload.sample_time || activeAlarm?.triggered_at;
             const historyWindowRoute = activeTaskId
               ? buildContextWindowRoute(
                   activeTaskId,
-                  followUp?.first_sample_time || activeAlarm?.triggered_at,
-                  nextSample?.sample_time || followUp?.last_sample_time || activeAlarm?.triggered_at,
-                  currentRoute
+                  followUp?.first_sample_time || sampleTime,
+                  nextSample?.sample_time || followUp?.last_sample_time || sampleTime,
+                  currentRoute,
+                  focusRecordId
                 )
               : null;
             const latestHandleAction = [...occurredActions].reverse().find(a => a.action === "HANDLE" || a.action === "REVIEW");
@@ -1442,6 +1454,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                   setReconfirmVersion(null);
                   setReconfirmRefreshing(false);
                   setEvidenceState({ version: 0, ready: false, error: false, pendingCount: 0 });
+                  setCurrentRecord(undefined);
                   setHandleSubmitting(false);
                   setSelectedAlarm(null);
                   setAlarmDetail(null);
@@ -1526,7 +1539,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                           )}
                           {historyWindowRoute && (
                             <span className="alarm-followup-link">
-                              <HashLink route={historyWindowRoute}>查看前后记录 →</HashLink>
+                              <HashLink route={historyWindowRoute}>{focusRecordId ? "查看前后记录" : "查看该时段记录"} →</HashLink>
                             </span>
                           )}
                         </div>
@@ -1535,6 +1548,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
 
                     <div className="alarm-review-split">
                       <AlarmPhotoPreview
+                        key={activeAlarm.id}
                         api={api}
                         alarm={activeAlarm}
                         taskId={activeTaskId}
@@ -1542,6 +1556,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         peakRecordId={detailForActive?.peak_record_id}
                         requiredRecordIds={reconfirmVersion !== null ? reconfirmRecordIds : undefined}
                         reloadSignal={photoReloadSignal}
+                        onRecordChange={setCurrentRecord}
                         onEvidenceStateChange={setEvidenceState}
                       />
 

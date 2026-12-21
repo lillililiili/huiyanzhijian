@@ -225,6 +225,7 @@ test('ALM02 / ALM04: processing alarm picks a conclusion and closes inside drawe
   await act(async () => handleBtn!.click());
 
   const drawer = document.querySelector('.drawer')!;
+  expect(drawer.querySelector('.alarm-followup-link a')?.textContent).toContain('查看该时段记录');
   expect(drawer.querySelector('label input[name=disposition]')?.closest('label')?.querySelectorAll('input[name=disposition]').length).toBe(1);
 
   await act(async () => {
@@ -260,6 +261,8 @@ test('WP4.2: clicking handle opens drawer with follow-up status and audit timeli
   const p = setup();
   const detailWithFollowUp: AlarmDetail = {
     ...sampleDetail,
+    record_ids: ['first-record', 'peak-record'],
+    peak_record_id: 'peak-record',
     follow_up: {
       first_sample_time: '2026-10-28T02:00:00.000Z',
       last_sample_time: '2026-10-28T02:00:10.000Z',
@@ -287,6 +290,7 @@ test('WP4.2: clicking handle opens drawer with follow-up status and audit timeli
   expect(drawer!.textContent).toContain('2 分 28 秒');
   expect(drawer!.textContent).toContain('126.3 m');
   expect(drawer!.textContent).toContain('查看前后记录');
+  expect(drawer!.querySelector('.alarm-followup-link a')?.getAttribute('href')).toContain('focus_record_id=peak-record');
   expect(drawer!.textContent).toContain('处置记录');
   expect(drawer!.textContent).toContain('质量检测引擎');
   expect(drawer!.textContent).toContain('连续4个测点超限，触发搭盖率报警');
@@ -366,7 +370,10 @@ test('FT01: closing an alarm opens the next unhandled one in the list', async ()
   vi.spyOn(p.api, 'request').mockImplementation(async (path: string) => {
     if (path.startsWith('/alarms?')) return { items: closed ? [{ ...sampleAlarm, handling_state: 'REVIEWED', disposition: 'FALSE_ALARM' }, second] : [sampleAlarm, second], has_more: false, next_cursor: null } as AlarmListResponse;
     if (path === '/alarms/ALR-TEST-001') return sampleDetail;
-    if (path === '/alarms/ALR-TEST-002') return { ...sampleDetail, id: 'ALR-TEST-002' };
+    if (path === '/alarms/ALR-TEST-002') return { ...sampleDetail, id: 'ALR-TEST-002', record_ids: ['second-point'] };
+    if (path.startsWith('/measurements?') && path.includes('alarm_id=ALR-TEST-001')) {
+      return { items: [{id: 'first-point', raw_payload: {sample_time: sampleAlarm.triggered_at}}], total: 1, has_more: false, next_cursor: null };
+    }
     if (path === '/alarms/ALR-TEST-001:handle') { closed = true; return { id: 'ALR-TEST-001', handling_state: 'REVIEWED', disposition: 'FALSE_ALARM' }; }
     if (path.startsWith('/measurements?')) return { items: [], total: 0, has_more: false, next_cursor: null };
     return {} as any;
@@ -378,10 +385,12 @@ test('FT01: closing an alarm opens the next unhandled one in the list', async ()
   const first = Array.from(container.querySelectorAll<HTMLButtonElement>('tbody button')).find(b => b.textContent === '处理')!;
   await act(async () => first.click());
   const drawer = document.querySelector('.drawer')!;
+  expect(drawer.querySelector('.alarm-followup-link a')?.getAttribute('href')).toContain('focus_record_id=first-point');
   await act(async () => { drawer.querySelector<HTMLInputElement>('input[name=disposition][value=FALSE_ALARM]')!.click(); });
   await act(async () => { drawer.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
   expect(container.textContent).toContain('已打开下一条');
   expect(document.querySelector('.drawer')!.textContent).toContain('ALR-TEST-002');
+  expect(document.querySelector('.alarm-followup-link a')?.getAttribute('href')).toContain('focus_record_id=second-point');
 });
 
 test('WP4.2: user can switch to Tab 2 for raw measurement records', async () => {

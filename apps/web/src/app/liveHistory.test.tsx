@@ -510,6 +510,115 @@ test("wire gap live table, defect modal, detail drawer, and CSV export expose me
   expect(csv).toContain('"18.5","24.6","3.42"');
 });
 
+const alarmWindow = (id:string) => new URLSearchParams({
+  task_id:"task", from:"2026-10-25T23:55:00Z", to:"2026-10-26T00:05:00Z", focus_record_id:id, return_to:"alarms"
+});
+
+test("alarm context opens the exact record across cursors, scrolls once and preserves neighbours, paging and export", async () => {
+  const api=new ApiClient();
+  const first=Array.from({length:25},(_,i)=>row(String(51-i)));
+  const second=Array.from({length:25},(_,i)=>row(String(26-i),String(26-i)));
+  second[10]={...second[10],quality_result:"PASS"};
+  const request=vi.spyOn(api,"request").mockImplementation(async path=>{
+    const query=new URLSearchParams(path.split("?")[1]);
+    const cursor=query.get("cursor");
+    if(query.has("export") && cursor==="second+") {
+      return {items:[...second,row("1")],total:51,has_more:false,next_cursor:null,as_of:"cutoff"};
+    }
+    const items=cursor==="second+"?second:cursor==="third"?[row("1")]:first;
+    return {items,total:51,has_more:cursor!=="third",next_cursor:cursor==="third"?null:cursor?"third":"second+",as_of:"cutoff"};
+  });
+  const scrolled:Element[]=[];
+  const original=HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView=function(){scrolled.push(this);};
+  try {
+    await render(<Measurements api={api} data={emptyWorkspace} params={alarmWindow("15")}/>);
+    expect(container.textContent).toContain("第 2 / 3 页 · 共 51 条");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(scrolled).toHaveLength(1);
+    const target=scrolled[0].closest("tr")!;
+    expect(target.textContent).toContain("15 m");
+    expect(target.textContent).toContain("本次报警");
+    expect(target.previousElementSibling?.textContent).toContain("符合");
+    expect(target.nextElementSibling?.textContent).not.toContain("本次报警");
+    expect(container.querySelector('a[href="#alarms"]')).toBeTruthy();
+    await click("上一页");
+    expect(container.textContent).toContain("第 1 / 3 页");
+    expect(container.textContent).not.toContain("本次报警");
+    await click("下一页");
+    expect(container.textContent).toContain("本次报警");
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(scrolled).toHaveLength(1);
+    await click("导出原始JSON");
+    const exported=JSON.parse(String(vi.mocked(downloadFile).mock.calls[0][1]));
+    expect(exported.records).toHaveLength(51);
+    expect(exported.records[0].id).toBe("51");
+    expect(request.mock.calls.every(([url])=>url.includes("task_id=task")&&!/alarm_id=|focus_record_id=|quality=/.test(url))).toBe(true);
+    await click("符合规则");
+    expect(container.textContent).not.toContain("本次报警");
+    expect(request.mock.calls.at(-1)![0]).toContain("quality=PASS");
+    expect(scrolled).toHaveLength(1);
+  } finally {
+    if(original) HTMLElement.prototype.scrollIntoView=original;
+    else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
+  }
+});
+
+test("alarm context never marks another failure at the same time when the selected record is missing",async()=>{
+  const api=new ApiClient();
+  vi.spyOn(api,"request").mockResolvedValue({items:[row("other")],total:1,has_more:false,next_cursor:null,as_of:"cutoff"});
+  await render(<Measurements api={api} data={emptyWorkspace} params={alarmWindow("missing")}/>);
+  expect(container.querySelector("tbody")?.textContent).not.toContain("本次报警");
+  expect(container.textContent).toContain("当前时段未找到该报警记录");
+});
+
+test("dense alarm windows use 100-row cursor reads while keeping 25-row pages and the next signed cursor",async()=>{
+  const api=new ApiClient();
+  const request=vi.spyOn(api,"request").mockImplementation(async path=>{
+    const query=new URLSearchParams(path.split("?")[1]);
+    const start=Number(query.get("cursor")||0);
+    const end=Math.min(246,start+Number(query.get("limit")));
+    return {items:Array.from({length:end-start},(_,i)=>row(String(start+i))),total:246,has_more:end<246,next_cursor:end<246?String(end):null,as_of:"cutoff"};
+  });
+  await render(<Measurements api={api} data={emptyWorkspace} params={alarmWindow("186")}/>);
+  expect(container.textContent).toContain("第 8 / 10 页 · 共 246 条");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(25);
+  expect(request).toHaveBeenCalledTimes(3);
+  await click("下一页");
+  expect(container.textContent).toContain("第 9 / 10 页");
+  expect(request).toHaveBeenCalledTimes(3);
+  await click("下一页");
+  expect(container.textContent).toContain("第 10 / 10 页");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(21);
+  expect(request.mock.calls.at(-1)![0]).toContain("cursor=225");
+});
+
+test("capped totals still allow alarm location past the displayed count and retain false alarm badges",async()=>{
+  const api=new ApiClient();
+  vi.spyOn(api,"request").mockImplementation(async path=>{
+    const query=new URLSearchParams(path.split("?")[1]);
+    const start=Number(query.get("cursor")||0);
+    const end=Math.min(10030,start+Number(query.get("limit")));
+    const items=Array.from({length:end-start},(_,i)=>({...row(String(start+i)),false_alarm:start+i===10029}));
+    return {items,total:10000,total_capped:true,has_more:end<10030,next_cursor:end<10030?String(end):null,as_of:"cutoff"};
+  });
+  await render(<Measurements api={api} data={emptyWorkspace} params={alarmWindow("10029")}/>);
+  expect(container.textContent).toContain("第 402 页 · 超过 10000 条");
+  expect(container.querySelector(".alarm-record-marker")?.closest("tr")?.textContent).toContain("已判误报");
+});
+
+test("a failed cursor keeps the first history page usable and retry locates the alarm",async()=>{
+  const api=new ApiClient();
+  const first={items:[row("other")],total:2,has_more:true,next_cursor:"next",as_of:"cutoff"};
+  vi.spyOn(api,"request").mockResolvedValueOnce(first).mockRejectedValueOnce(new Error("timeout"))
+    .mockResolvedValueOnce(first).mockResolvedValueOnce({...first,items:[row("alarm")],has_more:false,next_cursor:null});
+  await render(<Measurements api={api} data={emptyWorkspace} params={alarmWindow("alarm")}/>);
+  expect(container.querySelector("tbody")?.textContent).toContain("详情");
+  expect(container.querySelector("tbody")?.textContent).not.toContain("本次报警");
+  await click("重新定位");
+  expect(container.querySelector("tbody")?.textContent).toContain("本次报警");
+});
+
 test("alarm history and export retain the event scope on every page",async()=>{
   const api=new ApiClient();
   const request=vi.spyOn(api,"request").mockImplementation(async path=>path.includes("cursor=")
