@@ -801,7 +801,9 @@ class AutoCollector {
     let oldCw=null;
     try{oldCw=JSON.parse(existingCw.source_json);}catch{}
     if(oldCw&&canonical(normLine(oldCw))!==canonical(normLine(row))){
-     insist(isLatePicBackfillOnly(oldCw,row),'VENDOR_SOURCE_CONTENT_CONFLICT');
+     // TASKNO03: the source changed a row that is held here for a fast device clock (anything but a late picture).
+     // The held version stays as it is, the changed one is set aside; before, this failed every poll and stopped the device.
+     if(!isLatePicBackfillOnly(oldCw,row)){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
      this.db.prepare('UPDATE clock_wait SET source_json=? WHERE device_id=? AND id=?').run(rawText,c.deviceId,row.id);
     }
    }
@@ -843,9 +845,9 @@ class AutoCollector {
    if(existingSkipped){
     let oldSk=null;
     try{oldSk=JSON.parse(existingSkipped.source_json);}catch{}
-    if(oldSk&&!isAllowedSkippedPatch(oldSk,row,existingSkipped.reason)){
-     insist(false,'VENDOR_SOURCE_CONTENT_CONFLICT');
-    }
+    // TASKNO03: likewise for a row held without a usable task number: the held version is never overwritten,
+    // the changed copy is set aside and the rest of the poll goes on.
+    if(oldSk&&!isAllowedSkippedPatch(oldSk,row,existingSkipped.reason)){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
    }
    if(!lineId){
     if(existingSkipped&&existingSkipped.reason==='EMPTY_LINE_ID'){

@@ -314,3 +314,42 @@ test('a response that is wrong as a whole still fails the poll and sets nothing 
  assert.equal(tick.enqueued,2);
  assert.equal(tick.setAside,0);
 });
+
+test('a held row without a task number that the source changes is set aside; the task numbers that follow keep flowing',async t=>{
+ const t0=Date.parse('2026-12-21T02:00:00.000Z'),{state,collector}=await harness(t,t0);
+ // A trial reading from before the operator typed the task number: it is held locally, nothing is uploaded.
+ state.rows.push(gapRow('trial-1','',t0+1000,2.1,1));
+ const tick1=await collector.pollOnce(t0+2000);
+ assert.equal(tick1.skippedUnlabeled,1);
+ assert.equal(state.ingested.size,0);
+
+ // The source serves that same reading again with another value, and a normal task number follows.
+ // Before, this failed every poll from here on, so nothing of T-NEXT-001 ever arrived.
+ state.rows[0]={...state.rows[0],buildWidth:5.5};
+ state.rows.push(gapRow('n-1','T-NEXT-001',t0+3000,2.5,1),gapRow('n-2','T-NEXT-001',t0+4000,2.6,2));
+ const tick2=await collector.pollOnce(t0+5000);
+ assert.equal(tick2.enqueued,2);
+ assert.equal(tick2.setAside,1);
+ assert.deepEqual(tick2.setAsideRows,[{id:'trial-1',line_id:'',reason:'VENDOR_SOURCE_CONTENT_CONFLICT'}]);
+ assert.deepEqual(state.binds,['T-NEXT-001']);
+ assert.equal(state.ingested.size,2);
+ // The version that was held first stays untouched; the changed copy is kept with its reason.
+ assert.equal(JSON.parse(collector.db.prepare("SELECT source_json FROM skipped_unlabeled WHERE id='trial-1'").get().source_json).buildWidth,2.1);
+ assert.deepEqual(aside(collector),[{source_id:'trial-1',line_id:'',reason:'VENDOR_SOURCE_CONTENT_CONFLICT',seen_count:1}]);
+ assert.equal(JSON.parse(collector.db.prepare("SELECT source_json FROM set_aside_rows WHERE source_id='trial-1'").get().source_json).buildWidth,5.5);
+
+ // Still inside the overlap window on the next poll: only counted again, new data keeps arriving.
+ state.rows.push(gapRow('n-3','T-NEXT-001',t0+6000,2.7,3));
+ const tick3=await collector.pollOnce(t0+7000);
+ assert.equal(tick3.enqueued,1);
+ assert.equal(tick3.setAside,0);
+ assert.equal(aside(collector)[0].seen_count,2);
+ assert.equal(state.ingested.size,3);
+
+ // Filling in only the task number of the held reading (same value as first held) is still taken, as before.
+ state.rows[0]={...state.rows[0],buildWidth:2.1,lineId:'T-NEXT-001'};
+ const tick4=await collector.pollOnce(t0+8000);
+ assert.equal(tick4.setAside,0);
+ assert.equal(collector.db.prepare("SELECT count(*) n FROM skipped_unlabeled WHERE id='trial-1'").get().n,0);
+ assert.equal(state.ingested.size,4);
+});
