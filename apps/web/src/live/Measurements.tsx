@@ -103,6 +103,45 @@ function ovalityDrawerContent(chosen: Measurement) {
   };
 }
 
+// 历史列表按入库顺序分页，同一采样时间也可能有多条记录。沿首屏游标查找，保留前页供回翻和完整导出。
+async function locateAlarmRecord(
+  api: ApiClient, search: URLSearchParams, first: Page<Measurement>, recordId: string, signal: AbortSignal
+) {
+  const pages = [first];
+  const query = new URLSearchParams(search);
+  const size = Number(query.get("limit") || 25);
+  query.set("limit", "100");
+  const cursors = new Set<string>();
+  let page = first;
+  let count = page.items.length;
+  if (first.items.some(row => row.id === recordId)) return { pages, index: 0 };
+  while (page.has_more) {
+    const cursor = page.next_cursor;
+    if (!cursor || cursors.has(cursor) || !page.items.length || count >= (first.total ?? 2000)) {
+      throw new Error("记录分页异常，请重新查询");
+    }
+    cursors.add(cursor);
+    query.set("cursor", cursor);
+    signal.throwIfAborted();
+    page = await api.request<Page<Measurement>>(`/measurements?${query}`, undefined, {}, signal);
+    if (page.as_of !== first.as_of || page.total !== first.total) throw new Error("查询范围已变化，请重新查询");
+    // 按接口上限续读，拆回用户选择的每页条数。仅批次末页需要继续请求的游标。
+    let index = -1;
+    for (let start = 0; start < page.items.length; start += size) {
+      const cachedNext = start + size < page.items.length;
+      const items = page.items.slice(start, start + size);
+      if (items.some(row => row.id === recordId)) index = pages.length;
+      pages.push({
+        ...page, items,
+        has_more: cachedNext || page.has_more, next_cursor: cachedNext ? null : page.next_cursor,
+      });
+    }
+    if (index >= 0) return { pages, index };
+    count += page.items.length;
+  }
+  return { pages, index: -1 };
+}
+
 export function Measurements({ api, data, task, params, live = false }: {api:ApiClient;data:Workspace;task?:Task;params:URLSearchParams;live?:boolean}) {
   const [pages,setPages]=useState<Page<Measurement>[]>([]),[index,setIndex]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [chosen,setChosen]=useState<Measurement|null>(null),[following,setFollowing]=useState(live&&task?.state==="RUNNING"),[exporting,setExporting]=useState(false);
@@ -137,6 +176,10 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const filterKey = params.toString();
   const [selection,setSelection] = useState<{key:string;quality:string}>();
   const qualityFilter = alarmId ? "FAIL" : selection?.key === filterKey ? selection.quality : params.get("quality") || "";
+  const focusRecordId = !live && !task && !alarmId && !qualityFilter && params.get("task_id") && params.get("from") && params.get("to")
+    ? params.get("focus_record_id") : null;
+  const alarmMarker = useRef<HTMLSpanElement>(null);
+  const [alarmProblem, setAlarmProblem] = useState<"missing" | "failed" | null>(null);
   const simpleHistory = !live && isWireGapOnlyMode();
   const [showTools,setShowTools] = useState(false);
   const [resetVersion,setResetVersion] = useState(0);
@@ -177,6 +220,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   }
   useEffect(()=>{
     setDetailMessage('');
+    setAlarmProblem(null);
     setExportProblem("");setExportProgress("");
     const controller=new AbortController();let active=true,inFlight=false;generation.current++;setPages([]);setIndex(0);setChosen(null);setError("");setExporting(false);
     async function load(){
@@ -188,7 +232,23 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
           api.request<Page<Measurement>>(url,undefined,{},controller.signal),
           live&&task&&qualityFilter ? api.request<Page<Measurement>>(`/measurements?${totalQuery}`,undefined,{},controller.signal) : Promise.resolve(null),
         ]);
-        if(active){setPages([page]);setTaskTotal((totalPage||page).total);setIndex(0);setError("");}
+        if(!active)return;
+        let result = { pages: [page], index: 0 };
+        if(focusRecordId){
+          try {
+            result = await locateAlarmRecord(api, search, page, focusRecordId, controller.signal);
+            if(active && result.index < 0) setAlarmProblem("missing");
+          } catch {
+            // 后续页请求失败时保留可用的首屏，允许重新定位。
+            if(active) setAlarmProblem("failed");
+          }
+        }
+        if(active){
+          setPages(result.pages);
+          setTaskTotal((totalPage||page).total);
+          setIndex(Math.max(0, result.index));
+          setError("");
+        }
       }
       catch(e){if(active&&!controller.signal.aborted)setError(e instanceof Error?e.message:"查询失败");}
       finally{inFlight=false;if(active)setBusy(false);}
@@ -198,7 +258,12 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       ? startVisiblePolling(()=>{if(watchRef.current)return load();},5000)
       : live&&task?.state==="RUNNING"?startVisiblePolling(()=>{if(followTrend.current&&listPosition.current.index===0&&!listPosition.current.chosen)return load();},3000):null;
     return()=>{active=false;generation.current++;controller.abort();detailRequest.current?.abort();exportController.current?.abort();if(timer)timer();};
-  },[api,url,live,reload,task?.state,task?.id,qualityFilter,watchFailures]);
+  },[api,url,live,reload,task?.state,task?.id,qualityFilter,watchFailures,focusRecordId]);
+  // 只在新查询落表时滚动，手动翻页和关闭详情不抢走当前位置。
+  const firstPage = pages[0];
+  useEffect(() => {
+    if (focusRecordId && firstPage) alarmMarker.current?.closest("tr")?.scrollIntoView?.({ block: "center", inline: "nearest" });
+  }, [focusRecordId, firstPage]);
   const page=pages[index],rows=page?.items||[];
   useEffect(()=>{
     setTrendSummary(undefined);
@@ -231,8 +296,14 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
     return()=>{active=false;controller.abort();refreshChart.current=undefined;if(timer)timer();};
   },[api,live,task?.id,task?.metric_code,task?.state]);
   async function next(){
-    if(!page?.next_cursor||busy)return;const gen=generation.current;setBusy(true);
-    try{if(pages[index+1])setIndex(index+1);else{const result=await api.request<Page<Measurement>>(`${url}&cursor=${encodeURIComponent(page.next_cursor)}`);if(gen===generation.current){setPages([...pages,result]);setIndex(index+1);}}if(gen===generation.current)setError("");}
+    if(busy)return;
+    if(pages[index+1]){setIndex(index+1);setError("");return;}
+    if(!page?.next_cursor)return;
+    const gen=generation.current;setBusy(true);
+    try{
+      const result=await api.request<Page<Measurement>>(`${url}&cursor=${encodeURIComponent(page.next_cursor)}`);
+      if(gen===generation.current){setPages([...pages,result]);setIndex(index+1);setError("");}
+    }
     catch(e){if(gen===generation.current)setError((e as Error).message);}finally{if(gen===generation.current)setBusy(false);}
   }
   async function exportAll(format:"csv"|"json"){
@@ -490,7 +561,20 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       </div>}
       {exporting&&<Note><span role="status">{exportProgress||"正在准备导出…"}</span> <Button onClick={()=>exportController.current?.abort()}>取消导出</Button></Note>}
       {exportProblem&&<Note><span role="alert">导出失败，{exportProblem}</span></Note>}
-      {initialLoading?<Note>正在读取测量记录…</Note>:error?<Note>{live?"查询失败，请刷新重试。":"查询失败，请刷新重试。"}</Note>:<DataTable headers={live?["采样时间","米数位置","接收时间","值 / 单位","有效性 / 判定","操作"]:["采样时间","任务单号","设备 / 指标","来源米数","值 / 单位","有效性 / 判定","操作"]} emptyText={qualityFilter === "FAIL" ? "当前范围没有超限记录" : qualityFilter === "PASS" ? "当前无符合规则记录" : "未找到符合条件的记录"} rows={rows.map(r=>{const timeCell=<span title={labelTime(r.raw_payload.sample_time)} style={{whiteSpace:'nowrap'}}>{labelTime(r.raw_payload.sample_time)}</span>;const meterCell=r.raw_payload.position_m != null ? <span style={{whiteSpace:'nowrap'}}>{compactDecimal(r.raw_payload.position_m)} m</span> : "未上报";const receiptTimeCell=<span title={labelTime(r.received_at)} style={{whiteSpace:'nowrap'}}>{labelSecond(r.received_at)}</span>;const formattedVal=r.value != null ? formatMeasuredValue(r.value,minDecimalsForUnit(r.unit)) : "—";const valCell=r.value != null ? <span title={precisionHoverTitle(r.value,formattedVal,r.unit)} style={{whiteSpace:'nowrap'}}>{formattedVal} {formatDisplayUnit(r.unit)}</span> : "—";const statusCell=<><Badge tone={r.quality_result==="FAIL"?"red":r.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(r)||r.quality_result}</Badge><div title={r.raw_payload.data_status}>{{VALID:"有效",INVALID:"无效",MISSING:"缺测"}[r.raw_payload.data_status]||r.raw_payload.data_status}</div></>;const actCell=<Button onClick={()=>void selectRecord(r)}>详情</Button>;return live?[timeCell,meterCell,receiptTimeCell,valCell,statusCell,actCell]:[timeCell,historyOrderCell(r),<>{deviceDisplayLabel(data,r.raw_payload.device_id)}<div>{names[r.metric_code]}</div></>,meterCell,valCell,statusCell,actCell];})} />}
+      {alarmProblem==="missing"&&<Note>当前时段未找到该报警记录，请返回报警事件核对。</Note>}
+      {alarmProblem==="failed"&&!rows.some(row=>row.id===focusRecordId)&&<Note>未能定位报警记录。 <Button disabled={busy||exporting} onClick={()=>setReload(n=>n+1)}>重新定位</Button></Note>}
+      {initialLoading?<Note>{focusRecordId ? "正在定位报警记录…" : "正在读取测量记录…"}</Note>:error?<Note>{live?"查询失败，请刷新重试。":"查询失败，请刷新重试。"}</Note>:<DataTable headers={live?["采样时间","米数位置","接收时间","值 / 单位","有效性 / 判定","操作"]:["采样时间","任务单号","设备 / 指标","来源米数","值 / 单位","有效性 / 判定","操作"]} emptyText={qualityFilter === "FAIL" ? "当前范围没有超限记录" : qualityFilter === "PASS" ? "当前无符合规则记录" : "未找到符合条件的记录"} rows={rows.map(r=>{
+        const timeCell=<span title={labelTime(r.raw_payload.sample_time)} style={{whiteSpace:'nowrap'}}>{labelTime(r.raw_payload.sample_time)}
+          {r.id===focusRecordId&&<span className="alarm-record-marker" ref={alarmMarker}>本次报警</span>}
+        </span>;
+        const meterCell=r.raw_payload.position_m != null ? <span style={{whiteSpace:'nowrap'}}>{compactDecimal(r.raw_payload.position_m)} m</span> : "未上报";
+        const receiptTimeCell=<span title={labelTime(r.received_at)} style={{whiteSpace:'nowrap'}}>{labelSecond(r.received_at)}</span>;
+        const formattedVal=r.value != null ? formatMeasuredValue(r.value,minDecimalsForUnit(r.unit)) : "—";
+        const valCell=r.value != null ? <span title={precisionHoverTitle(r.value,formattedVal,r.unit)} style={{whiteSpace:'nowrap'}}>{formattedVal} {formatDisplayUnit(r.unit)}</span> : "—";
+        const statusCell=<><Badge tone={r.quality_result==="FAIL"?"red":r.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(r)||r.quality_result}</Badge><div title={r.raw_payload.data_status}>{{VALID:"有效",INVALID:"无效",MISSING:"缺测"}[r.raw_payload.data_status]||r.raw_payload.data_status}</div></>;
+        const actCell=<Button onClick={()=>void selectRecord(r)}>详情</Button>;
+        return live?[timeCell,meterCell,receiptTimeCell,valCell,statusCell,actCell]:[timeCell,historyOrderCell(r),<>{deviceDisplayLabel(data,r.raw_payload.device_id)}<div>{names[r.metric_code]}</div></>,meterCell,valCell,statusCell,actCell];
+      })} />}
       <div className="row measurement-pagination">
         <Button disabled={!index||busy} onClick={()=>setIndex(index-1)}>上一页</Button>
         <Button disabled={!page?.has_more||busy||!!error} onClick={()=>void next()}>下一页</Button>

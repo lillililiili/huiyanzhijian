@@ -80,6 +80,8 @@ describe("ALM04 minimal shopfloor alarm photo drawer, paging and task voiding", 
         return {
           ...page1Alarm,
           actions: [],
+          record_ids: ["rec-1", "rec-2"],
+          peak_record_id: "rec-1",
           follow_up: {
             first_sample_time: "2026-12-18T06:13:40.000Z",
             last_sample_time: "2026-12-18T06:13:45.000Z",
@@ -192,6 +194,12 @@ describe("ALM04 minimal shopfloor alarm photo drawer, paging and task voiding", 
     expect(drawer.querySelector(".alarm-photo-stage img")?.getAttribute("src")).toBe("blob:mock-wire-photo");
     expect(drawer.textContent).toContain("下一条采样合格");
     expect(drawer.textContent).toContain("2 分 28 秒");
+    const contextQuery = () => new URLSearchParams(drawer.querySelector<HTMLAnchorElement>(".alarm-followup-link a")!.hash.split("?")[1]);
+    expect(contextQuery().get("focus_record_id")).toBe("rec-1");
+    expect(contextQuery().get("task_id")).toBe("task-jx-1");
+    expect(contextQuery().get("from")).toBe("2026-12-18T06:08:40.000Z");
+    expect(contextQuery().get("to")).toBe("2026-12-18T06:21:14.000Z");
+    expect(contextQuery().has("alarm_id")).toBe(false);
 
     // Quick-fill remark chip works in 1 click
     const quickTagBtn = [...drawer.querySelectorAll("button")].find(b => b.textContent?.includes("+ 水珠反光"))!;
@@ -204,6 +212,9 @@ describe("ALM04 minimal shopfloor alarm photo drawer, paging and task voiding", 
     expect(drawer.textContent).toContain("第 2 / 2 张");
     expect(drawer.textContent).toContain("125.6 m");
     expect(drawer.textContent).toContain("3.95 mm");
+    expect(contextQuery().get("focus_record_id")).toBe("rec-2");
+    await act(async () => [...drawer.querySelectorAll("button")].find(b => b.textContent === "看峰值")!.click());
+    expect(contextQuery().get("focus_record_id")).toBe("rec-1");
 
     // Close drawer and paginate to page 2
     const closeBtn = [...drawer.querySelectorAll("button")].find(b => b.textContent?.includes("关闭"))!;

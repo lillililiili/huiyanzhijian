@@ -225,6 +225,7 @@ test('ALM02 / ALM04: processing alarm picks a conclusion and closes inside drawe
   await act(async () => handleBtn!.click());
 
   const drawer = document.querySelector('.drawer')!;
+  expect(drawer.querySelector('.alarm-followup-link a')?.textContent).toContain('查看该时段记录');
   expect(drawer.querySelector('label input[name=disposition]')?.closest('label')?.querySelectorAll('input[name=disposition]').length).toBe(1);
 
   await act(async () => {
@@ -260,6 +261,8 @@ test('WP4.2: clicking handle opens drawer with follow-up status and audit timeli
   const p = setup();
   const detailWithFollowUp: AlarmDetail = {
     ...sampleDetail,
+    record_ids: ['first-record', 'peak-record'],
+    peak_record_id: 'peak-record',
     follow_up: {
       first_sample_time: '2026-10-28T02:00:00.000Z',
       last_sample_time: '2026-10-28T02:00:10.000Z',
@@ -287,6 +290,7 @@ test('WP4.2: clicking handle opens drawer with follow-up status and audit timeli
   expect(drawer!.textContent).toContain('2 分 28 秒');
   expect(drawer!.textContent).toContain('126.3 m');
   expect(drawer!.textContent).toContain('查看前后记录');
+  expect(drawer!.querySelector('.alarm-followup-link a')?.getAttribute('href')).toContain('focus_record_id=peak-record');
   expect(drawer!.textContent).toContain('处置记录');
   expect(drawer!.textContent).toContain('质量检测引擎');
   expect(drawer!.textContent).toContain('连续4个测点超限，触发搭盖率报警');
