@@ -205,3 +205,21 @@ nav.admin-log-tabs {
     line-height: 1.5;
   }
 }
+
+
+/* SHOP03: 数据接收记录异常批次汇总提醒条 */
+.admin-anomaly-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 16px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #93c5fd;
+  background: #eff6ff;
+  color: #1e3a8a;
+  font-size: 13.5px;
+  line-height: 1.55;
+}

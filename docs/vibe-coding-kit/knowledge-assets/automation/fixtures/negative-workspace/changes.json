@@ -1,0 +1,5 @@
+{
+  "revision": "56f5bf25",
+  "changed": ["apps/web/guard.mjs"],
+  "allowed": ["apps/web/"]
+}

@@ -47,6 +47,15 @@ function isRecordRuleFailure(record, ruleSnapshot) {
     if (srcRes === 'PASS') {
       return { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
     }
+    if (
+      ruleSnapshot?.parameters?.source === 'DEVICE_PROCESS_WIDTH' &&
+      record.raw?.data &&
+      typeof record.raw.data === 'object' &&
+      'process_width' in record.raw.data &&
+      (record.raw.data.process_width === null || record.raw.data.process_width === undefined)
+    ) {
+      return { isFail: false, reason: 'DEVICE_PROCESS_WIDTH_MISSING_SKIPPED' };
+    }
   }
   if (ruleSnapshot === undefined) {
     return { isFail: true, reason: null };
@@ -223,7 +232,7 @@ async function fetchBoundedImage(url, headers = {}, timeoutMs = 8000) {
   if (!r.ok) {
     const err = new Error(`VENDOR_IMAGE_HTTP_${r.status}`);
     err.status = r.status;
-    err.retryable = r.status >= 500 || r.status === 429;
+    err.retryable = r.status >= 500 || r.status === 429 || r.status === 404;
     throw err;
   }
   const reader = r.body?.getReader ? r.body.getReader() : null;
@@ -285,7 +294,9 @@ async function syncRecordEvidence({
   const requestHeaders = resolved.sameOriginAsVendorApi ? vendorHeaders : imageHeaders;
   const imageBytes = await fetchBoundedImage(resolved.url, requestHeaders, timeoutMs);
   if (imageBytes.length === 0) {
-    return { status: 'SKIPPED', permanent: true, reason: 'EMPTY_IMAGE_BODY' };
+    const err = new Error('EMPTY_IMAGE_BODY');
+    err.retryable = true;
+    throw err;
   }
 
   const contentType = detectImageMime(imageBytes);

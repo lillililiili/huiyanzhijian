@@ -7,7 +7,7 @@ import {ApiError,object,idField,textField,requireValue} from '../../infrastructu
 import {IdentityApi,deviceScope,type Actor,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi} from '../m03-rules/api';
-import {TaskApi} from './api';
+import {TaskApi,effectiveOrderSql} from './api';
 import {currentMetricScope,currentDeviceMetricScope} from '../../infrastructure/metric-scope';
 
 function matchVersion(actual:unknown,version:string){requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);requireValue(String(actual)===version.replaceAll('"',''),'RESOURCE_VERSION_MISMATCH','资料已变化，请刷新后重试',412);}
@@ -166,6 +166,7 @@ export class ProductionApi{
    LEFT JOIN m02.plan_item i ON i.task_id=COALESCE(t.acquisition_source_task_id,t.id) LEFT JOIN m02.batch_plan p ON p.id=i.plan_id WHERE ${where.join(' AND ')}`;
 
    const summary=(await db.query(`SELECT count(*)::int AS total,count(DISTINCT COALESCE(s.canonical_spool_id,s.id))::int AS spools,count(*) FILTER(WHERE t.state='RUNNING')::int AS running,count(*) FILTER(WHERE t.state='ENDED')::int AS ended,count(*) FILTER(WHERE t.state='CREATED')::int AS waiting,count(*) FILTER(WHERE t.state='CANCELLED')::int AS cancelled ${from}`,values)).rows[0];
-   const items=(await db.query(`SELECT t.*,ob.line_id AS odm_line_id,s.spool_code AS current_spool_code,w.external_code AS current_order_code,COALESCE(s.canonical_spool_id,s.id) AS canonical_spool_id,p.id AS plan_id,p.name AS plan_name ${from} ORDER BY t.created_at DESC,t.id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,limit,(page-1)*limit])).rows;return {items,...summary,page,limit,as_of:new Date().toISOString()};
+   const effSql=effectiveOrderSql('t','ob','w');
+   const items=(await db.query(`SELECT t.*,ob.line_id AS odm_line_id,${effSql} AS effective_task_order_no,s.spool_code AS current_spool_code,w.external_code AS current_order_code,COALESCE(s.canonical_spool_id,s.id) AS canonical_spool_id,p.id AS plan_id,p.name AS plan_name ${from} ORDER BY t.created_at DESC,t.id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,limit,(page-1)*limit])).rows;return {items,...summary,page,limit,as_of:new Date().toISOString()};
  }
 }

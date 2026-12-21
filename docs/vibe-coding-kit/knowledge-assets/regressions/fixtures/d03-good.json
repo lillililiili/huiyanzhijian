@@ -1,0 +1,74 @@
+{
+  "samples": [
+    {
+      "id": "s1",
+      "segment": "A",
+      "position_m": 5,
+      "value_mm": "3.50"
+    },
+    {
+      "id": "s2",
+      "segment": "A",
+      "position_m": 6,
+      "value_mm": "3.60"
+    },
+    {
+      "id": "s3",
+      "segment": "B",
+      "position_m": 50,
+      "value_mm": "3.80"
+    },
+    {
+      "id": "s4",
+      "segment": "B",
+      "position_m": 51,
+      "value_mm": "3.90"
+    }
+  ],
+  "runs": [
+    [
+      {
+        "event_id": "event-A",
+        "segment": "A",
+        "record_ids": [
+          "s1",
+          "s2"
+        ],
+        "sample_count": 2,
+        "peak_mm": "3.60"
+      },
+      {
+        "event_id": "event-B",
+        "segment": "B",
+        "record_ids": [
+          "s3",
+          "s4"
+        ],
+        "sample_count": 2,
+        "peak_mm": "3.90"
+      }
+    ],
+    [
+      {
+        "event_id": "event-A",
+        "segment": "A",
+        "record_ids": [
+          "s1",
+          "s2"
+        ],
+        "sample_count": 2,
+        "peak_mm": "3.60"
+      },
+      {
+        "event_id": "event-B",
+        "segment": "B",
+        "record_ids": [
+          "s3",
+          "s4"
+        ],
+        "sample_count": 2,
+        "peak_mm": "3.90"
+      }
+    ]
+  ]
+}

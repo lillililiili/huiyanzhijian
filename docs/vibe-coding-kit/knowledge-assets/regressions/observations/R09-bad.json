@@ -1,0 +1,24 @@
+{
+  "started": true,
+  "samples_at": [
+    null,
+    100,
+    100
+  ],
+  "read_at": [
+    10,
+    105,
+    140
+  ],
+  "state": [
+    "WAITING_FIRST",
+    "COLLECTING",
+    "COLLECTING"
+  ],
+  "task_state": [
+    "RUNNING",
+    "RUNNING",
+    "RUNNING"
+  ],
+  "window_s": 30
+}

@@ -1,0 +1,206 @@
+[
+  {
+    "manual_page": 2,
+    "title": "登录与退出",
+    "route": "登录页；右上角账户菜单",
+    "image": "screenshots/01-login.png"
+  },
+  {
+    "manual_page": 3,
+    "title": "工作台：从这里开始讲",
+    "route": "左侧“工作台” → #dashboard",
+    "image": "screenshots/02-dashboard.png"
+  },
+  {
+    "manual_page": 4,
+    "title": "综合监控：找设备与当前任务",
+    "route": "左侧“综合监控” → #monitor",
+    "image": "screenshots/03-monitor.png"
+  },
+  {
+    "manual_page": 5,
+    "title": "检测任务：查询与选任务",
+    "route": "左侧“检测任务” → #tasks",
+    "image": "screenshots/07-tasks.png"
+  },
+  {
+    "manual_page": 6,
+    "title": "新建检测任务：填写示例",
+    "route": "检测任务 → “新建检测任务”",
+    "image": "screenshots/37-task-create.png"
+  },
+  {
+    "manual_page": 7,
+    "title": "任务详情：开始、采集与回查",
+    "route": "任务列表 → 任务编号；示例 T20261009001",
+    "image": "screenshots/28-collect.png"
+  },
+  {
+    "manual_page": 8,
+    "title": "结束检测：保留真实演示进度",
+    "route": "检测任务详情 → “结束检测”",
+    "image": "screenshots/35-end-dialog.png"
+  },
+  {
+    "manual_page": 9,
+    "title": "金属屏蔽搭盖率：展示核心检测",
+    "route": "检测中心 → 金属屏蔽搭盖率检测",
+    "image": "screenshots/04-dg.png"
+  },
+  {
+    "manual_page": 10,
+    "title": "原始记录抽屉：点开证据",
+    "route": "检测页明细 → “查看”；历史页同样可用",
+    "image": "screenshots/30-record-drawer.png"
+  },
+  {
+    "manual_page": 11,
+    "title": "铜丝间隙：讲清单位与统计口径",
+    "route": "检测中心 → 铜丝屏蔽相邻铜丝间隙检测",
+    "image": "screenshots/05-jx.png"
+  },
+  {
+    "manual_page": 12,
+    "title": "不圆度：区分结果与辅助外径",
+    "route": "检测中心 → 电缆不圆度检测",
+    "image": "screenshots/06-by.png"
+  },
+  {
+    "manual_page": 13,
+    "title": "报警列表：找到需要处理的事件",
+    "route": "左侧“报警事件” → #alarms",
+    "image": "screenshots/13-alarms.png"
+  },
+  {
+    "manual_page": 14,
+    "title": "报警详情：先核实再处置",
+    "route": "报警事件 → AL20261009001",
+    "image": "screenshots/14-alarm.png"
+  },
+  {
+    "manual_page": 15,
+    "title": "报警处置：保存并读回结果",
+    "route": "报警详情 → “复核与处置”",
+    "image": "screenshots/31-alarm-form.png"
+  },
+  {
+    "manual_page": 16,
+    "title": "历史检测数据：筛选与导出",
+    "route": "历史与数据追溯 → 历史检测数据",
+    "image": "screenshots/33-history-filtered.png"
+  },
+  {
+    "manual_page": 17,
+    "title": "盘号追溯：把同一盘串起来",
+    "route": "历史与数据追溯 → 盘号追溯详情",
+    "image": "screenshots/11-trace.png"
+  },
+  {
+    "manual_page": 18,
+    "title": "数据导入：先校验再保存",
+    "route": "历史与数据追溯 → 数据导入与补录",
+    "image": "screenshots/12-import.png"
+  },
+  {
+    "manual_page": 19,
+    "title": "人工补录：可直接照填的样例",
+    "route": "数据导入与补录 → “新增一条补录”",
+    "image": "screenshots/40-import-form.png"
+  },
+  {
+    "manual_page": 20,
+    "title": "补录预览：最后一步才保存",
+    "route": "人工补录或CSV校验 → 导入校验预览",
+    "image": "screenshots/41-import-preview.png"
+  },
+  {
+    "manual_page": 21,
+    "title": "质量统计分析：按项目解释数据",
+    "route": "分析与质量报告 → 质量统计分析",
+    "image": "screenshots/15-analytics.png"
+  },
+  {
+    "manual_page": 22,
+    "title": "质量报告管理：选择任务生成",
+    "route": "分析与质量报告 → 质量报告管理",
+    "image": "screenshots/16-reports.png"
+  },
+  {
+    "manual_page": 23,
+    "title": "报告预览与导出：检查快照",
+    "route": "报告列表 → 预览 / 导出；或任务 → 生成最终报告",
+    "image": "screenshots/36-final-report.png"
+  },
+  {
+    "manual_page": 24,
+    "title": "同步监控：平台接收与MES分开看",
+    "route": "设备与接口 → 同步监控",
+    "image": "screenshots/42-sync-pending.png"
+  },
+  {
+    "manual_page": 25,
+    "title": "MES故障演示：恢复后才重试",
+    "route": "系统设置与运行状态 → MES同步失败；再到同步监控",
+    "image": "screenshots/43-sync-failure.png"
+  },
+  {
+    "manual_page": 26,
+    "title": "系统设置：场景与演示准备",
+    "route": "系统管理 → 系统设置与运行状态",
+    "image": "screenshots/27-settings.png"
+  },
+  {
+    "manual_page": 27,
+    "title": "产品规格档案：配置可选检测项",
+    "route": "左侧“产品规格档案” → #specs",
+    "image": "screenshots/09-specs.png"
+  },
+  {
+    "manual_page": 28,
+    "title": "三项检测指标配置：只改显示",
+    "route": "质量配置 → 三项检测指标配置",
+    "image": "screenshots/18-metrics.png"
+  },
+  {
+    "manual_page": 29,
+    "title": "配方与判定规则：保留旧版本",
+    "route": "质量配置 → 配方与判定规则",
+    "image": "screenshots/19-recipes.png"
+  },
+  {
+    "manual_page": 30,
+    "title": "报告模板：只影响新生成报告",
+    "route": "质量配置 → 报告模板配置",
+    "image": "screenshots/20-templates.png"
+  },
+  {
+    "manual_page": 31,
+    "title": "设备档案：核对设备身份",
+    "route": "设备与接口 → 设备档案",
+    "image": "screenshots/21-devices.png"
+  },
+  {
+    "manual_page": 32,
+    "title": "数据接入配置：本地自检入口",
+    "route": "设备与接口 → 数据接入配置",
+    "image": "screenshots/22-connections.png"
+  },
+  {
+    "manual_page": 33,
+    "title": "MES接口配置：核对配置层",
+    "route": "设备与接口 → MES接口配置",
+    "image": "screenshots/23-mes.png"
+  },
+  {
+    "manual_page": 34,
+    "title": "用户角色与权限：切换演示身份",
+    "route": "系统管理 → 用户角色与权限",
+    "image": "screenshots/25-users.png"
+  },
+  {
+    "manual_page": 35,
+    "title": "操作审计：回看刚才做了什么",
+    "route": "系统管理 → 操作审计",
+    "image": "screenshots/48-audit-filtered.png"
+  }
+]

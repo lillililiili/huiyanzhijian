@@ -1,0 +1,93 @@
+{
+  "viewer": {
+    "can_read": true,
+    "factory": "TRAIN"
+  },
+  "archive": [
+    {
+      "report_no": "RPT-TRAIN-01",
+      "factory": "TRAIN",
+      "order": "WO-TRAIN-01",
+      "spool": "SPL-TRAIN-01",
+      "task_ids": [
+        "TSK-TRAIN-01"
+      ],
+      "total": 3,
+      "counts": {
+        "PASS": 2,
+        "FAIL": 1
+      },
+      "issue_record_ids": [
+        "REC-TRAIN-03"
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "TSK-TRAIN-01",
+      "order": "WO-TRAIN-01",
+      "spool": "SPL-TRAIN-01",
+      "factory": "TRAIN",
+      "metric": "WIRE_GAP",
+      "rule": "LE",
+      "limit_mm": "3.00",
+      "device_order": "ODM-TRAIN-01"
+    },
+    {
+      "task_id": "TSK-TRAIN-02",
+      "order": "WO-TRAIN-02",
+      "spool": "SPL-TRAIN-02",
+      "factory": "TRAIN",
+      "metric": "WIRE_GAP",
+      "rule": "LE",
+      "limit_mm": "3.00",
+      "device_order": "ODM-TRAIN-02"
+    }
+  ],
+  "history": [
+    {
+      "task_id": "TSK-TRAIN-01",
+      "order": "WO-TRAIN-01",
+      "spool": "SPL-TRAIN-01",
+      "metric": "WIRE_GAP",
+      "factory": "TRAIN",
+      "record_id": "REC-TRAIN-01",
+      "value_mm": "2.50",
+      "unit": "mm",
+      "result": "PASS"
+    },
+    {
+      "task_id": "TSK-TRAIN-01",
+      "order": "WO-TRAIN-01",
+      "spool": "SPL-TRAIN-01",
+      "metric": "WIRE_GAP",
+      "factory": "TRAIN",
+      "record_id": "REC-TRAIN-02",
+      "value_mm": "3.00",
+      "unit": "mm",
+      "result": "PASS"
+    },
+    {
+      "task_id": "TSK-TRAIN-01",
+      "order": "WO-TRAIN-01",
+      "spool": "SPL-TRAIN-01",
+      "metric": "WIRE_GAP",
+      "factory": "TRAIN",
+      "record_id": "REC-TRAIN-03",
+      "value_mm": "3.50",
+      "unit": "mm",
+      "result": "FAIL"
+    },
+    {
+      "task_id": "TSK-TRAIN-02",
+      "order": "WO-TRAIN-02",
+      "spool": "SPL-TRAIN-02",
+      "metric": "WIRE_GAP",
+      "factory": "TRAIN",
+      "record_id": "REC-TRAIN-04",
+      "value_mm": "3.50",
+      "unit": "mm",
+      "result": "FAIL"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "history": [
+    "PENDING",
+    "PROCESSING",
+    "HANDLED",
+    "PROCESSING",
+    "HANDLED",
+    "VERIFIED_CLOSED"
+  ],
+  "drawer": [
+    "PENDING",
+    "PROCESSING",
+    "HANDLED",
+    "HANDLED",
+    "HANDLED",
+    "VERIFIED_CLOSED"
+  ],
+  "actors": [
+    "监造",
+    "操作",
+    "操作",
+    "复核",
+    "操作",
+    "复核"
+  ],
+  "event_ids": [
+    "A",
+    "A",
+    "A",
+    "A",
+    "A",
+    "A"
+  ],
+  "after_reload": "VERIFIED_CLOSED"
+}

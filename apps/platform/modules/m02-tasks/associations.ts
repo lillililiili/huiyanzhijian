@@ -5,7 +5,7 @@ import {object,idField,textField,requireValue} from '../../infrastructure/errors
 import {IdentityApi,type Actor,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi} from '../m03-rules/api';
-import {TaskApi} from './api';
+import {TaskApi,woEnvIncompatibleSql,assertWorkOrderEnvCompatible,assertSpoolGroupEnvCompatible} from './api';
 
 /** Changes business ownership only; capture bindings and measurement facts keep their identity. */
 export class TaskAssociations {
@@ -34,14 +34,16 @@ export class TaskAssociations {
    const pending=(await db.query('SELECT 1 FROM m02.production_encounter WHERE task_id=$1 AND exit_payload IS NULL',[task.acquisition_source_task_id||id])).rowCount;
    requireValue(!pending,'TASK_ENCOUNTER_OPEN','此任务尚未收到出料事件，请先完成过料闭环',409);
    requireValue(b.target_spool_id!==task.spool_id,'TASK_ASSOCIATION_UNCHANGED','目标与当前盘相同',422);
-   const contexts=(await db.query('SELECT s.id AS spool_id,s.spool_code,s.work_order_id,s.version AS spool_version,s.canonical_spool_id,w.external_code,s.specification_id FROM m02.cable_spool s JOIN m02.work_order w ON w.id=s.work_order_id WHERE s.factory_id=$1 AND s.id=ANY($2::text[])',[ctx.actor.factory,[task.spool_id,b.target_spool_id]])).rows;
-   const before=contexts.find(s=>s.spool_id===task.spool_id),after=contexts.find(s=>s.spool_id===b.target_spool_id);
-   requireValue(after,'RESOURCE_NOT_FOUND','目标盘不存在或无权访问',404);
-   requireValue(String(after.spool_version)===b.target_spool_version,'RESOURCE_VERSION_MISMATCH','目标盘已变化，请刷新后重新核对',412);
-   requireValue(!after.canonical_spool_id,'SPOOL_GROUPED','请选择归并后的主盘',409);
-   requireValue(after.specification_id===task.specification_id,'TASK_BINDING_INVALID','目标盘与任务规格不一致',422);
-   const mixed=(await db.query('SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND spool_id IN(SELECT id FROM m02.cable_spool WHERE id=$2 OR canonical_spool_id=$2) AND data_environment<>$3 LIMIT 1',[ctx.actor.factory,after.spool_id,task.data_environment])).rowCount;
-   requireValue(!mixed,'SOURCE_NOT_ALLOWED','目标盘不能混合不同数据来源的任务',403);
+   const contexts=(await db.query('SELECT s.id AS spool_id,s.spool_code,s.work_order_id,s.version AS spool_version,s.canonical_spool_id,w.external_code,w.source_system AS wo_source_system,s.specification_id FROM m02.cable_spool s JOIN m02.work_order w ON w.id=s.work_order_id WHERE s.factory_id=$1 AND s.id=ANY($2::text[])',[ctx.actor.factory,[task.spool_id,b.target_spool_id]])).rows;
+   const beforeRaw=contexts.find(s=>s.spool_id===task.spool_id),afterRaw=contexts.find(s=>s.spool_id===b.target_spool_id);
+   requireValue(afterRaw,'RESOURCE_NOT_FOUND','目标盘不存在或无权访问',404);
+   requireValue(String(afterRaw.spool_version)===b.target_spool_version,'RESOURCE_VERSION_MISMATCH','目标盘已变化，请刷新后重新核对',412);
+   requireValue(!afterRaw.canonical_spool_id,'SPOOL_GROUPED','请选择归并后的主盘',409);
+   requireValue(afterRaw.specification_id===task.specification_id,'TASK_BINDING_INVALID','目标盘与任务规格不一致',422);
+   await assertWorkOrderEnvCompatible(db,ctx.actor.factory,afterRaw.work_order_id,String(afterRaw.wo_source_system||''),task.data_environment);
+   await assertSpoolGroupEnvCompatible(db,ctx.actor.factory,afterRaw.spool_id,task.data_environment);
+   const {wo_source_system:_bws,...before}=beforeRaw||{};
+   const {wo_source_system:_aws,...after}=afterRaw;
    const partners=(await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$2) ORDER BY id FOR UPDATE',[ctx.actor.factory,task.acquisition_source_task_id||task.id])).rows;
    requireValue(partners.every(t=>['CREATED','ENDED'].includes(t.state)),'TASK_STATE_CONFLICT','同步采集的两项任务须均处于待开始或已结束状态',409);
    const changes=[];
@@ -59,8 +61,9 @@ export class TaskAssociations {
  async updateProductionInfo(ctx:Context,id:string,b:any,key:string,version:string){
   requireValue(this.catalog&&this.rules,'DEPENDENCY_UNAVAILABLE','目录或规则服务未就绪',503);
   idField(id);
-  object(b,['work_order_code','spool_code','specification_id','reason'],['planned_length_m']);
+  object(b,['work_order_code','spool_code','specification_id','reason'],['planned_length_m','correct_task_order']);
   textField(b.work_order_code,128);textField(b.spool_code,128);idField(b.specification_id);textField(b.reason,1000);
+  const explicitOrderCorrection=b.correct_task_order===true;
   const workOrderCode=b.work_order_code.trim(),spoolCode=b.spool_code.trim(),reason=b.reason.trim();
   const plannedRaw=b.planned_length_m===undefined||b.planned_length_m===null||String(b.planned_length_m).trim()===''?null:String(b.planned_length_m).trim();
   if(plannedRaw!==null){
@@ -68,7 +71,7 @@ export class TaskAssociations {
   }
   requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);
 
-  return this.tasks.command(ctx,key,{action:'task-production-info',id,b:{workOrderCode,spoolCode,specification_id:b.specification_id,planned_length_m:plannedRaw,reason},version},async db=>{
+  return this.tasks.command(ctx,key,{action:'task-production-info',id,b:{workOrderCode,spoolCode,specification_id:b.specification_id,planned_length_m:plannedRaw,reason, ...(explicitOrderCorrection?{correct_task_order:true}:{})},version},async db=>{
    const factory=ctx.actor.factory;
    await lock(db,'production:'+factory);
    const task=(await db.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2 FOR UPDATE',[id,factory])).rows[0];
@@ -91,10 +94,22 @@ export class TaskAssociations {
    )).rows[0];
 
    let targetWo=(await db.query(
-    `SELECT * FROM m02.work_order WHERE factory_id=$1 AND external_code=$2 ORDER BY (id=$3) DESC,(source_system='PLATFORM') DESC,created_at DESC LIMIT 1 FOR UPDATE`,
-    [factory,workOrderCode,task.work_order_id]
+    `SELECT * FROM m02.work_order w WHERE w.factory_id=$1 AND w.external_code=$2
+     AND NOT EXISTS (SELECT 1 FROM m02.inspection_task tx WHERE tx.factory_id=$1 AND (tx.work_order_id=w.id OR tx.original_work_order_id=w.id) AND tx.data_environment<>$4)
+     AND NOT EXISTS (SELECT 1 FROM m02.material_identity mi JOIN m02.cable_spool cs ON cs.id=mi.spool_id WHERE mi.factory_id=$1 AND cs.work_order_id=w.id AND mi.data_environment<>$4)
+     AND NOT ${woEnvIncompatibleSql('$4','w')}
+     ORDER BY (w.id=$3) DESC,(w.source_system='PLATFORM') DESC,w.created_at DESC LIMIT 1 FOR UPDATE`,
+    [factory,workOrderCode,task.work_order_id,task.data_environment]
    )).rows[0];
    if(!targetWo){
+    const conflictingWo=(await db.query(
+     `SELECT 1 FROM m02.work_order w WHERE w.factory_id=$1 AND w.external_code=$2
+      AND (EXISTS (SELECT 1 FROM m02.inspection_task tx WHERE tx.factory_id=$1 AND (tx.work_order_id=w.id OR tx.original_work_order_id=w.id) AND tx.data_environment<>$3)
+           OR EXISTS (SELECT 1 FROM m02.material_identity mi JOIN m02.cable_spool cs ON cs.id=mi.spool_id WHERE mi.factory_id=$1 AND cs.work_order_id=w.id AND mi.data_environment<>$3)
+           OR ${woEnvIncompatibleSql('$3','w')}) LIMIT 1`,
+     [factory,workOrderCode,task.data_environment]
+    )).rowCount;
+    requireValue(!conflictingWo,'SOURCE_NOT_ALLOWED','目标工单已关联其他数据来源的任务，不能跨来源混用',403);
     targetWo=(await db.query(
      `INSERT INTO m02.work_order(id,factory_id,source_system,external_code,specification_id,specification_ids) VALUES($1,$2,'PLATFORM',$3,$4,$5) RETURNING *`,
      [randomUUID(),factory,workOrderCode,spec.id,[spec.id]]
@@ -107,8 +122,11 @@ export class TaskAssociations {
    }
 
    const otherTaskOnSpool=(await db.query(
-    'SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=$2 AND NOT(id=ANY($3::text[])) LIMIT 1',
-    [factory,task.spool_id,partnerIds]
+    `SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND (spool_id=$2 OR original_spool_id=$2) AND NOT(id=ANY($3::text[]))
+     UNION ALL
+     SELECT 1 FROM m02.material_identity WHERE factory_id=$1 AND spool_id=$2 AND data_environment<>$4
+     LIMIT 1`,
+    [factory,task.spool_id,partnerIds,task.data_environment]
    )).rowCount;
 
    let targetSpool=(await db.query(
@@ -118,11 +136,7 @@ export class TaskAssociations {
 
    if(targetSpool){
     requireValue(!targetSpool.canonical_spool_id,'SPOOL_GROUPED','目标盘已被归并，请填写主盘号',409);
-    const mixed=(await db.query(
-     'SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND spool_id=$2 AND data_environment<>$3 LIMIT 1',
-     [factory,targetSpool.id,task.data_environment]
-    )).rowCount;
-    requireValue(!mixed,'SOURCE_NOT_ALLOWED','目标盘不能混合不同数据来源的任务',403);
+    await assertSpoolGroupEnvCompatible(db,factory,targetSpool.id,task.data_environment);
     if(targetSpool.id===task.spool_id&&!otherTaskOnSpool&&targetSpool.specification_id!==spec.id){
      targetSpool=(await db.query('UPDATE m02.cable_spool SET specification_id=$2,version=version+1 WHERE id=$1 RETURNING *',[targetSpool.id,spec.id])).rows[0];
     }else{
@@ -147,6 +161,7 @@ export class TaskAssociations {
     external_code:targetWo.external_code,
     specification_id:spec.id,
     planned_length_m:plannedRaw,
+    ...(explicitOrderCorrection?{task_order_corrected:true}:{}),
    };
 
    const changes=[];

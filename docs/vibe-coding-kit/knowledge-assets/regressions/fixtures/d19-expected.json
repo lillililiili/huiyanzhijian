@@ -1,0 +1,502 @@
+[
+  {
+    "record_id": "LOW-01",
+    "value_mm": "2.8400000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "LOW-02",
+    "value_mm": "2.8400000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "LOW-03",
+    "value_mm": "2.8400000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "LOW-04",
+    "value_mm": "2.8400000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "LOW-05",
+    "value_mm": "2.8400000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "LOW-06",
+    "value_mm": "2.8400000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "LOW-07",
+    "value_mm": "2.8400000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "LOW-08",
+    "value_mm": "2.8400000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "LOW-09",
+    "value_mm": "2.8400000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "LOW-10",
+    "value_mm": "2.8400000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "LOW-11",
+    "value_mm": "2.8400000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "LOW-12",
+    "value_mm": "2.8400000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "LOW-13",
+    "value_mm": "2.8400000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "LOW-14",
+    "value_mm": "2.8400000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "LOW-15",
+    "value_mm": "2.8400000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "EQ-01",
+    "value_mm": "2.8500000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "EQ-02",
+    "value_mm": "2.8500000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "EQ-03",
+    "value_mm": "2.8500000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "EQ-04",
+    "value_mm": "2.8500000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "EQ-05",
+    "value_mm": "2.8500000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "EQ-06",
+    "value_mm": "2.8500000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "EQ-07",
+    "value_mm": "2.8500000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "EQ-08",
+    "value_mm": "2.8500000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "EQ-09",
+    "value_mm": "2.8500000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "EQ-10",
+    "value_mm": "2.8500000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "EQ-11",
+    "value_mm": "2.8500000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "EQ-12",
+    "value_mm": "2.8500000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "EQ-13",
+    "value_mm": "2.8500000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "EQ-14",
+    "value_mm": "2.8500000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "EQ-15",
+    "value_mm": "2.8500000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "HIGH-01",
+    "value_mm": "2.8600000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "HIGH-02",
+    "value_mm": "2.8600000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "HIGH-03",
+    "value_mm": "2.8600000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "HIGH-04",
+    "value_mm": "2.8600000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "HIGH-05",
+    "value_mm": "2.8600000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "HIGH-06",
+    "value_mm": "2.8600000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "HIGH-07",
+    "value_mm": "2.8600000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "HIGH-08",
+    "value_mm": "2.8600000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "HIGH-09",
+    "value_mm": "2.8600000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "HIGH-10",
+    "value_mm": "2.8600000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "HIGH-11",
+    "value_mm": "2.8600000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "HIGH-12",
+    "value_mm": "2.8600000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "HIGH-13",
+    "value_mm": "2.8600000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "HIGH-14",
+    "value_mm": "2.8600000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "HIGH-15",
+    "value_mm": "2.8600000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "ZERO-01",
+    "value_mm": "0.0000000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "ZERO-02",
+    "value_mm": "0.0000000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "ZERO-03",
+    "value_mm": "0.0000000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "ZERO-04",
+    "value_mm": "0.0000000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "ZERO-05",
+    "value_mm": "0.0000000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "ZERO-06",
+    "value_mm": "0.0000000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "ZERO-07",
+    "value_mm": "0.0000000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "ZERO-08",
+    "value_mm": "0.0000000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "ZERO-09",
+    "value_mm": "0.0000000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "ZERO-10",
+    "value_mm": "0.0000000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "ZERO-11",
+    "value_mm": "0.0000000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "ZERO-12",
+    "value_mm": "0.0000000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "ZERO-13",
+    "value_mm": "0.0000000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "ZERO-14",
+    "value_mm": "0.0000000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "ZERO-15",
+    "value_mm": "0.0000000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "NEG-01",
+    "value_mm": "-0.0100000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "NEG-02",
+    "value_mm": "-0.0100000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "NEG-03",
+    "value_mm": "-0.0100000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "NEG-04",
+    "value_mm": "-0.0100000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "NEG-05",
+    "value_mm": "-0.0100000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "NEG-06",
+    "value_mm": "-0.0100000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "NEG-07",
+    "value_mm": "-0.0100000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "NEG-08",
+    "value_mm": "-0.0100000000",
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "NEG-09",
+    "value_mm": "-0.0100000000",
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "NEG-10",
+    "value_mm": "-0.0100000000",
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "NEG-11",
+    "value_mm": "-0.0100000000",
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "NEG-12",
+    "value_mm": "-0.0100000000",
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "NEG-13",
+    "value_mm": "-0.0100000000",
+    "note": "普通说明"
+  },
+  {
+    "record_id": "NEG-14",
+    "value_mm": "-0.0100000000",
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "NEG-15",
+    "value_mm": "-0.0100000000",
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "PART-01",
+    "value_mm": null,
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "PART-02",
+    "value_mm": null,
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "PART-03",
+    "value_mm": null,
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "PART-04",
+    "value_mm": null,
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "PART-05",
+    "value_mm": null,
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "PART-06",
+    "value_mm": null,
+    "note": "普通说明"
+  },
+  {
+    "record_id": "PART-07",
+    "value_mm": null,
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "PART-08",
+    "value_mm": null,
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "PART-09",
+    "value_mm": null,
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "PART-10",
+    "value_mm": null,
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "PART-11",
+    "value_mm": null,
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "PART-12",
+    "value_mm": null,
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "PART-13",
+    "value_mm": null,
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "PART-14",
+    "value_mm": null,
+    "note": "普通说明"
+  },
+  {
+    "record_id": "PART-15",
+    "value_mm": null,
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "PART-16",
+    "value_mm": null,
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "PART-17",
+    "value_mm": null,
+    "note": "多行\n说明"
+  },
+  {
+    "record_id": "PART-18",
+    "value_mm": null,
+    "note": "=培训注记"
+  },
+  {
+    "record_id": "PART-19",
+    "value_mm": null,
+    "note": "+培训注记"
+  },
+  {
+    "record_id": "PART-20",
+    "value_mm": null,
+    "note": "-培训注记"
+  },
+  {
+    "record_id": "PART-21",
+    "value_mm": null,
+    "note": "@培训注记"
+  },
+  {
+    "record_id": "PART-22",
+    "value_mm": null,
+    "note": "普通说明"
+  },
+  {
+    "record_id": "PART-23",
+    "value_mm": null,
+    "note": "说明,含逗号"
+  },
+  {
+    "record_id": "PART-24",
+    "value_mm": null,
+    "note": "用\"双引号\""
+  },
+  {
+    "record_id": "PART-25",
+    "value_mm": null,
+    "note": "多行\n说明"
+  }
+]

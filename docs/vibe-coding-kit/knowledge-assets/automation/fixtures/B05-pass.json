@@ -1,0 +1,42 @@
+{
+  "instance": "training-A",
+  "environment": "training",
+  "version": "v1.0.0",
+  "services": [
+    {
+      "name": "web",
+      "version": "v1.0.0",
+      "port": 16401,
+      "owner": "training-A",
+      "ready": true
+    },
+    {
+      "name": "admin",
+      "version": "v1.0.0",
+      "port": 16402,
+      "owner": "training-A",
+      "ready": true
+    },
+    {
+      "name": "api",
+      "version": "v1.0.0",
+      "port": 16403,
+      "owner": "training-A",
+      "ready": true
+    },
+    {
+      "name": "postgres",
+      "version": "v1.0.0",
+      "port": 16404,
+      "owner": "training-A",
+      "ready": true
+    },
+    {
+      "name": "timeseries",
+      "version": "v1.0.0",
+      "port": 16405,
+      "owner": "training-A",
+      "ready": true
+    }
+  ]
+}

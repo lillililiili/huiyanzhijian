@@ -311,3 +311,37 @@
   .filters .field input[type="datetime-local"],
   .filters .field input[type="datetime-local"][step="0.001"]{width:100%;min-width:0}
 }
+
+
+/* SHOP03: 现场意外简明人话提醒条 */
+.shopfloor-alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 11px 16px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.shopfloor-alert-bar.is-danger {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #7f1d1d;
+}
+.shopfloor-alert-bar.is-info {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+.shopfloor-alert-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}

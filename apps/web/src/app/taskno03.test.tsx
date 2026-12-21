@@ -59,8 +59,8 @@ describe("TASKNO03 报告结论一事一说", () => {
   });
 
   it("有未判定时说清已判定几条、未判定几条", () => {
-    expect(conclusion({ ...base, totals: totals(8, 0, 2) })).toBe("共 10 条记录（1 个任务单）。已判定 8 条，全部符合。未判定 2 条。");
-    expect(conclusion({ ...base, totals: totals(8, 0, 1, 1) })).toBe("共 10 条记录（1 个任务单）。已判定 8 条，全部符合。未判定 2 条。");
+    expect(conclusion({ ...base, totals: totals(8, 0, 2) })).toBe("共 10 条记录（1 个任务单）。已判定 8 条均符合，未判定 2 条。");
+    expect(conclusion({ ...base, totals: totals(8, 0, 1, 1) })).toBe("共 10 条记录（1 个任务单）。已判定 8 条均符合，未判定 2 条。");
   });
 
   it("有超限、全部未判定、无记录三种写法不变", () => {

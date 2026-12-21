@@ -53,7 +53,7 @@ function applyNavVisibility(mobile: boolean, open: boolean) {
   document.body.classList.toggle("nav-open", mobile && open);
 }
 
-export function AppShell({ store, session, state, parsed, children, onLogout, connectionLabel, alarmsAvailable = false, application }: { store?: InspectionStore; session: SessionUser; state: { alarms?: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; connectionLabel?:string; alarmsAvailable?:boolean; application?: "business" | "admin" }) {
+export function AppShell({ store, session, state, parsed, children, onLogout, connectionLabel, alarmsAvailable = false, openAlarmCount, application }: { store?: InspectionStore; session: SessionUser; state: { alarms?: AppState["alarms"]; settings: Partial<AppState["settings"]> }; parsed: ParsedHash; children?: ReactNode; onLogout?: () => Promise<void>; connectionLabel?:string; alarmsAvailable?:boolean; openAlarmCount?:number; application?: "business" | "admin" }) {
   const [mobile, setMobile] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -242,10 +242,11 @@ export function AppShell({ store, session, state, parsed, children, onLogout, co
             if (entry.type === "link") {
               if(entry.route==="workorders"&&!onLogout)return null;
               const active = application === "business" ? businessLinkActive(entry.route, parsed.route) : linkActive(entry.route, parsed.route);
+              const navAlarmBadgeCount = typeof openAlarmCount === "number" ? openAlarmCount : (state.alarms?.length ?? 0);
               return (
                 <HashLink key={entry.route} route={entry.route} className={active ? "nav-item active" : "nav-item"}>
                   <Icon name={entry.icon} />
-                  <span>{entry.label}</span>{entry.route === "alarms" && alarmsAvailable && Boolean(state.alarms?.length) && <small className="ux-nav-status" style={{ background: "#fee2e2", color: "#b91c1c", fontWeight: 600 }}>{state.alarms!.length}</small>}{application === "business" && pendingBusinessRoutes.has(entry.route) && <small className="ux-nav-status">待开放</small>}
+                  <span>{entry.label}</span>{entry.route === "alarms" && alarmsAvailable && navAlarmBadgeCount > 0 && <small className="ux-nav-status" style={{ background: "#fee2e2", color: "#b91c1c", fontWeight: 600 }}>{navAlarmBadgeCount}</small>}{application === "business" && pendingBusinessRoutes.has(entry.route) && <small className="ux-nav-status">待开放</small>}
                 </HashLink>
               );
             }

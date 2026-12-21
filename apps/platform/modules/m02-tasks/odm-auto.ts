@@ -4,7 +4,7 @@ import {parseModelDims} from './cable-model';
 import {inspectLegacyExtDispatchRow,readSimDispatchOrderState} from './sim-dispatch-own';
 import {transaction,lock} from '../../infrastructure/db';
 import {digest,instantMicros} from '../../infrastructure/canonical';
-import {object,idField,requireValue} from '../../infrastructure/errors';
+import {ApiError,object,idField,requireValue} from '../../infrastructure/errors';
 import {validate} from '../../infrastructure/schema';
 import {IdentityApi,deviceScope,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
@@ -214,6 +214,9 @@ export class OdmAutoBinding {
   const factory=ctx.actor.factory;
   const isDeviceDrivenWireGap=device.metric_code==='WIRE_GAP';
   const dispatch=await this.resolveIncomingDispatch(db,factory,device,lineId);
+  if(!dispatch&&device.metric_code==='WIRE_GAP'&&lineId==='1'){
+   throw new ApiError(422,'ODM_DEFAULT_LINE_UNASSIGNED','设备上报默认固定产线号1且未匹配派工或预建任务单，请录入任务单号');
+  }
   const defaults=await this.resolveDefaults(db,factory,device);
   const specMatched=Boolean(dispatch?.specId);
   const specId=specMatched?dispatch!.specId!:defaults.specId;
@@ -399,6 +402,7 @@ export class OdmAutoBinding {
    odm_auto_discovered:true,
    odm_line_id:lineId,
    specification_pending:specificationPending,
+   specification_source:specMatched?'DISPATCH_MATCHED':'PLACEHOLDER_UNSPECIFIED',
   };
   const inserted=(await db.query(
    `INSERT INTO m02.inspection_task(
@@ -435,8 +439,11 @@ export class OdmAutoBinding {
 
  async bind(ctx:Context,deviceId:string,b:any){
   deviceScope(ctx.actor,deviceId);
-  object(b,['connection_id','line_id'],['first_sample_time','last_sample_time','capture_session_id','process_width_mm']);
+  object(b,['connection_id','line_id'],['first_sample_time','last_sample_time','capture_session_id','process_width_mm','allowed_running_task_ids']);
   idField(b.connection_id);
+  const allowedRunningIds:Set<string>|null=Array.isArray(b.allowed_running_task_ids)
+   ?new Set(b.allowed_running_task_ids.filter((x:any)=>typeof x==='string'&&x.trim()).map((x:string)=>x.trim()))
+   :null;
   let processWidthMm:string|null=null;
   if(b.process_width_mm!==undefined&&b.process_width_mm!==null){
    processWidthMm=normalizeWireGapProcessWidthMm(b.process_width_mm,'mm');
@@ -474,13 +481,32 @@ export class OdmAutoBinding {
    await lock(db,'production:'+factory);
    await lock(db,'device-task:'+deviceId);
 
+   const running=(await db.query(
+    `SELECT t.*,s.spool_code,w.external_code,t.started_at::text AS started_precise,
+            to_char(t.started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_iso,
+            EXISTS(SELECT 1 FROM m02.odm_order_binding o WHERE o.task_id=t.id) AS has_odm_binding
+     FROM m02.inspection_task t
+     JOIN m02.cable_spool s ON s.id=t.spool_id
+     JOIN m02.work_order w ON w.id=t.work_order_id
+     WHERE t.factory_id=$1 AND t.device_id=$2 AND t.state='RUNNING' AND t.acquisition_source_task_id IS NULL
+     FOR UPDATE OF t`,
+    [factory,deviceId]
+   )).rows[0];
+
    // Resolve by the actual sampling interval, not by the time a batch reached the platform.
    // The same line can have multiple independent executions on this device.
    const existing=(await db.query(
     `SELECT o.line_id,o.task_id,o.binding_id,
             t.started_at<=$4::timestamptz AS started,
             t.started_at<=$5::timestamptz AS overlaps_start,
-            t.ended_at<$4::timestamptz AS already_ended,
+            (
+              t.ended_at<$4::timestamptz
+              OR (
+                t.state='ENDED'
+                AND t.ended_at=$4::timestamptz
+                AND COALESCE((SELECT sp.last_sample_at FROM m02.odm_sample_progress sp WHERE sp.task_id=t.id), t.started_at)<$4::timestamptz
+              )
+            ) AS already_ended,
             t.ended_at<$5::timestamptz AS crosses_end,
             t.task_code,t.work_order_id,t.spool_id,t.state,t.started_at,t.ended_at,t.recipe_version_id,t.rule_snapshot,t.data_environment,t.metric_code,
             b.binding_version::text AS binding_version,b.snapshot_hash,b.assignment,
@@ -498,14 +524,26 @@ export class OdmAutoBinding {
     [factory,deviceId,lineId,firstSampleTime,lastSampleTime,device.data_environment]
    )).rows[0];
 
+   // Same-instant A -> B -> A: if existing A is ENDED at exact timestamp T while another task B is already RUNNING at T,
+   // incoming A at T is a new round after B rather than a historical sample of ended A.
+   const sameInstantResumedAfterSwitch=Boolean(
+    existing&&
+    existing.state==='ENDED'&&
+    !existing.already_ended&&
+    running&&
+    running.id!==existing.task_id&&
+    instantMicros(firstSampleTime)>=instantMicros(running.started_iso)
+   );
+   const effectiveAlreadyEnded=Boolean(existing&&(existing.already_ended||sameInstantResumedAfterSwitch));
+
    if(existing){
     requireValue(existing.state==='RUNNING'||existing.state==='ENDED','TASK_STATE_CONFLICT','任务已取消，不能继续接收数据',409);
     requireValue(existing.started||!existing.overlaps_start,'ODM_SPLIT_REQUIRED','采样跨越两次送检，请按时间分批上报',409);
     requireValue(existing.started,'ODM_TIME_CONFLICT','采样时间早于可匹配的送检时段，请核对任务单号和采样时间',409);
-    requireValue(!existing.crosses_end||existing.already_ended,'ODM_SPLIT_REQUIRED','采样跨越两次送检，请按时间分批上报',409);
-    requireValue(!existing.already_ended||b.first_sample_time,'ODM_TIME_REQUIRED','再次送检需要提供采样时间',409);
+    requireValue(!existing.crosses_end||effectiveAlreadyEnded,'ODM_SPLIT_REQUIRED','采样跨越两次送检，请按时间分批上报',409);
+    requireValue(!effectiveAlreadyEnded||b.first_sample_time,'ODM_TIME_REQUIRED','再次送检需要提供采样时间',409);
    }
-   if(existing&&!existing.already_ended){
+   if(existing&&!effectiveAlreadyEnded){
     const historical=existing.state==='ENDED';
     const ack=(await db.query(
      `SELECT capture_session_id,to_char(effective_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_at
@@ -531,6 +569,7 @@ export class OdmAutoBinding {
     if(!historical)await this.advanceSampleTime(db,existing.task_id,lastSampleTime);
     return {
      reused:true,
+     auto_created:false,
      historical,
      device_id:deviceId,
      line_id:lineId,
@@ -559,21 +598,18 @@ export class OdmAutoBinding {
    let parsedBarcode:{id:string;revision:string}|null=null;
    try{parsedBarcode=parseTaskBarcode(lineId);}catch{parsedBarcode=null;}
 
-   const running=(await db.query(
-    `SELECT t.*,s.spool_code,w.external_code,t.started_at::text AS started_precise,
-            EXISTS(SELECT 1 FROM m02.odm_order_binding o WHERE o.task_id=t.id) AS has_odm_binding
-     FROM m02.inspection_task t
-     JOIN m02.cable_spool s ON s.id=t.spool_id
-     JOIN m02.work_order w ON w.id=t.work_order_id
-     WHERE t.factory_id=$1 AND t.device_id=$2 AND t.state='RUNNING' AND t.acquisition_source_task_id IS NULL
-     FOR UPDATE OF t`,
-    [factory,deviceId]
-   )).rows[0];
-
    let targetTask:any=null;
    let endedTaskId:string|null=null;
+   let autoCreatedInThisCall=false;
 
    if(running){
+    if(allowedRunningIds!==null){
+     const runningOdm=(await db.query('SELECT line_id FROM m02.odm_order_binding WHERE factory_id=$1 AND task_id=$2 LIMIT 1',[factory,running.id])).rows[0];
+     const isDrillTask=String(runningOdm?.line_id||running.external_code||'').trim().toUpperCase().startsWith('SIM-DRILL-');
+     if(!isDrillTask&&!allowedRunningIds.has(String(running.id))){
+      throw new ApiError(409,'UNCONFIRMED_RUNNING_TASK_CONFLICT','设备上存在未经确认的运行中任务，已阻止自动接管或收尾');
+     }
+    }
     const matchesRunning=!running.has_odm_binding&&(
      running.spool_code===lineId||
      running.task_code===lineId||
@@ -585,12 +621,15 @@ export class OdmAutoBinding {
     }else{
      const latest=await latestTaskSampleTime(db,factory,running.id);
      const window=(await db.query(`SELECT
-      $2::timestamptz > edge AS after_edge, $3::timestamptz > edge AS ends_after_edge
+      edge,
+      $2::timestamptz >= edge AS at_or_after_edge,
+      $2::timestamptz > edge AS strictly_after_edge,
+      $3::timestamptz >= edge AS ends_at_or_after_edge
       FROM (SELECT greatest($4::timestamptz,$5::timestamptz,
        (SELECT last_sample_at FROM m02.odm_sample_progress WHERE task_id=$1)) AS edge) bounds`,
       [running.id,firstSampleTime,lastSampleTime,running.started_precise,latest])).rows[0];
-     requireValue(window.after_edge||!window.ends_after_edge,'ODM_SPLIT_REQUIRED','采样跨越换单时间，请按时间分批上报',409);
-     requireValue(window.after_edge,'ODM_TIME_CONFLICT','旧采样未匹配到原送检时段，不能切换当前任务',409);
+     requireValue(window.at_or_after_edge||!window.ends_at_or_after_edge,'ODM_SPLIT_REQUIRED','采样跨越换单时间，请按时间分批上报',409);
+     requireValue(window.at_or_after_edge,'ODM_TIME_CONFLICT','旧采样未匹配到原送检时段，不能切换当前任务',409);
      const ended=await this.tasks.transitionInTransaction(
       ctx,
       running.id,
@@ -600,15 +639,19 @@ export class OdmAutoBinding {
       db
      );
      await db.query(
-      `UPDATE m02.inspection_task SET ended_at=GREATEST(started_at,$2::timestamptz-interval '1 microsecond')
+      `UPDATE m02.inspection_task
+       SET ended_at=CASE
+        WHEN $5::boolean THEN GREATEST(started_at,$2::timestamptz-interval '1 microsecond')
+        ELSE GREATEST(started_at,$4::timestamptz)
+       END
        WHERE id=$1 AND factory_id=$3`,
-      [ended.id,firstSampleTime,factory]
+      [ended.id,firstSampleTime,factory,window.edge,Boolean(window.strictly_after_edge)]
      );
      endedTaskId=ended.id;
     }
    }else{
     const closed=await db.query(`SELECT 1 FROM m02.inspection_task t
-     WHERE t.factory_id=$1 AND t.device_id=$2 AND t.state='ENDED' AND t.ended_at>=$3::timestamptz
+     WHERE t.factory_id=$1 AND t.device_id=$2 AND t.state='ENDED' AND t.ended_at>$3::timestamptz
        AND t.data_environment=$4 AND t.acquisition_source_task_id IS NULL LIMIT 1`,
      [factory,deviceId,firstSampleTime,device.data_environment]);
     requireValue(!closed.rowCount,'ODM_TIME_CONFLICT','历史采样未匹配到原送检时段，不能启动新一轮任务',409);
@@ -653,6 +696,7 @@ export class OdmAutoBinding {
 
    if(!targetTask){
     targetTask=await this.createAutoTask(db,ctx,device,lineId,processWidthMm);
+    autoCreatedInThisCall=true;
    }
 
    if(
@@ -700,6 +744,7 @@ export class OdmAutoBinding {
 
    return {
     reused:false,
+    auto_created:autoCreatedInThisCall,
     historical:false,
     device_id:deviceId,
     line_id:lineId,
@@ -727,9 +772,14 @@ export class OdmAutoBinding {
 
  async finishIdle(ctx:Context,deviceId:string,b:any){
   deviceScope(ctx.actor,deviceId);
-  object(b,['connection_id','expected_task_id'],['reason']);
+  object(b,['connection_id','expected_task_id'],['reason','finished_at']);
   idField(b.connection_id);
   idField(b.expected_task_id);
+  if(b.finished_at!==undefined&&b.finished_at!==null)validate('Timestamp',b.finished_at);
+  const explicitFinishedAt=typeof b.finished_at==='string'?b.finished_at:null;
+  if(explicitFinishedAt!==null){
+   requireValue(Date.parse(explicitFinishedAt)<=Date.now()+5000,'ODM_TIME_CONFLICT','收尾时间超前，请核对设备时钟',409);
+  }
   const reason=typeof b.reason==='string'&&b.reason.trim()?b.reason.trim().slice(0,500):'ODM轮询空闲超时自动收尾';
   return transaction(async db=>{
    const factory=ctx.actor.factory;
@@ -745,9 +795,13 @@ export class OdmAutoBinding {
    }
    const ended=await this.tasks.transitionInTransaction(ctx,current.id,'end',{reason},String(current.version),db);
    const latest=await latestTaskSampleTime(db,factory,ended.id);
-   await db.query(`UPDATE m02.inspection_task SET ended_at=GREATEST(ended_at,started_at,$3::timestamptz,
-    (SELECT last_sample_at FROM m02.odm_sample_progress WHERE task_id=$1))
-    WHERE id=$1 AND factory_id=$2`,[ended.id,factory,latest]);
+   await db.query(`UPDATE m02.inspection_task SET ended_at=GREATEST(
+    started_at,
+    COALESCE($4::timestamptz, ended_at),
+    COALESCE($3::timestamptz, started_at),
+    COALESCE((SELECT last_sample_at FROM m02.odm_sample_progress WHERE task_id=$1), started_at)
+   )
+    WHERE id=$1 AND factory_id=$2`,[ended.id,factory,latest,explicitFinishedAt]);
    return {ended:true,task_id:ended.id,state:'ENDED',ended_task_id:ended.id};
   });
  }

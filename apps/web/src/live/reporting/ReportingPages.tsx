@@ -5,6 +5,7 @@ import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
 import {isWireGapOnlyMode} from '../../shared/metricScope';
+import {safeRandomUUID} from '../../shared/uuid';
 import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope,lineIdTooLong,LINE_ID_MAX} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
@@ -15,12 +16,14 @@ const showPagination=(pages:number)=>pages>1||!isWireGapOnlyMode();
 
 function initial(params?:URLSearchParams):ScopeInput{
   const kind=params?.get('kind') as Kind;
+  const allowWo=kind==='WORK_ORDER'&&Boolean(params?.get('order_id'));
+  const resolvedKind=workbenchKinds.includes(kind)||allowWo?kind:'DAILY';
   return {
-    kind:workbenchKinds.includes(kind)?kind:'DAILY',
+    kind:resolvedKind,
     anchor:params?.get('anchor')||today(),
-    order_id:'',
-    line_id:kind==='TASK_ORDER'?params?.get('line_id')||'':'',
-    environment:'',
+    order_id:params?.get('order_id')||'',
+    line_id:resolvedKind==='TASK_ORDER'?params?.get('line_id')||'':'',
+    environment:params?.get('environment')||'',
     presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}
   };
 }
@@ -260,7 +263,7 @@ export function ReportingReports({api,user,params}:Props){
   async function generate(){
     setBusy(true);setError('');
     try{
-      key.current||=crypto.randomUUID();
+      key.current||=safeRandomUUID();
       const r=await api.request<{id:string}>('/reporting/reports:generate',input,{'Idempotency-Key':key.current},undefined,60000);
       location.hash=`report?periodic=${r.id}`;
     }catch(e){
@@ -471,11 +474,12 @@ export const ReportingAnalytics=ReportingReports;
 
 export function ReportingView(props:Props){
   const id=props.params?.get('periodic');
-  return id?<FrozenView api={props.api} id={id}/>:<LegacyReport api={props.api} data={props.data} user={props.user} params={props.params!} refresh={props.refresh!}/>;
+  return id?<FrozenView api={props.api} id={id} user={props.user}/>:<LegacyReport api={props.api} data={props.data} user={props.user} params={props.params!} refresh={props.refresh!}/>;
 }
 
-function FrozenView({api,id}:{api:ApiClient;id:string}){
+function FrozenView({api,id,user}:{api:ApiClient;id:string;user?:Person}){
   const [s,setS]=useState<Snapshot|null>(null),[error,setError]=useState(''),[progress,setProgress]=useState('');
+  const canWrite=!user||user.permissions.includes('reports:write');
   const pageCount=s?planPages(s).length:0;
   useEffect(()=>{
     let live=true;setS(null);
@@ -487,11 +491,48 @@ function FrozenView({api,id}:{api:ApiClient;id:string}){
     setProgress('准备导出…');setError('');
     try{await exportReport(s,format,setProgress);}catch(e){setError((e as Error).message);}finally{setProgress('');}
   }
+  const upd=s?.post_report_updates;
+  const reopenHref=useMemo(()=>{
+    if(!s)return '#reports';
+    const q=new URLSearchParams();
+    q.set('kind',s.scope.kind);
+    if(s.scope.anchor)q.set('anchor',s.scope.anchor);
+    if(s.scope.kind==='TASK_ORDER'&&(s.scope.line_id||s.task_order?.line_id))q.set('line_id',s.scope.line_id||s.task_order?.line_id||'');
+    if(s.scope.order_id)q.set('order_id',s.scope.order_id);
+    if(s.scope.environment)q.set('environment',s.scope.environment);
+    return `#reports?${q.toString()}`;
+  },[s]);
+  const updSummaryText=useMemo(()=>{
+    if(!upd||upd.check_failed||!upd.has_updates)return '';
+    const parts:string[]=[];
+    if(upd.added_records>0){
+      parts.push(`新补入 ${num(upd.added_records,0)} 条记录${upd.added_fail_records>0?`（含超限 ${num(upd.added_fail_records,0)} 条）`:''}`);
+    }
+    if((upd.added_task_count||0)>0)parts.push(`新增 ${num(upd.added_task_count,0)} 轮检测任务`);
+    if((upd.removed_task_count||0)>0)parts.push(`有 ${num(upd.removed_task_count,0)} 轮原任务已作废或改单移出`);
+    if(upd.false_alarm_changed)parts.push('误报复核结论已更新');
+    if(!parts.length)parts.push('检测数据已更新');
+    return `本报告生成后，该范围${parts.join('、')}（旧报告未包含）。原报告保留历史快照${canWrite?'，请核查后重新生成新版报告':''}。`;
+  },[upd,canWrite]);
   return (
     <div className="rp">
       <PageTitle title="质量检测报告" subtitle={s?.report_code||'读取报告快照…'} actions={<><a href="#reports?tab=archived">返回已归档报告</a><Button disabled={!s||!!progress} onClick={()=>void download('png')}>导出拼接长图</Button><Button primary disabled={!s||!!progress} onClick={()=>void download('pdf')}>导出 PDF</Button></>}/>
       {error&&<div className="rp-error" role="alert">{error}</div>}
       {progress&&<p role="status">{progress}</p>}
+      {s&&upd?.check_failed&&(
+        <div className="shopfloor-alert-bar is-warn" role="status">
+          <span>暂时无法核实本报告归档后是否有新增或变更数据，请稍后刷新页面核对。</span>
+        </div>
+      )}
+      {s&&!upd?.check_failed&&upd?.has_updates&&(
+        <div className={`shopfloor-alert-bar ${upd.added_fail_records>0?'is-danger':'is-warn'}`} role="alert">
+          <span>{updSummaryText}</span>
+          <div className="shopfloor-alert-actions">
+            {upd.added_fail_records>0&&<a className="btn" href="#alarms">查看新增超限</a>}
+            {canWrite&&<a className="btn primary" href={reopenHref}>重新统计并出新版</a>}
+          </div>
+        </div>
+      )}
       {s&&(
         <>
           <div className="rp-conclusion">

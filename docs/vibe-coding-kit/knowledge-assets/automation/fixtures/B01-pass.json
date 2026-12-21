@@ -1,0 +1,9 @@
+{
+  "revision": "56f5bf25",
+  "changed": [
+    "tests/backend/canonical.test.ts"
+  ],
+  "allowed": [
+    "tests/backend/"
+  ]
+}

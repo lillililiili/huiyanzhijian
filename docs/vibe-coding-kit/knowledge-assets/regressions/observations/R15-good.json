@@ -1,0 +1,17 @@
+{
+  "master": "A",
+  "child": "B",
+  "top": [
+    "A"
+  ],
+  "members_of_master": [
+    "A",
+    "B"
+  ],
+  "readback": "B",
+  "categories_enabled": 8,
+  "after_retry_members": [
+    "A",
+    "B"
+  ]
+}

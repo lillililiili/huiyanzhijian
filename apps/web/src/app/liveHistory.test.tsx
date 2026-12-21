@@ -163,8 +163,8 @@ test("history display and CSV keep query-time association when the workspace has
  expect(container.textContent).toContain('查询时盘A');await click('导出完整筛选CSV');
  const csv=String(vi.mocked(downloadFile).mock.calls[0][1]);expect(csv).toContain('查询时盘A');expect(csv).not.toMatch(/创建盘|后改盘B|工单A|关联盘号/);
  const [header,values]=csv.replace(/^\uFEFF/,'').split('\r\n');
- expect(header).toBe('"采样时间（北京时间）","任务单号","设备","指标","来源米数(m)","当时线速度(m/min)","实测值","单位","数据有效性","判定结论","判定说明","接收时间（北京时间）","查询截止（北京时间）","记录编号"');
- expect(values.split(',')).toHaveLength(14);
+ expect(header).toBe('"采样时间（北京时间）","任务单号","设备","指标","来源米数(m)","当时线速度(m/min)","实测值","单位","标准间隙上限(mm)","数据有效性","判定结论","判定说明","接收时间（北京时间）","查询截止（北京时间）","记录编号"');
+ expect(values.split(',')).toHaveLength(15);
  expect(values.split(',')[1]).toBe('"查询时盘A"');
 });
 

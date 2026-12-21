@@ -55,15 +55,16 @@ const alarms=new AlarmService(identity);
 const mes=new MesService();
 const qualityReports=new QualityReportService(identity);
 const periodicReports=new PeriodicReports();
-const measurementImport=new MeasurementImportService();
+const measurementImport=new MeasurementImportService(identity);
 async function finalizeEndedTask(factory:string,endedTaskId:string|null|undefined){
  if(!endedTaskId)return;
  const sysActor:Actor={kind:'USER',id:'SYSTEM',factory,permissions:['reports:write','reports:read','task:write','data:read'],devices:[],environment:'SIMULATED'};
  try{
-  const rep=await qualityReports.generateReport(sysActor,{task_id:endedTaskId});
+  const rep=await qualityReports.generateReport(sysActor,{task_id:endedTaskId},`auto-report:${endedTaskId}`);
   await logEvent('AUTO_REPORT_SUCCEEDED','INFO',{module:'M06',context:{task_id:endedTaskId,report_id:rep.id}});
  }catch(err){
-  await logEvent('AUTO_REPORT_FAILED',err instanceof ApiError&&err.status<500?'WARN':'ERROR',{module:'M06',error:err,context:{task_id:endedTaskId}});
+  const skipped=err instanceof ApiError&&err.code==='REPORT_EMPTY';
+  await logEvent(skipped?'AUTO_REPORT_SKIPPED':'AUTO_REPORT_FAILED',skipped?'INFO':(err instanceof ApiError&&err.status<500?'WARN':'ERROR'),{module:'M06',error:err,context:{task_id:endedTaskId}});
  }
  try{
   const mesRes=await mes.enqueueAndDeliver(sysActor,endedTaskId);
@@ -152,6 +153,97 @@ class ApiController{
      else if(path==='/api/v1/simulator/measurement-evaluations'&&method==='POST'){
       allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持此查询',403);
       data=await measurements.simulationEvaluations(actor,b);
+     }
+     else if(path==='/api/v1/simulator/drill-inspect'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持演练核对',403);
+      object(b,['line_ids'],['report_id','device_id']);
+      const lineIds=Array.isArray(b.line_ids)?b.line_ids.map((x:any)=>String(x||'').trim()).filter(Boolean):[];
+      requireValue(lineIds.length<=20&&lineIds.every((id:string)=>id.toUpperCase().startsWith('SIM-DRILL-')),'REQUEST_INVALID','演练核对仅限 SIM-DRILL- 模拟单号');
+      const simUser:Actor={kind:'USER',id:'SIM_DRILL_VERIFIER',factory:actor.factory,permissions:['data:read','task:read','alarms:read','reports:read'],devices:actor.devices,environment:'SIMULATED'};
+      let deviceInfo:any=null;
+      if(typeof b.device_id==='string'&&b.device_id){
+       deviceScope(actor,b.device_id);
+       const d=await catalog.getDevice(actor.factory,b.device_id);
+       requireValue(d.data_environment==='SIMULATED','SOURCE_NOT_ALLOWED','演练核对仅限模拟设备',403);
+       const {runningAll,latestTaskMs}=await transaction(async db=>{
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const [rAll,lMs]=await Promise.all([
+         productionQueries.runningTasks(simUser,db),
+         tasks.latestSimulatedDeviceTimelineMs(simUser,b.device_id,db),
+        ]);
+        return {runningAll:rAll,latestTaskMs:lMs};
+       });
+       const runningOnDevice=runningAll.filter((t:any)=>t.device_id===b.device_id&&t.data_environment==='SIMULATED');
+       deviceInfo={id:d.id,name:d.name,enabled:Boolean(d.enabled),version:String(d.version),latest_task_ms:latestTaskMs,running_tasks:runningOnDevice.map((t:any)=>({id:t.id,task_code:t.task_code,state:t.state,odm_line_id:t.odm_line_id,effective_task_order_no:t.effective_task_order_no}))};
+      }
+      const taskPage=await transaction(async db=>{await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return production.searchInTransaction(simUser,{limit:'100',data_environment:'SIMULATED'},db);});
+      const matchedTasks=(taskPage.items||[]).filter((t:any)=>t.data_environment==='SIMULATED'&&actor.devices.includes(t.device_id)&&(lineIds.includes(String(t.effective_task_order_no||''))||lineIds.includes(String(t.odm_line_id||''))||lineIds.includes(String(t.current_order_code||''))));
+      const taskIds=matchedTasks.map((t:any)=>String(t.id));
+      const mSummary=await measurements.simulationDrillSummary(actor,taskIds);
+      const alarmsByTask:any[]=[];
+      for(const tid of taskIds){
+       const list=await alarms.list(simUser,{task_id:tid,limit:100});
+       for(const a of (list.items||[]))alarmsByTask.push(a);
+      }
+      const reportPreviews:Record<string,any>={};
+      for(const lid of lineIds){
+       try{
+        const todayBjt=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+        const snap=await periodicReports.preview(simUser,{kind:'TASK_ORDER',line_id:lid,anchor:todayBjt,order_id:'',environment:'SIMULATED',presentation:{supplier:'',recipient:'',title:'',trends:false,details:false}});
+        const allAuthorized=(snap.tasks||[]).every((t:any)=>t.data_environment==='SIMULATED'&&actor.devices.includes(t.device_id));
+        if(allAuthorized){
+         reportPreviews[lid]={found:true,totals:snap.totals,task_count:snap.tasks.length,excluded_task_count:snap.excluded_task_count||0,task_ids:snap.tasks.map((t:any)=>t.id)};
+        }else{
+         reportPreviews[lid]={found:false,code:'SOURCE_NOT_ALLOWED',message:'包含超出当前模拟设备范围的任务'};
+        }
+       }catch(err:any){
+        reportPreviews[lid]={found:false,code:err?.code||'NOT_FOUND',message:err?.message||''};
+       }
+      }
+      let archivedReport:any=null;
+      if(typeof b.report_id==='string'&&/^[0-9a-f-]{36}$/i.test(b.report_id)){
+       try{
+        const rep=await periodicReports.detail(simUser,b.report_id);
+        const repLine=String(rep?.scope?.line_id||'');
+        const repTasksOk=Array.isArray(rep?.tasks)&&rep.tasks.every((t:any)=>t.data_environment==='SIMULATED'&&actor.devices.includes(t.device_id));
+        if(rep?.scope?.environment==='SIMULATED'&&repLine.toUpperCase().startsWith('SIM-DRILL-')&&(lineIds.length===0||lineIds.includes(repLine))&&repTasksOk){
+         archivedReport={id:b.report_id,report_code:rep.report_code,totals:rep.totals,post_report_updates:rep.post_report_updates};
+        }
+       }catch{}
+      }
+      data={as_of:new Date().toISOString(),device:deviceInfo,tasks:matchedTasks,measurements:mSummary,alarms:alarmsByTask,reports:reportPreviews,archived_report:archivedReport};
+     }
+     else if(path==='/api/v1/simulator/drill-action'&&method==='POST'){
+      allow(actor,'device:ingest','DEVICE');requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','当前来源不支持演练操作',403);
+      object(b,['action'],['device_id','enabled','expected_version','operation_id','task_id','new_line_id','line_id','reason']);
+      const simWriter:Actor={kind:'USER',id:'SIM_DRILL_RUNNER',factory:actor.factory,permissions:['data:read','task:read','task:write','reports:read','reports:write','catalog:write'],devices:actor.devices,environment:'SIMULATED'};
+      const simCtx={actor:simWriter,requestId};
+      if(b.action==='set_device_enabled'){
+       requireValue(typeof b.device_id==='string'&&typeof b.enabled==='boolean','REQUEST_INVALID','缺少设备启停参数');
+       deviceScope(actor,b.device_id);
+       const updated=await catalogManagement.setSimulatedDeviceEnabled(ctx,b.device_id,b.enabled,String(b.reason||'车间意外演练模拟设备启停恢复'),typeof b.expected_version==='string'?b.expected_version:null,typeof b.operation_id==='string'?b.operation_id:null);
+       data={device_id:updated.id,enabled:Boolean(updated.enabled),version:String(updated.version)};
+      }else if(b.action==='void_task'){
+       requireValue(typeof b.task_id==='string','REQUEST_INVALID','缺少任务ID');
+       const t=await tasks.get(simWriter,b.task_id);
+       deviceScope(actor,t.device_id);
+       requireValue(t.data_environment==='SIMULATED'&&String(t.odm_line_id||t.effective_task_order_no||'').toUpperCase().startsWith('SIM-DRILL-'),'SOURCE_NOT_ALLOWED','演练仅允许作废 SIM-DRILL- 模拟任务',403);
+       data=await tasks.setReportInclusion(simCtx,b.task_id,true,{reason:String(b.reason||'演练试车废线作废')},`drill-void:${b.task_id}:${t.version}`,String(t.version));
+      }else if(b.action==='correct_order_no'){
+       requireValue(typeof b.task_id==='string'&&typeof b.new_line_id==='string'&&b.new_line_id.trim().toUpperCase().startsWith('SIM-DRILL-'),'REQUEST_INVALID','更正后单号须以 SIM-DRILL- 开头');
+       const t=await tasks.get(simWriter,b.task_id);
+       deviceScope(actor,t.device_id);
+       requireValue(t.data_environment==='SIMULATED'&&String(t.odm_line_id||t.effective_task_order_no||'').toUpperCase().startsWith('SIM-DRILL-'),'SOURCE_NOT_ALLOWED','演练仅允许更正 SIM-DRILL- 模拟任务',403);
+       const nextCode=b.new_line_id.trim();
+       data=await associations.updateProductionInfo(simCtx,b.task_id,{work_order_code:nextCode,spool_code:nextCode,specification_id:t.specification_id,planned_length_m:t.planned_length_m,reason:String(b.reason||'演练单号录入纠错'),correct_task_order:true},`drill-fixno:${b.task_id}:${t.version}`,String(t.version));
+      }else if(b.action==='archive_task_order_report'){
+       requireValue(typeof b.line_id==='string'&&b.line_id.trim().toUpperCase().startsWith('SIM-DRILL-'),'REQUEST_INVALID','仅允许归档 SIM-DRILL- 演练报告');
+       const lid=b.line_id.trim();
+       const todayBjt=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
+       data=await periodicReports.generate(simWriter,{kind:'TASK_ORDER',line_id:lid,anchor:todayBjt,order_id:'',environment:'SIMULATED',presentation:{supplier:'',recipient:'',title:'',trends:true,details:true}},`drill-rep:${lid}:${Date.now()}`);
+      }else{
+       throw new ApiError(400,'REQUEST_INVALID','不支持的演练操作');
+      }
      }
      else if(path==='/api/v1/measurements:evaluations'&&method==='POST'){
       allow(actor,'device:ingest','DEVICE');
@@ -326,7 +418,7 @@ class ApiController{
        else if((path==='/api/v1/alarms:aggregate'||path==='/api/v1/alarms/aggregate')&&method==='POST')data=await alarms.aggregateFailMeasurements(actor,b?.task_id,b?.options);
        else if(/^\/api\/v1\/alarms\/[^/:]+$/.test(path)&&method==='GET')data=await alarms.detail(actor,path.split('/')[4]);
        else if(/^\/api\/v1\/alarms\/[^/:]+(:ack|\/ack)$/.test(path)&&method==='POST')data=await alarms.acknowledge(actor,path.split('/')[4].split(/[:/]/)[0],key);
-       else if(/^\/api\/v1\/alarms\/[^/:]+(:handle|\/handle)$/.test(path)&&method==='POST')data=await alarms.handle(actor,path.split('/')[4].split(/[:/]/)[0],b,key);
+       else if(/^\/api\/v1\/alarms\/[^/:]+(:handle|\/handle)$/.test(path)&&method==='POST')data=await alarms.handle(actor,path.split('/')[4].split(/[:/]/)[0],b,key,version);
        else if(/^\/api\/v1\/alarms\/[^/:]+(:close|\/close)$/.test(path)&&method==='POST')data=await alarms.close(actor,path.split('/')[4].split(/[:/]/)[0],b,key,requestId);
        else if(/^\/api\/v1\/alarms\/[^/:]+:review$/.test(path)&&method==='POST')data=await alarms.review(actor,path.split('/')[4].split(':')[0],b,key,requestId);
        else if(path==='/api/v1/reporting/preview'&&method==='POST')data=await periodicReports.preview(actor,b);
@@ -368,7 +460,7 @@ class ApiController{
       });
       else if(path==='/api/v1/operations/overview'&&method==='GET')data=await transaction(async db=>{
        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-       const devScope=currentDeviceMetricScope(),allowedDevs=devScope?new Set(((await catalog.list(actor.factory)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id)):null;
+       const devScope=currentDeviceMetricScope(),allowedDevs=devScope?new Set(((await catalog.list(actor.factory,db)).device as any[]).filter((d:any)=>devScope.includes(d.metric_code)).map((d:any)=>d.id)):null;
        const active=await productionQueries.runningTasks(actor,db),allConn=await measurements.status(actor,db),connections=allowedDevs?allConn.filter((c:any)=>allowedDevs.has(c.device_id)):allConn,latest=await measurements.taskActivity(actor,active.map(t=>t.id),db),as_of=new Date().toISOString();
        return {as_of,connections,tasks:active.map(t=>({...t,activity:taskActivity(t,connections.find(c=>c.device_id===t.device_id),latest.find(a=>a.task_id===t.id),as_of)}))};
       });
@@ -398,6 +490,10 @@ class ApiController{
       else if(path==='/api/v1/spools'&&method==='POST')data=await tasks.createSpool(ctx,b,key);
       else if(path==='/api/v1/tasks'&&method==='POST'){if(metricScope&&b?.metric_code&&!metricScope.includes(b.metric_code))throw new ApiError(422,'METRIC_DISABLED','当前未启用该检测项目');data=await tasks.create(ctx,b,key);}
       else if(['/api/v1/work-orders','/api/v1/spools','/api/v1/tasks'].includes(path)&&method==='GET')data=paged(await tasks.list(actor,path.endsWith('work-orders')?'work_order':path.endsWith('spools')?'cable_spool':'inspection_task',p.limit+1,p.after),p.limit);
+      else if(/^\/api\/v1\/tasks\/[^/:]+:(void|restore)$/.test(path)&&method==='POST'){
+        const [id,action]=path.split('/')[4].split(':');
+        data=await tasks.setReportInclusion(ctx,id,action==='void',b,key,version);
+      }
       else if(/^\/api\/v1\/tasks\/[^/:]+:(start|end)$/.test(path)&&method==='POST'){
         const [id,action]=path.split('/')[4].split(':');
         data=await tasks.transition(ctx,id,action as 'start'|'end',b,key,version);
@@ -411,11 +507,12 @@ class ApiController{
             environment: 'SIMULATED',
           } : ctx.actor;
           try {
-            const rep = await qualityReports.generateReport(sysActor, { task_id: id });
+            const rep = await qualityReports.generateReport(sysActor, { task_id: id }, `auto-report:${id}:${data?.version ?? 1}`);
             await logEvent('AUTO_REPORT_SUCCEEDED','INFO',{module:'M06',context:{task_id:id,report_id:rep.id}});
             data = { ...data, auto_report: { id: rep.id, report_code: rep.report_code, final_result: rep.final_result } };
           } catch(err) {
-            await logEvent('AUTO_REPORT_FAILED',err instanceof ApiError&&err.status<500?'WARN':'ERROR',{module:'M06',error:err,context:{task_id:id}});
+            const skipped = err instanceof ApiError && err.code === 'REPORT_EMPTY';
+            await logEvent(skipped?'AUTO_REPORT_SKIPPED':'AUTO_REPORT_FAILED',skipped?'INFO':(err instanceof ApiError&&err.status<500?'WARN':'ERROR'),{module:'M06',error:err,context:{task_id:id}});
           }
           try {
             const mesRes = await mes.enqueueAndDeliver(sysActor, id);

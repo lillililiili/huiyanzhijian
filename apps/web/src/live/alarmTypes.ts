@@ -6,6 +6,16 @@ export type AlarmSeverity = 'INFO' | 'WARN' | 'CRITICAL' | 'FATAL';
 export type AlarmLifecycle = 'ACTIVE' | 'RECOVERED';
 export type AlarmHandlingState = 'PENDING' | 'PROCESSING' | 'HANDLED' | 'REVIEWED';
 
+/** 复检来自后续独立检测轮次，不改变人工确认和结案记录。 */
+export interface Reinspection {
+  state: 'RUNNING' | 'FAILED' | 'PASSED' | 'INCOMPLETE';
+  reason: 'IN_PROGRESS' | 'LIMIT_EXCEEDED' | 'MATCHED' | 'NO_DATA' | 'POSITION_UNKNOWN' | 'RANGE_NOT_COVERED' | 'INVALID_DATA';
+  round: number;
+  task_id: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
 export interface AlarmItem {
   id: string;
   factory_id: string;
@@ -19,6 +29,7 @@ export interface AlarmItem {
   severity: AlarmSeverity;
   lifecycle: AlarmLifecycle;
   handling_state: AlarmHandlingState;
+  reinspection?: Reinspection | null;
   /** 处理结论（ALM02 起处理时必选；旧报警为空） */
   disposition?: AlarmDisposition | null;
   sample_count: number;
@@ -28,6 +39,7 @@ export interface AlarmItem {
   unit: string;             // 如 "mm" 或 "%"
   acknowledged_at: string | null; // ISO UTC
   acknowledged_by: string | null;
+  closed_by?: string | null;
   triggered_at: string;     // ISO UTC
   recovered_at: string | null; // ISO UTC
   version: number;
@@ -46,8 +58,30 @@ export interface AlarmAction {
   occurred_at: string; // ISO UTC
 }
 
+export interface AlarmFollowUpSample {
+  sample_time: string;
+  gap_seconds: number;
+  position_m: string | null;
+  value: string | null;
+  unit: string;
+  data_status: string;
+  quality_result: string;
+}
+
+export interface AlarmSampleWindowContext {
+  first_sample_time: string | null;
+  last_sample_time: string | null;
+  next_sample: AlarmFollowUpSample | null;
+  no_task?: boolean;
+  error?: boolean;
+}
+
 export interface AlarmDetail extends AlarmItem {
+  record_ids?: string[];
+  peak_record_id?: string | null;
   actions: AlarmAction[];
+  reinspection_history?: Reinspection[];
+  follow_up?: AlarmSampleWindowContext;
 }
 
 export interface AlarmFilterParams {
@@ -61,8 +95,18 @@ export interface AlarmFilterParams {
   after_id?: string;
 }
 
+export interface AlarmSummaryCounts {
+  pending: number;
+  processing: number;
+  reviewed: number;
+  open: number;
+  total: number;
+}
+
 export interface AlarmListResponse {
   items: AlarmItem[];
+  total?: number;
+  summary?: AlarmSummaryCounts;
   has_more: boolean;
   next_cursor: string | null;
   as_of?: string;
@@ -71,11 +115,11 @@ export interface AlarmListResponse {
 export type AlarmDisposition = 'FALSE_ALARM' | 'REWORK' | 'CONCESSION' | 'OTHER';
 
 /** 处理结论选项（顺序即页面显示顺序） */
-export const dispositionOptions: Array<{ value: AlarmDisposition; label: string }> = [
-  { value: 'FALSE_ALARM', label: '误报' },
-  { value: 'REWORK', label: '真实缺陷，已返工' },
-  { value: 'CONCESSION', label: '真实缺陷，让步放行' },
-  { value: 'OTHER', label: '真实缺陷，其他处理' }
+export const dispositionOptions: Array<{ value: AlarmDisposition; label: string; hint?: string; badge?: string; subtitle?: string }> = [
+  { value: 'FALSE_ALARM', label: '误报', hint: '（报告自动剔除）', badge: '报告自动剔除', subtitle: '水珠反光、飞絮或镜头干扰' },
+  { value: 'REWORK', label: '现场已处理', subtitle: '停机拨匀或返修后复测合格' },
+  { value: 'CONCESSION', label: '让步接收', subtitle: '轻微偏差评估可控，特批放行' },
+  { value: 'OTHER', label: '其他', subtitle: '转线下隔离复检或另行说明' }
 ];
 
 export function dispositionLabel(value?: string | null): string {
@@ -94,14 +138,8 @@ export interface ReviewAlarmDto {
   opinion: string;
 }
 
-export interface AlarmAggregateResult {
-  total_fail_points: number;
-  created_alarms: number;
-  updated_alarms: number;
-}
-
 export const handlingStateMeta: Record<AlarmHandlingState, { label: string; tone: 'red' | 'amber' | 'blue' | 'green'; desc: string }> = {
-  PENDING: { label: '待确认', tone: 'red', desc: '待确认' },
+  PENDING: { label: '待确认', tone: 'amber', desc: '待确认' },
   PROCESSING: { label: '处理中', tone: 'amber', desc: '处理中' },
   HANDLED: { label: '待结案', tone: 'amber', desc: '旧流程待复核，可直接结案' },
   REVIEWED: { label: '已结案', tone: 'green', desc: '已结案' }
@@ -133,7 +171,7 @@ export const alarmStateLabels: Record<string, string> = {
 
 export function formatAlarmState(state?: string | null): string {
   if (!state) return '监测触发';
-  return alarmStateLabels[state] || state;
+  return alarmStateLabels[state] || (/^[A-Za-z0-9_.:-]+$/.test(state) ? '状态待确认' : state);
 }
 
 import { isDeviceMetricEnabled } from '../shared/metricScope';

@@ -1,0 +1,32 @@
+{
+  "items": [
+    "i1",
+    "i2"
+  ],
+  "draft": [],
+  "generated": [
+    [
+      "i1",
+      "T1"
+    ],
+    [
+      "i2",
+      "T2"
+    ]
+  ],
+  "replayed": [
+    [
+      "i1",
+      "T1"
+    ],
+    [
+      "i2",
+      "T2"
+    ]
+  ],
+  "removed": "i2",
+  "states": {
+    "T1": "CREATED",
+    "T2": "CANCELLED"
+  }
+}

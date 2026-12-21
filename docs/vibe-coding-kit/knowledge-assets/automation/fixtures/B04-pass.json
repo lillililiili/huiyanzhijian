@@ -1,0 +1,58 @@
+{
+  "environment": "isolated",
+  "p95BudgetMs": 250,
+  "requiredLevels": [
+    1,
+    5
+  ],
+  "levels": [
+    {
+      "concurrency": 1,
+      "requests": 8,
+      "errors": 0,
+      "p95Ms": 52
+    },
+    {
+      "concurrency": 5,
+      "requests": 12,
+      "errors": 0,
+      "p95Ms": 203
+    }
+  ],
+  "before": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ],
+  "afterMigration": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ],
+  "afterReplay": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ],
+  "afterRecovery": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ]
+}

@@ -131,7 +131,7 @@ async function queryAll(config,query,onPage){
       const key=config.rowChecksByCaller?(named&&row.id.length>0&&row.id.length<=128?row.id:'\u0000page'+page+':'+i):named?row.id:null;
       insist(key!==null&&!seen.has(key),'VENDOR_PAGE_DUPLICATE_ID');seen.set(key,true);
     });
-    await onPage(b.data);
+    await onPage(b.data,b);
     if(seen.size===total)return seen.size;
   }
   throw Error('VENDOR_PAGE_LIMIT');

@@ -1,0 +1,34 @@
+{
+  "key": "MES-TRAIN",
+  "handover": "SIMULATED",
+  "remote": "TRAIN-RECEIVER",
+  "evidence_ref": "training/ack-1",
+  "events": [
+    [
+      "TRANSPORT_OK",
+      "WAITING_ACK"
+    ],
+    [
+      "RETRY",
+      "WAITING_ACK"
+    ],
+    [
+      "BUSINESS_ACK",
+      "CONFIRMED"
+    ],
+    [
+      "DUPLICATE_ACK",
+      "CONFIRMED"
+    ]
+  ],
+  "ack_key": "MES-TRAIN",
+  "confirmed_objects": 1,
+  "run_id": "MES-RUN-1",
+  "evidence_meta": {
+    "reference": "training/ack-1",
+    "target": "SIMULATED",
+    "entity": "TRAIN-RECEIVER",
+    "run_id": "MES-RUN-1",
+    "business_key": "MES-TRAIN"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "scans": [
+    [
+      "C1",
+      "T1",
+      "B1"
+    ],
+    [
+      "C1",
+      "T1",
+      "B1"
+    ],
+    [
+      "C2",
+      "T2",
+      "B2"
+    ]
+  ],
+  "old_record_source": "B1",
+  "late_record_task": "T1"
+}

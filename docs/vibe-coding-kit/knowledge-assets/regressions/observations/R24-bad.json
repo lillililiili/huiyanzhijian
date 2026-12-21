@@ -1,0 +1,25 @@
+{
+  "stored": [
+    [
+      "A",
+      "WIRE_GAP"
+    ],
+    [
+      "B",
+      "OVALITY"
+    ]
+  ],
+  "enabled": [
+    "WIRE_GAP"
+  ],
+  "ui": [
+    "B"
+  ],
+  "scoped_total": 1,
+  "visible_after_all": [
+    "A",
+    "B"
+  ],
+  "search_code": 200,
+  "default_code": 200
+}

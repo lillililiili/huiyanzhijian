@@ -1,0 +1,23 @@
+{
+  "queue_before": {
+    "A": 2,
+    "B": 2
+  },
+  "viewer_after": {
+    "A": 2,
+    "B": 2
+  },
+  "viewer_code": 403,
+  "writer_factory": "A",
+  "accepted_ids": [
+    "a1"
+  ],
+  "id_factories": {
+    "a1": "A",
+    "b1": "B"
+  },
+  "writer_after": {
+    "A": 1,
+    "B": 2
+  }
+}

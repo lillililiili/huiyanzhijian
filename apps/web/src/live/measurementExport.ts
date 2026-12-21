@@ -3,7 +3,7 @@ import { csvCell } from "../ui/download";
 
 const PAGE_INTERVAL_MS = 200;
 const RETRIES = 3;
-const csvHeader = ["采样时间（北京时间）","任务单号","设备","指标","来源米数(m)","当时线速度(m/min)","实测值","单位","数据有效性","判定结论","判定说明","接收时间（北京时间）","查询截止（北京时间）","记录编号"];
+const csvHeader = ["采样时间（北京时间）","任务单号","设备","指标","来源米数(m)","当时线速度(m/min)","实测值","单位","标准间隙上限(mm)","数据有效性","判定结论","判定说明","接收时间（北京时间）","查询截止（北京时间）","记录编号"];
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {

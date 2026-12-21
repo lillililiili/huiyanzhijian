@@ -132,6 +132,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const [chartAsOf,setChartAsOf]=useState<string|undefined>();
   const followTrend=useRef(following);followTrend.current=following;
   const [showFailures,setShowFailures]=useState(false);
+  const [showStationaryDrawer,setShowStationaryDrawer]=useState(false);
   const alarmId = task ? null : params.get("alarm_id");
   const filterKey = params.toString();
   const [selection,setSelection] = useState<{key:string;quality:string}>();
@@ -244,10 +245,27 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       const qualityCn:Record<string,string>={PASS:"符合",FAIL:"超限",NOT_EVALUATED:"未判定"};
       const content=await buildMeasurementExport(api,search,pages[0],format,r=>{
         const { primaryNo } = recordOrder(r);
-        return [labelTime(r.raw_payload.sample_time),primaryNo,deviceDisplayLabel(data,r.raw_payload.device_id),names[r.metric_code],r.raw_payload.position_m!=null?compactDecimal(r.raw_payload.position_m):"",extractMeasurementCoreSpeed(r.raw_payload)??"",r.value!=null?formatMeasuredValue(r.value,minDecimalsForUnit(r.unit)):"",formatDisplayUnit(r.unit),statusCn[r.raw_payload.data_status]||r.raw_payload.data_status,qualityCn[r.quality_result]||r.quality_result,reasonLabel(r.evaluation_reason),labelTime(r.received_at),labelTime(pages[0].as_of),r.id];
+        let upperLimitMm="";
+        if(r.metric_code==="WIRE_GAP"){
+          const evalUpper=r.limit_upper??r.rule_snapshot?.comparison?.upper;
+          if(evalUpper!=null&&String(evalUpper).trim()!==""){
+            const cd=compactDecimal(String(evalUpper));
+            if(cd!=="—")upperLimitMm=cd;
+          }else{
+            const pw=extractMeasurementProcessWidth(r.raw_payload);
+            if(pw)upperLimitMm=pw;
+            else if(task?.rule_snapshot?.comparison?.upper!=null){
+              const cd=compactDecimal(String(task.rule_snapshot.comparison.upper));
+              if(cd!=="—")upperLimitMm=cd;
+            }
+          }
+        }
+        return [labelTime(r.raw_payload.sample_time),primaryNo,deviceDisplayLabel(data,r.raw_payload.device_id),names[r.metric_code],r.raw_payload.position_m!=null?compactDecimal(String(r.raw_payload.position_m)):"",extractMeasurementCoreSpeed(r.raw_payload)??"",r.value!=null?formatMeasuredValue(r.value,minDecimalsForUnit(r.unit)):"",formatDisplayUnit(r.unit),upperLimitMm,statusCn[r.raw_payload.data_status]||"未知状态",qualityCn[r.quality_result]||"未判定",reasonLabel(r.evaluation_reason),labelTime(r.received_at),labelTime(pages[0].as_of),r.id];
       },controller.signal,setExportProgress);
       if(gen!==generation.current||controller.signal.aborted)return;
-      const base=`慧眼智检-${task?.id||"历史"}-${Date.now()}`;
+      const orderNo=task?taskOrderLabel(task):"";
+      const safeLabel=orderNo&&orderNo!=="—"?orderNo.replace(/[\\/:*?"<>|]+/g,"_"):"历史";
+      const base=`慧眼智检-${safeLabel}-${Date.now()}`;
       downloadFile(base+"."+format,content,format==="json"?"application/json":"text/csv;charset=utf-8");
     }catch(e){
       if(gen===generation.current&&!controller.signal.aborted)setExportProblem(e instanceof Error?e.message:"请重试");
@@ -260,13 +278,26 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const summaryRows:TrendSample[]=live&&task?chartRows:rows;
   const summaryScope=live&&task?"本任务完整记录":"当前查询范围";
   const stats=live&&task&&trendSummary?.task_id===task.id?trendSummary:undefined;
-  const {samplingCounts,qualityCounts,minimum,maximum,newestMeasured,recentFailure}=useMemo(()=>{
+  const {samplingCounts,qualityCounts,minimum,maximum,newestMeasured,recentFailure,stationaryRows,meterResetCount}=useMemo(()=>{
     const samplingCounts={valid:0,invalid:0,missing:0,quarantined:0};
     const qualityCounts={PASS:stats?.passed??0,FAIL:stats?.failed??0,NOT_EVALUATED:stats?.unevaluated??0};
     let minimum=stats?.minimum??null,maximum=stats?.maximum??null;
     let newestMeasured:TrendSample|null=null,recentFailure:TrendSample|null=null;
+    const stationaryRows:TrendSample[]=[];
+    const resetFrames=new Set<string>();
     for(const row of summaryRows){
       const status=row.raw_payload.data_status,quality=row.quality_result;
+      const rawData=(row.raw_payload as any)?.raw?.data as Record<string,unknown>|undefined;
+      const motionState=typeof rawData?.motion_state==='string'?rawData.motion_state:'';
+      const meterState=typeof rawData?.meter_state==='string'?rawData.meter_state:'';
+      const posEvent=typeof rawData?.position_event==='string'?rawData.position_event:'';
+      const frameKey=typeof rawData?.frame_key==='string'&&rawData.frame_key?rawData.frame_key:row.id;
+      if(motionState==='STATIONARY_REPEAT'&&meterState!=='UNCONNECTED_ZERO'){
+        stationaryRows.push(row);
+      }
+      if(posEvent==='METER_RESET'||posEvent==='METER_ROLLBACK'){
+        resetFrames.add(frameKey);
+      }
       if(status==='VALID')samplingCounts.valid++;
       if(status==='INVALID')samplingCounts.invalid++;
       if(status==='MISSING')samplingCounts.missing++;
@@ -281,7 +312,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
       if(!newestMeasured||compareSampleTime(row,newestMeasured)>0)newestMeasured=row;
       if(quality==='FAIL'&&(!recentFailure||compareSampleTime(row,recentFailure)>0))recentFailure=row;
     }
-    return {samplingCounts,qualityCounts,minimum,maximum,newestMeasured,recentFailure};
+    return {samplingCounts,qualityCounts,minimum,maximum,newestMeasured,recentFailure,stationaryRows,meterResetCount:resetFrames.size};
   },[summaryRows,stats]);
   // The stored invalid count includes missing samples. Split them only from the completed trend.
   const statsReady=!!stats||overviewReady;
@@ -394,6 +425,21 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
         </dl>
       </section>}
       {task?.metric_code==='OVALITY'&&<p className="review-footnote">与护套厚度同次采集，结果分开保存。</p>}
+      {stationaryRows.length>0&&(()=>{
+        const distinctPositions=[...new Set(stationaryRows.map(r=>r.raw_payload?.position_m!=null?compactDecimal(r.raw_payload.position_m):null).filter((v):v is string=>Boolean(v&&v!=='—')))];
+        const posText=distinctPositions.length>1
+          ? `${distinctPositions[distinctPositions.length-1]} m 等 ${distinctPositions.length} 处共`
+          : distinctPositions.length===1
+            ? `${distinctPositions[0]} m 处`
+            : '同一位置';
+        return <div className="shopfloor-alert-bar is-warn" role="status">
+          <span>机台在 {posText}原地重拍 {stationaryRows.length} 条（米数未动），疑似停车未关相机。查看整盘比例时请留意。</span>
+          <Button onClick={()=>setShowStationaryDrawer(true)}>查看这批停车记录</Button>
+        </div>;
+      })()}
+      {meterResetCount>0&&<div className="shopfloor-alert-bar is-info" role="status">
+        <span>生产中途米数归零或回退 {meterResetCount} 次，已自动分段记录（前后超限不会混成同一处）。</span>
+      </div>}
       <section className="review-kpis" aria-label="检测关键结果">
         <div className="review-kpi review-kpi-primary"><span>最近有效值</span><div className="review-kpi-value" title={newestMeasured?precisionHoverTitle(newestMeasured.value,formatMeasuredValue(newestMeasured.value,minDecimalsForUnit(newestMeasured.unit)),newestMeasured.unit):undefined}><strong>{overviewReady?formatMeasuredValue(newestMeasured?.value,minDecimalsForUnit(metricUnit)):'—'}</strong><span>{formatDisplayUnit(metricUnit)}</span></div><small>{overviewReady&&newestMeasured?labelTime(newestMeasured.raw_payload.sample_time):overviewReady?'暂无有效采样':initialTrendFailed?'趋势读取失败':'等待读取'}</small></div>
         <div className="review-kpi"><span>接收记录总数</span><div className="review-kpi-value"><strong>{stats?.total??(chartLoaded&&task?.metric_code==='WIRE_GAP'?chartRows.length:error||initialLoading?'—':(!following&&live&&task?.state==='RUNNING'&&chartLoaded?chartRows.length:(taskTotal??'—')))}</strong><span>条</span></div><small>本任务累计</small></div>
@@ -455,6 +501,20 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
         {!live&&<span className="muted small" title={labelTime(pages[0]?.as_of)}>查询截止：{labelSecond(pages[0]?.as_of)}</span>}
       </div>
     </Panel>
+    <Drawer title="停车原地重拍记录" open={showStationaryDrawer} onClose={()=>setShowStationaryDrawer(false)}>
+      <p className="muted small" style={{marginTop:0}}>共识别出 {stationaryRows.length} 条同米数位置原地重拍记录（完整任务范围，点击可打开单条详情）：</p>
+      <DataTable
+        headers={["序号","采样时间","米数位置","实测值","判定","操作"]}
+        rows={stationaryRows.map((r,idx)=>[
+          `第 ${idx+1} 条`,
+          labelTime(r.raw_payload.sample_time),
+          r.raw_payload.position_m!=null?`${compactDecimal(r.raw_payload.position_m)} m`:'未上报',
+          r.value!=null?`${formatMeasuredValue(r.value,minDecimalsForUnit(r.unit))} ${formatDisplayUnit(r.unit)}`:'—',
+          <Badge tone={r.quality_result==="FAIL"?"red":r.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(r)||quality[r.quality_result]||"未判定"}</Badge>,
+          <Button onClick={()=>{setShowStationaryDrawer(false);void selectRecord(r);}}>查看详情</Button>,
+        ])}
+      />
+    </Drawer>
     <Drawer title="原始测量记录" open={!!chosen} onClose={()=>setChosen(null)}>{chosen&&<><div className="measurement-drawer-head"><div className="measurement-drawer-title"><strong title={chosen.value != null ? precisionHoverTitle(chosen.value, formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit)), chosen.unit) : undefined}>{chosen.value != null ? `${formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit))} ${formatDisplayUnit(chosen.unit)}` : "—"}</strong><span className="muted">· {labelTime(chosen.raw_payload.sample_time)}</span></div>{!live && chosenOrder?.taskId && <HashLink route={`task?id=${chosenOrder.taskId}&back=${encodeURIComponent(backRoute)}`}>任务单 {chosenOrder.primaryNo}</HashLink>}</div><div className="measurement-drawer-meta">{live&&<div className="meta-item"><span className="muted small">判定结论</span><div><Badge tone={chosen.quality_result==="FAIL"?"red":chosen.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(chosen)||chosen.quality_result}</Badge></div></div>}<div className="meta-item"><span className="muted small">米数位置</span><div>{chosen.raw_payload.position_m != null ? `${compactDecimal(chosen.raw_payload.position_m)} m` : "未上报"}</div></div>{showChosenSpeed&&<div className="meta-item"><span className="muted small">当时线速度</span><div>{chosenSpeed !== null ? `${chosenSpeed} m/min` : "未上报"}</div></div>}<div className="meta-item"><span className="muted small">接收时间</span><div>{labelTime(chosen.received_at)}</div></div><div className="meta-item"><span className="muted small">{!live&&chosen.position_eligibility?"接收与位置资格":"接收状态"}</span><div>{chosen.receipt_status==="STORED"?"已存储":chosen.receipt_status==="QUARANTINED"?"隔离":chosen.receipt_status}{!live&&chosen.position_eligibility?` · ${chosen.position_eligibility==="UNVERIFIED"?"位置未验证":chosen.position_eligibility}`:""}</div></div>{chosenFrozenLimit&&<div className="meta-item"><span className="muted small">{chosenDeviceLimit?"设备标准间隙":"任务冻结限值"}</span><div>{chosenFrozenLimit}</div></div>}{chosenExtraReason&&<div className="meta-item"><span className="muted small">判定原因</span><div>{chosenExtraReason}</div></div>}{live&&chosenCurrentSpool&&chosenCurrentSpool!==primaryOrderNo&&<div className="meta-item"><span className="muted small">当前线缆盘号</span><div>{chosenCurrentSpool}</div></div>}{chosenSpoolChanged&&<div className="meta-item"><span className="muted small">创建时盘号</span><div>{chosenOriginalSpool && chosenOriginalSpool === (live ? primaryOrderNo : chosenOrder?.primaryNo) ? "同任务单" : chosenOriginalSpool || "—"}{chosenAssocVersion?` · 关联版本 ${chosenAssocVersion}`:""}</div></div>}<div className="meta-item"><span className="muted small">记录编号</span><div><ShortIdCopy value={chosen.id}/></div></div></div>{chosen.metric_code === "OVALITY" && <SheathResult result={chosen.sheath_result}/>} {ovality?.summary}{chosen.quality_result==="FAIL"&&<DefectExamples api={api} record={chosen} task={chosenTask} compact key={chosen.id} failed={1} context={`记录 ${shortIdText(chosen.id)} · ${labelTime(chosen.raw_payload.sample_time)}`}/>}<details className="ux-technical" key={`raw-${chosen.id}`}><summary>技术详情（原始报文）</summary>{ovality?.technical}{chosen.value!=null&&<p className="muted small">原始存储精度：<code>{chosen.value} {chosen.unit}</code></p>}<pre className="b2-json">{JSON.stringify(chosen.raw_payload,null,2)}</pre></details></>}</Drawer>
   </>;
 }

@@ -10,6 +10,35 @@ import {IdentityApi,allow,deviceScope,type Context,type Actor} from '../m00-iden
 import {CatalogApi} from '../m01-catalog/api';
 import {RuleApi,units,buildWireGapDeviceRuleSnapshot} from '../m03-rules/api';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
+export const effectiveOrderSql=(taskAlias:string,obAlias:string,woAlias:string)=>`CASE WHEN NULLIF(trim(${obAlias}.line_id),'') IS NULL THEN NULL WHEN ${taskAlias}.work_order_id IS DISTINCT FROM ${taskAlias}.original_work_order_id OR EXISTS (SELECT 1 FROM (SELECT NULLIF(trim((array_agg(tac.before_context->>'external_code' ORDER BY tac.association_version ASC))[1]),'') AS first_code, NULLIF(trim((array_agg(tac.after_context->>'external_code' ORDER BY tac.association_version DESC))[1]),'') AS latest_code, bool_or(COALESCE((tac.after_context->>'task_order_corrected')::boolean,false)) AS explicit_corrected FROM m02.task_association_change tac WHERE tac.factory_id=${taskAlias}.factory_id AND tac.task_id=${taskAlias}.id) chg WHERE (chg.latest_code IS NOT NULL AND chg.latest_code IS DISTINCT FROM chg.first_code) OR chg.explicit_corrected) THEN ${woAlias}.external_code ELSE trim(${obAlias}.line_id) END`;
+
+export const woEnvIncompatibleSql=(envParam:string,woAlias:string)=>`((${envParam}='SIMULATED' AND (${woAlias}.source_system IN ('MES','DEVICE_DISCOVERY') OR ${woAlias}.source_system LIKE 'DEVICE_DISCOVERY_REAL%')) OR (${envParam}='REAL' AND (${woAlias}.source_system='SIMULATOR' OR ${woAlias}.source_system LIKE 'DEVICE_DISCOVERY_SIM%')))`;
+
+export async function assertWorkOrderEnvCompatible(db:PoolClient,factory:string,workOrderId:string,woSourceSystem:string,taskEnv:string){
+ const badSource=(taskEnv==='SIMULATED'&&(woSourceSystem==='MES'||woSourceSystem==='DEVICE_DISCOVERY'||woSourceSystem.startsWith('DEVICE_DISCOVERY_REAL')))
+  ||(taskEnv==='REAL'&&(woSourceSystem==='SIMULATOR'||woSourceSystem.startsWith('DEVICE_DISCOVERY_SIM')));
+ requireValue(!badSource,'SOURCE_NOT_ALLOWED','目标工单与当前任务数据来源不兼容',403);
+ const mixedWo=(await db.query(
+  `SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND (work_order_id=$2 OR original_work_order_id=$2) AND data_environment<>$3
+   UNION ALL
+   SELECT 1 FROM m02.material_identity mi JOIN m02.cable_spool cs ON cs.id=mi.spool_id WHERE mi.factory_id=$1 AND cs.work_order_id=$2 AND mi.data_environment<>$3
+   LIMIT 1`,
+  [factory,workOrderId,taskEnv]
+ )).rowCount;
+ requireValue(!mixedWo,'SOURCE_NOT_ALLOWED','目标工单已关联其他数据来源的任务或物料，不能跨来源混用',403);
+}
+
+export async function assertSpoolGroupEnvCompatible(db:PoolClient,factory:string,rootSpoolId:string,taskEnv:string){
+ const mixed=(await db.query(
+  `WITH grp AS (SELECT id FROM m02.cable_spool WHERE factory_id=$1 AND (id=$2 OR canonical_spool_id=$2))
+   SELECT 1 FROM m02.inspection_task WHERE factory_id=$1 AND (spool_id IN (SELECT id FROM grp) OR original_spool_id IN (SELECT id FROM grp)) AND data_environment<>$3
+   UNION ALL
+   SELECT 1 FROM m02.material_identity WHERE factory_id=$1 AND spool_id IN (SELECT id FROM grp) AND data_environment<>$3
+   LIMIT 1`,
+  [factory,rootSpoolId,taskEnv]
+ )).rowCount;
+ requireValue(!mixed,'SOURCE_NOT_ALLOWED','同一盘不能混合不同数据来源的任务或物料',403);
+}
 export class TaskApi{
  constructor(private identity:IdentityApi,private catalog:CatalogApi,private rules:RuleApi){}
  async command(ctx:Context,key:string,payload:unknown,fn:(db:PoolClient)=>Promise<any>){
@@ -43,9 +72,11 @@ export class TaskApi{
   requireValue((automatic&&b.planned_length_m===null)||typeof b.planned_length_m==='string'&&/^\d{1,14}(\.\d{1,10})?$/.test(b.planned_length_m)&&new Decimal(b.planned_length_m).gt(0));
    const device=await this.catalog.getDevice(ctx.actor.factory,b.device_id,db),spec=await this.catalog.getSpecification(ctx.actor.factory,b.specification_id,db);
    requireValue(device.enabled&&spec.enabled&&device.process_id===b.process_id&&device.metric_code===b.metric_code&&await this.catalog.applicable(spec.id,b.process_id,b.metric_code,db),'TASK_BINDING_INVALID','设备、规格、工序和指标不相容',422);
-   const context=await db.query('SELECT s.spool_code,s.canonical_spool_id,w.external_code FROM m02.cable_spool s JOIN m02.work_order w ON s.work_order_id=w.id WHERE s.id=$1 AND w.id=$2 AND s.factory_id=$3 AND s.specification_id=$4',[b.spool_id,b.work_order_id,ctx.actor.factory,b.specification_id]);requireValue(context.rowCount,'TASK_BINDING_INVALID','工单与盘号或规格不一致',422);
+   const context=await db.query('SELECT s.spool_code,s.canonical_spool_id,w.external_code,w.source_system AS wo_source_system FROM m02.cable_spool s JOIN m02.work_order w ON s.work_order_id=w.id WHERE s.id=$1 AND w.id=$2 AND s.factory_id=$3 AND s.specification_id=$4',[b.spool_id,b.work_order_id,ctx.actor.factory,b.specification_id]);requireValue(context.rowCount,'TASK_BINDING_INVALID','工单与盘号或规格不一致',422);
    requireValue(!context.rows[0].canonical_spool_id,'SPOOL_GROUPED','请向主盘分配新任务',409);
-   const mixed=await db.query('SELECT 1 FROM m02.inspection_task WHERE spool_id IN(SELECT id FROM m02.cable_spool WHERE id=$1 OR canonical_spool_id=$1) AND data_environment<>$2',[b.spool_id,device.data_environment]);requireValue(!mixed.rowCount,'SOURCE_NOT_ALLOWED','同一盘不能混合不同数据来源',403);
+   await assertWorkOrderEnvCompatible(db,ctx.actor.factory,b.work_order_id,String(context.rows[0].wo_source_system||''),device.data_environment);
+   await assertSpoolGroupEnvCompatible(db,ctx.actor.factory,b.spool_id,device.data_environment);
+   const {wo_source_system:_ws,...contextRow}=context.rows[0];
    const sheathSelection=b.sheath_recipe_version_id?{recipe_version_id:b.sheath_recipe_version_id,rule_snapshot:await this.rules.getSnapshot(ctx.actor.factory,b.sheath_recipe_version_id,'SHEATH_THICKNESS',device.data_environment,db,b.specification_id)}:null;
    requireValue(!sheathSelection||b.metric_code==='OVALITY','TASK_BINDING_INVALID','护套配方仅适用于双测径任务',422);
    const recipeVersionId=b.recipe_version_id||null;
@@ -53,7 +84,7 @@ export class TaskApi{
     ?await this.rules.getSnapshot(ctx.actor.factory,recipeVersionId,b.metric_code,device.data_environment,db,b.specification_id)
     :buildWireGapDeviceRuleSnapshot(device.data_environment,null);
    const id=randomUUID(),code=await this.nextCode(db,ctx.actor.factory);
-   const r=await db.query(`INSERT INTO m02.inspection_task(id,factory_id,task_code,work_order_id,spool_id,device_id,process_id,specification_id,metric_code,recipe_version_id,planned_length_m,data_environment,state,rule_snapshot,context_snapshot) VALUES($1,$2,$14,$3,$4,$5,$6,$7,$8,$9,$10,$11,'CREATED',$12,$13) RETURNING *`,[id,ctx.actor.factory,b.work_order_id,b.spool_id,b.device_id,b.process_id,b.specification_id,b.metric_code,recipeVersionId,b.planned_length_m,device.data_environment,JSON.stringify(rule),JSON.stringify({device,specification:spec,...context.rows[0],...(sheathSelection?{sheath_selection:sheathSelection}:{})}),code]);
+   const r=await db.query(`INSERT INTO m02.inspection_task(id,factory_id,task_code,work_order_id,spool_id,device_id,process_id,specification_id,metric_code,recipe_version_id,planned_length_m,data_environment,state,rule_snapshot,context_snapshot) VALUES($1,$2,$14,$3,$4,$5,$6,$7,$8,$9,$10,$11,'CREATED',$12,$13) RETURNING *`,[id,ctx.actor.factory,b.work_order_id,b.spool_id,b.device_id,b.process_id,b.specification_id,b.metric_code,recipeVersionId,b.planned_length_m,device.data_environment,JSON.stringify(rule),JSON.stringify({device,specification:spec,...contextRow,specification_source:recipeVersionId?'USER_CONFIRMED':'PLACEHOLDER_UNSPECIFIED',...(sheathSelection?{sheath_selection:sheathSelection}:{})}),code]);
    await this.identity.audit(ctx,'TASK_CREATED','TASK',id,{},db);const companion=await this.ensureCompanion(ctx,r.rows[0],db);return {...r.rows[0],simultaneous_tasks:companion?[r.rows[0],companion]:undefined};
  }
  // Repeated scans create a new execution, never reopen immutable capture windows.
@@ -75,11 +106,10 @@ export class TaskApi{
  async ensureCompanion(ctx:Context,source:any,db:PoolClient){return ensureSheathTask(db,ctx,source,this.identity,()=>this.nextCode(db,ctx.actor.factory));}
  async sheathCompanion(factory:string,id:string,db:Pick<PoolClient,'query'>=pool){return (await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND acquisition_source_task_id=$2',[factory,id])).rows[0]||null;}
  async syncCompanion(ctx:Context,source:any,db:PoolClient){return syncSheathState(db,ctx,source,this.identity);}
- async get(actor:Actor,id:string,db:Pick<PoolClient,'query'>=pool){const s=actor.kind==='USER'?currentMetricScope():null;const r=await db.query('SELECT t.*,ob.line_id AS odm_line_id FROM m02.inspection_task t LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id WHERE t.id=$1 AND t.factory_id=$2',[id,actor.factory]);if(!r.rowCount||(s&&!s.includes(r.rows[0].metric_code)))throw new ApiError(404,'RESOURCE_NOT_FOUND','任务不存在');const t=r.rows[0],paired=await db.query('SELECT id,task_code,metric_code,state FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$3)',[actor.factory,t.acquisition_source_task_id||null,t.id]);return {...t,simultaneous_tasks:s?paired.rows.filter(p=>s.includes(p.metric_code)):paired.rows};}
- // Public read models for M04; all association SQL stays in M02.
+ async get(actor:Actor,id:string,db:Pick<PoolClient,'query'>=pool){const s=actor.kind==='USER'?currentMetricScope():null;const r=await db.query(`SELECT t.*,ob.line_id AS odm_line_id,${effectiveOrderSql('t','ob','w')} AS effective_task_order_no FROM m02.inspection_task t LEFT JOIN m02.work_order w ON w.id=t.work_order_id AND w.factory_id=t.factory_id LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id WHERE t.id=$1 AND t.factory_id=$2`,[id,actor.factory]);if(!r.rowCount||(s&&!s.includes(r.rows[0].metric_code)))throw new ApiError(404,'RESOURCE_NOT_FOUND','任务不存在');const t=r.rows[0],paired=await db.query('SELECT id,task_code,metric_code,state,report_excluded FROM m02.inspection_task WHERE factory_id=$1 AND (id=$2 OR acquisition_source_task_id=$3)',[actor.factory,t.acquisition_source_task_id||null,t.id]);return {...t,simultaneous_tasks:s?paired.rows.filter(p=>s.includes(p.metric_code)):paired.rows};}
  async associationRevision(actor:Actor,db:Pick<PoolClient,'query'>=pool){return (await db.query('SELECT count(*)::text AS revision FROM m02.task_association_change WHERE factory_id=$1',[actor.factory])).rows[0].revision;}
  async businessContexts(actor:Actor,ids:string[],db:Pick<PoolClient,'query'>=pool){
-  return (await db.query(`SELECT t.id AS task_id,t.task_code,ob.line_id AS odm_line_id,t.spool_id,t.work_order_id,t.original_spool_id,t.original_work_order_id,t.association_version,t.context_snapshot->>'spool_code' AS original_spool_code,s.spool_code,w.external_code FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id WHERE t.factory_id=$1 AND t.id=ANY($2::text[])`,[actor.factory,ids])).rows;
+  return (await db.query(`SELECT t.id AS task_id,t.task_code,ob.line_id AS odm_line_id,${effectiveOrderSql('t','ob','w')} AS effective_task_order_no,t.spool_id,t.work_order_id,t.original_spool_id,t.original_work_order_id,t.association_version,t.context_snapshot->>'spool_code' AS original_spool_code,s.spool_code,w.external_code FROM m02.inspection_task t JOIN m02.cable_spool s ON s.id=t.spool_id JOIN m02.work_order w ON w.id=t.work_order_id LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id WHERE t.factory_id=$1 AND t.id=ANY($2::text[])`,[actor.factory,ids])).rows;
  }
  async resolveTaskFilter(actor:Actor,term:string,db:Pick<PoolClient,'query'>=pool):Promise<string>{
   const v=term.trim();if(!v||v.length>128)return term;
@@ -126,7 +156,8 @@ export class TaskApi{
  async list(actor:Actor,type:'work_order'|'cable_spool'|'inspection_task',limit:number,after:string,db:Pick<PoolClient,'query'>=pool){
   if(type==='inspection_task'){
    const scope=actor.kind==='USER'?currentMetricScope():null;
-   return (await db.query(`SELECT t.*,ob.line_id AS odm_line_id FROM m02.inspection_task t
+   return (await db.query(`SELECT t.*,ob.line_id AS odm_line_id,${effectiveOrderSql('t','ob','w')} AS effective_task_order_no FROM m02.inspection_task t
+    LEFT JOIN m02.work_order w ON w.id=t.work_order_id AND w.factory_id=t.factory_id
     LEFT JOIN m02.odm_order_binding ob ON ob.factory_id=t.factory_id AND ob.task_id=t.id
     WHERE t.factory_id=$1 AND ($2='' OR t.id>$2) AND ($4::text[] IS NULL OR t.metric_code=ANY($4::text[]))
     ORDER BY t.id LIMIT $3`,[actor.factory,after,limit,scope])).rows;
@@ -159,6 +190,71 @@ export class TaskApi{
    }
    await db.query('INSERT INTO m02.task_transition(id,task_id,from_state,to_state,actor_id,request_id,reason,task_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[randomUUID(),id,task.state,next.rows[0].state,ctx.actor.id,ctx.requestId,b.reason||null,next.rows[0].version]);await this.identity.audit(ctx,'TASK_'+action.toUpperCase(),'TASK',id,{version:next.rows[0].version},db);await this.syncCompanion(ctx,next.rows[0],db);return next.rows[0];
  }
+ async setReportInclusion(ctx:Context,id:string,excluded:boolean,b:any,key:string,version:string){
+  object(b??{},[],['reason']);
+  const rawReason=b?.reason!==undefined&&b?.reason!==null?String(b.reason).trim():'';
+  if(rawReason)textField(rawReason,500);
+  requireValue(version,'RESOURCE_VERSION_REQUIRED','需要If-Match版本',428);
+  return this.command(ctx,key,{action:excluded?'task-void':'task-restore',id,excluded,reason:rawReason||null,version},async db=>{
+   return this.setReportInclusionInTransaction(ctx,id,excluded,rawReason||null,version,db);
+  });
+ }
+ private async setReportInclusionInTransaction(ctx:Context,id:string,excluded:boolean,reason:string|null,version:string,db:PoolClient):Promise<any>{
+  await lock(db,'production:'+ctx.actor.factory);
+  const found=await db.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2 FOR UPDATE',[id,ctx.actor.factory]);
+  requireValue(found.rowCount,'RESOURCE_NOT_FOUND','任务不存在',404);
+  const task=found.rows[0];
+  requireValue(String(task.version)===version.replaceAll('"',''),'RESOURCE_VERSION_MISMATCH','任务已变化，请刷新后重试',412);
+  if(task.acquisition_source_task_id){
+   const source=(await db.query('SELECT * FROM m02.inspection_task WHERE id=$1 AND factory_id=$2 FOR UPDATE',[task.acquisition_source_task_id,ctx.actor.factory])).rows[0];
+   requireValue(source,'RESOURCE_NOT_FOUND','关联主任务不存在',404);
+   await this.setReportInclusionInTransaction(ctx,source.id,excluded,reason,String(source.version),db);
+   return (await db.query('SELECT * FROM m02.inspection_task WHERE id=$1',[task.id])).rows[0];
+  }
+  requireValue(task.state==='ENDED','TASK_STATE_CONFLICT','仅已结束的检测任务可标记作废或恢复计入',409);
+  const companion=(await db.query('SELECT * FROM m02.inspection_task WHERE factory_id=$1 AND acquisition_source_task_id=$2 FOR UPDATE',[ctx.actor.factory,id])).rows[0];
+  if(companion)requireValue(companion.state==='ENDED','TASK_STATE_CONFLICT','关联伴随检测任务尚未结束，暂不可标记作废或恢复计入',409);
+  if(Boolean(task.report_excluded)===excluded&&(!companion||Boolean(companion.report_excluded)===excluded))return task;
+  const effectiveReason=excluded?(reason||'人工标记作废'):(reason||'恢复计入报告');
+  let next=task;
+  if(Boolean(task.report_excluded)!==excluded){
+   next=(await db.query(
+    `UPDATE m02.inspection_task
+     SET report_excluded=$2,
+         report_excluded_at=CASE WHEN $2 THEN now() ELSE NULL END,
+         report_excluded_by=CASE WHEN $2 THEN $3 ELSE NULL END,
+         report_exclude_reason=CASE WHEN $2 THEN $4 ELSE NULL END,
+         version=version+1
+     WHERE id=$1 RETURNING *`,
+    [id,excluded,ctx.actor.id,effectiveReason]
+   )).rows[0];
+   await db.query(
+    `INSERT INTO m02.task_report_inclusion_change(id,factory_id,task_id,excluded,reason,actor_id,request_id,task_version)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [randomUUID(),ctx.actor.factory,id,excluded,effectiveReason,ctx.actor.id,ctx.requestId,next.version]
+   );
+   await this.identity.audit(ctx,excluded?'TASK_REPORT_EXCLUDED':'TASK_REPORT_RESTORED','TASK',id,{excluded,reason:effectiveReason,version:next.version},db);
+  }
+  if(companion&&Boolean(companion.report_excluded)!==excluded){
+   const nextComp=(await db.query(
+    `UPDATE m02.inspection_task
+     SET report_excluded=$2,
+         report_excluded_at=CASE WHEN $2 THEN now() ELSE NULL END,
+         report_excluded_by=CASE WHEN $2 THEN $3 ELSE NULL END,
+         report_exclude_reason=CASE WHEN $2 THEN $4 ELSE NULL END,
+         version=version+1
+     WHERE id=$1 RETURNING *`,
+    [companion.id,excluded,ctx.actor.id,effectiveReason]
+   )).rows[0];
+   await db.query(
+    `INSERT INTO m02.task_report_inclusion_change(id,factory_id,task_id,excluded,reason,actor_id,request_id,task_version)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [randomUUID(),ctx.actor.factory,companion.id,excluded,effectiveReason,ctx.actor.id,ctx.requestId,nextComp.version]
+   );
+   await this.identity.audit(ctx,excluded?'TASK_REPORT_EXCLUDED':'TASK_REPORT_RESTORED','TASK',companion.id,{excluded,reason:effectiveReason,version:nextComp.version,source_task_id:id},db);
+  }
+  return next;
+ }
  async assignment(actor:Actor,device:string){deviceScope(actor,device);const r=await pool.query("SELECT b.assignment FROM m02.task_device_binding b JOIN m02.inspection_task t ON t.id=b.task_id WHERE b.factory_id=$1 AND b.device_id=$2 AND t.state='RUNNING' ORDER BY b.binding_version DESC LIMIT 1",[actor.factory,device]);return {device_id:device,server_time:new Date().toISOString(),assignment:r.rows[0]?.assignment||null};}
  async ack(ctx:Context,device:string,b:any){validate('AssignmentAck',b);deviceScope(ctx.actor,device);if(b.first_capture_sequence!==null)requireValue(BigInt(b.first_capture_sequence)<=18446744073709551615n);return transaction(async db=>{
   await lock(db,'ack:'+device+':'+b.ack_id);const old=await db.query('SELECT *, '+timestamp('recorded_at')+' AS recorded FROM m02.binding_ack WHERE device_id=$1 AND id=$2',[device,b.ack_id]);const hash=digest(b);
@@ -169,6 +265,16 @@ export class TaskApi{
  });}
  private ackResult(row:any,duplicate:boolean){return {ack_id:row.id,binding_id:row.binding_id,binding_version:row.payload.binding_version,result:row.result,recorded_at:row.recorded,duplicate};}
  async odmSource(actor:Actor,task:string){allow(actor,'data:read','USER');await this.get(actor,task);return (await pool.query('SELECT device_id,line_id,task_id,binding_id,metric_code,created_at FROM m02.odm_order_binding WHERE factory_id=$1 AND task_id=$2',[actor.factory,task])).rows[0]||null;}
+ async latestSimulatedDeviceTimelineMs(actor:Actor,deviceId:string,db:Pick<PoolClient,'query'>=pool):Promise<number>{
+  const r=await db.query(
+   `SELECT (EXTRACT(EPOCH FROM GREATEST(MAX(t.ended_at),MAX(t.started_at),MAX(sp.last_sample_at)))*1000)::bigint AS ms
+    FROM m02.inspection_task t
+    LEFT JOIN m02.odm_sample_progress sp ON sp.task_id=t.id
+    WHERE t.factory_id=$1 AND t.device_id=$2 AND t.data_environment='SIMULATED'`,
+   [actor.factory,deviceId]
+  );
+  return Number(r.rows[0]?.ms||0);
+ }
  async verifyRecord(factory:string,record:any,db:Pick<PoolClient,'query'>=pool){
   if(!record.binding_id||!record.task_id)return null;
   const r=await db.query(`SELECT b.assignment,o.line_id AS odm_line_id,t.started_at,t.ended_at,a.effective_at FROM m02.task_device_binding b JOIN m02.inspection_task t ON t.id=b.task_id LEFT JOIN m02.odm_order_binding o ON o.binding_id=b.id JOIN LATERAL (SELECT * FROM m02.binding_ack WHERE factory_id=$1 AND device_id=$2 AND capture_session_id=$3 AND result='APPLIED' AND first_capture_sequence<=$4 ORDER BY first_capture_sequence DESC,recorded_at DESC LIMIT 1) a ON a.binding_id=b.id WHERE b.id=$5 AND b.task_id=$6 AND b.binding_version=$7 AND b.device_id=$2 AND b.factory_id=$1 AND a.effective_at<=$8::timestamptz AND t.started_at<=$8::timestamptz AND (t.ended_at IS NULL OR $8::timestamptz<=t.ended_at)`,[factory,record.device_id,record.capture_session_id,record.capture_sequence,record.binding_id,record.task_id,record.binding_version,record.sample_time]);

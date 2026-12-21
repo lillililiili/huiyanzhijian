@@ -1,0 +1,10 @@
+{
+  "revision": "56f5bf25",
+  "changed": [
+    "tests/backend/canonical.test.ts",
+    "apps/web/src/app/hashRoute.ts"
+  ],
+  "allowed": [
+    "tests/backend/"
+  ]
+}

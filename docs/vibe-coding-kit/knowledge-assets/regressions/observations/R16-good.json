@@ -1,0 +1,37 @@
+{
+  "base": [
+    "a",
+    "b"
+  ],
+  "increment": [
+    [
+      "c",
+      2
+    ],
+    [
+      "a",
+      1
+    ],
+    [
+      "d",
+      0
+    ]
+  ],
+  "times": {
+    "a": 1,
+    "b": 4,
+    "c": 2,
+    "d": 0
+  },
+  "display": [
+    "d",
+    "a",
+    "c",
+    "b"
+  ],
+  "failed_refresh": [
+    "a",
+    "b"
+  ],
+  "after_filter_count": 4
+}

@@ -114,7 +114,7 @@ $('run-list').addEventListener('click',async event=>{
 $('refresh').addEventListener('click',()=>refresh(true));
 $('older').addEventListener('click',()=>{if(nextBefore){before=nextBefore;detail().catch(e=>error(e.message));}});
 $('latest').addEventListener('click',()=>{before=0;detail().catch(e=>error(e.message));});
-setInterval(()=>{if(!document.hidden&&activeTab!=='workbench'&&Date.now()-lastPollAt>=pollMs){lastPollAt=Date.now();void refresh();}updateFreshness();},250);
+setInterval(()=>{if(!document.hidden&&!['drills','workbench'].includes(activeTab)&&Date.now()-lastPollAt>=pollMs){lastPollAt=Date.now();void refresh();}updateFreshness();},250);
 api('/session').then(result=>{csrf=result.csrf;signedIn(true);refresh(true);}).catch(()=>signedIn(false));
 
 const productionForm=$('production-form');

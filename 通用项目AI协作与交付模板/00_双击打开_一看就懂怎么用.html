@@ -1,0 +1,1106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>通用项目 AI 协作与防翻车工具箱</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --border: #dfe4ec;
+      --text: #1d2736;
+      --muted: #59677a;
+      --primary: #1d5cff;
+      --primary-hover: #1547cc;
+      --primary-soft: #eef3ff;
+      --danger: #c93b2b;
+      --danger-soft: #fdf1f0;
+      --warn: #b26200;
+      --warn-soft: #fff8eb;
+      --ok: #177a48;
+      --ok-soft: #edf9f2;
+      --shadow: 0 2px 8px rgba(18, 32, 56, 0.05);
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      font-size: 14px;
+    }
+
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .header {
+      background: linear-gradient(135deg, #16243d 0%, #203a6b 100%);
+      color: #fff;
+      padding: 22px 28px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    .header-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .header h1 {
+      margin: 0 0 4px;
+      font-size: 22px;
+      font-weight: 700;
+    }
+
+    .header p {
+      margin: 0;
+      color: rgba(255, 255, 255, 0.86);
+      font-size: 14px;
+    }
+
+    .mode-switch {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.12);
+      padding: 4px;
+      border-radius: 8px;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.85);
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .mode-btn.active {
+      background: #ffffff;
+      color: #16243d;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+    }
+
+    .mode-banner {
+      margin-top: 12px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.1);
+      font-size: 13px;
+      color: #eef4ff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .mode-banner a {
+      color: #fff;
+      text-decoration: underline;
+      font-weight: 600;
+    }
+
+    .nav-tabs {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: #ffffff;
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+    }
+
+    .nav-tabs-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 0 28px;
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      padding: 13px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+      border-bottom: 3px solid transparent;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.15s, border-color 0.15s;
+    }
+
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      color: var(--primary);
+      border-bottom-color: var(--primary);
+    }
+
+    .main {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 28px 56px;
+    }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* 等高定宽筛选栏（37px 对齐） */
+    .filters {
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      flex: 0 0 auto;
+    }
+
+    .field label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .field input,
+    .field select {
+      height: 37px;
+      padding: 0 11px;
+      border: 1px solid #cbd3df;
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--text);
+      background: #fff;
+    }
+
+    .field.w-search input { width: 236px; }
+    .field.w-enum select { width: 164px; }
+
+    .filter-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      height: 37px;
+      padding: 0 15px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s;
+      text-decoration: none;
+    }
+
+    .btn:hover { background: #f3f5f9; text-decoration: none; }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover { background: var(--primary-hover); color: #fff; }
+
+    .btn-sm {
+      height: 32px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+
+    .grid-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+      gap: 16px;
+    }
+
+    .action-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 11px;
+      transition: border-color 0.15s, opacity 0.2s;
+    }
+
+    .action-card:hover { border-color: #9bb5ff; }
+
+    .action-card.lite-optional {
+      opacity: 0.52;
+      background: #fafbfd;
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .step-badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--primary-soft);
+      color: var(--primary);
+      white-space: nowrap;
+    }
+
+    .tag-lite {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--ok-soft);
+      color: var(--ok);
+    }
+
+    .tag-team {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+
+    .card-title {
+      margin: 6px 0 4px;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .card-desc {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .pitfall-tip {
+      background: var(--danger-soft);
+      border-left: 3px solid var(--danger);
+      padding: 8px 10px;
+      border-radius: 4px;
+      font-size: 12.5px;
+      color: #8a2216;
+    }
+
+    .file-list {
+      font-size: 12.5px;
+      color: var(--muted);
+      background: #f8f9fc;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px dashed #d6dce8;
+    }
+
+    .card-footer {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+
+    .flow-steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+    }
+
+    .flow-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+
+    .flow-box h3 {
+      margin: 0 0 8px;
+      font-size: 15px;
+      color: var(--primary);
+    }
+
+    .flow-box ul {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    .flow-box li { margin-bottom: 5px; }
+
+    .check-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 10px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      cursor: pointer;
+    }
+
+    .check-item.checked {
+      background: #f5fbf7;
+      border-color: #a9dfc0;
+    }
+
+    .check-item input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      margin-top: 3px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .check-item-title {
+      font-weight: 700;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+
+    .check-item-sub {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .table-wrap {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 11px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: #f7f9fc;
+      font-weight: 700;
+      color: #344256;
+      white-space: nowrap;
+    }
+
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: #fafcff; }
+
+    /* 只读预览弹窗（900px 宽，底部单一关闭按钮） */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 25, 42, 0.52);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      background: #ffffff;
+      width: 100%;
+      max-width: 900px;
+      max-height: 88vh;
+      border-radius: 12px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-header {
+      padding: 16px 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .modal-header h2 {
+      margin: 0;
+      font-size: 17px;
+    }
+
+    .modal-body {
+      padding: 18px 22px;
+      overflow-y: auto;
+    }
+
+    .modal-tip {
+      background: var(--primary-soft);
+      color: #163b9c;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+
+    .prompt-pre {
+      background: #161f30;
+      color: #eef3fc;
+      padding: 16px;
+      border-radius: 8px;
+      font-family: Consolas, "Microsoft YaHei", monospace;
+      font-size: 13px;
+      line-height: 1.65;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
+    }
+
+    .modal-footer {
+      padding: 12px 22px;
+      border-top: 1px solid var(--border);
+      background: #f9fafc;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #177a48;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(8px);
+      transition: all 0.2s ease;
+      z-index: 200;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 768px) {
+      .grid-cards { grid-template-columns: 1fr; }
+      .flow-steps { grid-template-columns: 1fr; }
+      .field.w-search input, .field.w-enum select { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="header">
+    <div class="container">
+      <div class="header-top">
+        <div>
+          <h1>通用项目 AI 协作与防翻车工具箱</h1>
+          <p>点当前要做的事 → 复制指令把 <code>【】</code> 换成项目材料发给 AI。</p>
+        </div>
+        <div class="mode-switch" role="group" aria-label="项目规模切换">
+          <button type="button" class="mode-btn active" id="modeFullBtn">团队完整版（9 步）</button>
+          <button type="button" class="mode-btn" id="modeLiteBtn">1～2 人极简版（5 步）</button>
+        </div>
+      </div>
+      <div class="mode-banner">
+        <span id="modeBannerText">当前：团队完整版（9 步全开，含多人拆底座与硬件/第三方接口对账）</span>
+        <a href="README_3分钟上手说明.md" target="_blank">打开 3 分钟文字说明</a>
+      </div>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" aria-label="主导航">
+    <div class="nav-tabs-inner">
+      <button type="button" class="tab-btn active" data-tab="panel-actions">1. 按动作拿指令（9 项）</button>
+      <button type="button" class="tab-btn" data-tab="panel-roadmap">2. 从立项到发版（6 步）</button>
+      <button type="button" class="tab-btn" data-tab="panel-pitfalls">3. 提测自查（10 大坑）</button>
+      <button type="button" class="tab-btn" data-tab="panel-files">4. 全部文件（31 个）</button>
+    </div>
+  </nav>
+
+  <main class="main">
+    <!-- Tab 1: 按动作拿指令 -->
+    <section id="panel-actions" class="tab-panel active">
+      <div class="grid-cards" id="actionCardsGrid"></div>
+    </section>
+
+    <!-- Tab 2: 6步路线 -->
+    <section id="panel-roadmap" class="tab-panel">
+      <div class="flow-steps">
+        <div class="flow-box">
+          <h3>第 1 步：建库拷入地基（5 分钟）</h3>
+          <ul>
+            <li>把 <code>01_新项目第一天直接拷进根目录/</code> 拷进代码库。</li>
+            <li>填好 <code>AGENTS.md</code> 端口目录与 <code>CONTEXT.md</code> 业务词、角色权限。</li>
+          </ul>
+        </div>
+        <div class="flow-box">
+          <h3>第 2 步：开会拆清“已拍板”与“待确认”</h3>
+          <ul>
+            <li>用提示词 01 把纪要拆成已拍板、仅提议、待确认三张表。</li>
+            <li>问客户或厂家前先过六道免问筛；未定规则禁让 AI 瞎编写死。</li>
+          </ul>
+        </div>
+        <div class="flow-box">
+          <h3>第 3 步：拿 1 张代表页选版，补全五态</h3>
+          <ul>
+            <li>用真实中文数据出 A/B 两版选定风格；界面只写数字和动作，禁套话、同页不重复。</li>
+            <li>串起空数据、报错重试、只读单关闭按钮、保存后按 F5 刷新仍在。</li>
+          </ul>
+        </div>
+        <div class="flow-box">
+          <h3>第 4 步：先花半天搭「G00 公共底座」</h3>
+          <ul>
+            <li>定死每张数据库表归哪个模块唯一写，清掉原型硬编码假数组。</li>
+            <li>先写好公共请求、筛选表格、弹窗、中文状态徽章、北京时间转换与权限中间件，再分头写页面。</li>
+          </ul>
+        </div>
+        <div class="flow-box">
+          <h3>第 5 步：一窗口一件事 + 换窗口挑刺</h3>
+          <ul>
+            <li>写功能、修 Bug 分开开窗口，禁顺手改隔壁模块。</li>
+            <li>提测前开新窗口跑挑刺卡，执行 <code>check_repo_guard.py</code> 和 <code>check_copy_style.py</code>。</li>
+          </ul>
+        </div>
+        <div class="flow-box">
+          <h3>第 6 步：双角色对账与干净环境验包</h3>
+          <ul>
+            <li>双账号验证 <strong>列表总数 = 统计卡 = 导出全量行数</strong>。</li>
+            <li>用 <code>check_release_zip.py</code> 打包验哈希与 UTF-8 中文名，如实按界面/后端/真机三档登记结果。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: 10大坑自检 -->
+    <section id="panel-pitfalls" class="tab-panel">
+      <div class="filters">
+        <div class="field w-enum">
+          <label for="pitfallRoleSelect">负责岗位</label>
+          <select id="pitfallRoleSelect">
+            <option value="ALL">全部岗位（10 项）</option>
+            <option value="前端">前端必查</option>
+            <option value="后端">后端必查</option>
+            <option value="对接">硬件与外部接口</option>
+            <option value="测试与发布">测试、部署与文档</option>
+          </select>
+        </div>
+        <div class="filter-actions">
+          <button type="button" class="btn" id="resetChecksBtn">清空勾选</button>
+          <a class="btn" href="03_必查大坑清单与实战Excel表/所有项目最常翻车的10大坑自查表.md" target="_blank">打开详细版</a>
+        </div>
+        <div style="margin-left:auto; font-weight:700; color:var(--primary); height:37px; display:flex; align-items:center;" id="checkProgressText">
+          已核对：0 / 10 项
+        </div>
+      </div>
+      <div id="pitfallsList"></div>
+    </section>
+
+    <!-- Tab 4: 全部文件速查 -->
+    <section id="panel-files" class="tab-panel">
+      <div class="filters">
+        <div class="field w-search">
+          <label for="fileSearchInput">搜索文件名或用途</label>
+          <input type="text" id="fileSearchInput" placeholder="如：AGENTS、文案、修Bug、Excel..." />
+        </div>
+        <div class="field w-enum">
+          <label for="fileGroupSelect">目录分类</label>
+          <select id="fileGroupSelect">
+            <option value="ALL">全部分类</option>
+            <option value="01_新项目根目录骨架">01 新项目根目录骨架</option>
+            <option value="02_日常提示词与派工卡">02 日常提示词与派工卡</option>
+            <option value="03_防坑清单与实战Excel">03 防坑清单与实战Excel</option>
+            <option value="04_实用自动化检查脚本">04 实用自动化检查脚本</option>
+          </select>
+        </div>
+        <div class="filter-actions">
+          <button type="button" class="btn" id="fileResetBtn">重置筛选</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:72px;">序号</th>
+              <th style="width:175px;">分类</th>
+              <th style="width:310px;">文件名称（点击打开）</th>
+              <th>用途</th>
+              <th style="width:120px;">小项目</th>
+            </tr>
+          </thead>
+          <tbody id="filesTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- 只读预览弹窗（900px 宽，底部单一关闭按钮） -->
+  <div class="modal-backdrop" id="promptModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modalTitle">指令预览</h2>
+        <button type="button" class="btn btn-primary btn-sm" id="modalCopyBtn">复制指令</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-tip" id="modalUsageTip"></div>
+        <pre class="prompt-pre" id="modalPromptText"></pre>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" id="modalCloseBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="copyToast">已复制到剪贴板</div>
+
+  <script>
+    const ACTION_CARDS = [
+      {
+        step: "第 1 步｜新项目开工",
+        lite: true,
+        title: "建库第 1 天搭好 AI 规矩地基（5 分钟）",
+        desc: "拷入 AGENTS.md、CONTEXT.md 和 6 个技能，填好端口与业务词。",
+        pitfall: "AGENTS.md 保持 8KB 内，日常交接统一写进 WORKPACKAGE_HISTORY.md。",
+        fileLabel: "01_新项目第一天直接拷进根目录/AGENTS.md",
+        fileHref: "01_新项目第一天直接拷进根目录/AGENTS.md",
+        tip: "先把 01 目录拷入新仓库根目录，再把下面指令发给 AI：",
+        prompt: `我已把通用模板拷进根目录。请读取 \`AGENTS.md\` 和 \`CONTEXT.md\`，结合当前代码目录及以下项目简介：
+
+【写清项目做什么、有哪些端与角色、前后端技术栈】
+
+把 \`AGENTS.md\` 和 \`CONTEXT.md\` 里的 \`【】\` 填成真实信息（\`AGENTS.md\` 控制在 6KB 内；文档要求：文案说人话、简明、一事一说：不写套话（如“纳入”“依据”“分母为”“综上所述”）；不要有废话）。未定规则列出来问我，不瞎编。`
+      },
+      {
+        step: "第 2 步｜开完会",
+        lite: false,
+        title: "把会议记录拆成「已拍板 vs 待确认」",
+        desc: "分清已点头定案项、随口提议项、缺材料待问项，写出可验收动作。",
+        pitfall: "“以后可以试试合后台”只是提议，严禁当成已拍板需求改代码。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/01_开完会理清需求与待确认项.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/01_开完会理清需求与待确认项.md",
+        tip: "附上会议转写稿或聊天记录发给 AI：",
+        prompt: `我们在做【项目名称】，附上【会议记录 / 聊天原话】和【现有文档】。
+请读 \`.agents/skills/meeting-to-action-plan/SKILL.md\`（无则按本指令做），拆成三张表。
+写作要求：文案说人话、简明、一事一说：不写套话（如“纳入”“依据”“分母为”“综上所述”）；不要有废话。
+
+1. 《已拍板可立即开工项》：写成“角色 → 入口与操作 → 保存并按 F5 刷新看到什么 → 异常提示什么”，注明拍板人与位置。
+2. 《仅讨论提议（本轮不动代码）》：未最终拍板的建议单列。
+3. 《待确认问题与缺件清单》：写清缺什么、找谁、约定答复日（没定填“未约定”）。
+最后附 120 字内群确认消息。`
+      },
+      {
+        step: "第 3 步｜对外发问前",
+        lite: false,
+        title: "问客户或厂家前先过「免打扰六道筛」",
+        desc: "砍掉资料里已有的问题和软件常识，改成 30 秒能回 A/B 的人话选择题。",
+        pitfall: "禁向业务方发“幂等、外键软删除、UTC、游标”等词，禁发无选项问答题。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/02_发给客户或厂家的免打扰提问单.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/02_发给客户或厂家的免打扰提问单.md",
+        tip: "贴上你的待问草稿发给 AI 过滤：",
+        prompt: `我准备向【甲方负责人 / 操作员 / 厂家工程师】确认以下草稿：
+【粘贴草稿】
+
+请读 \`.agents/skills/external-question-filter/SKILL.md\`，砍掉：①资料代码能查到的、②通用常识、③可设默认配置的、④纯内部技术选型的、⑤二期不急的。
+剩余真卡点最多留 5 条，改成带【A（推荐）/ B】的人话选择题（找厂家时写明要 1 条真机脱敏原始报文样本）。
+文案要求：文案说人话、简明、一事一说：不写套话（如“纳入”“依据”“分母为”“综上所述”）；不要有废话。输出《内部直接拍板免问项》和《可发出正文》。`
+      },
+      {
+        step: "第 4 步｜画界面做原型",
+        lite: true,
+        title: "AI 出 A/B 两版界面选型并补齐五态",
+        desc: "拿 1 张代表页用真实中文数据选定风格，串起空态、报错重试、只读与保存刷新。",
+        pitfall: "界面只写数字和要做的事，禁套话副标题，禁横幅/卡片/表头重复报同一数字。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/04_给AI出多版界面方案并选型.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/04_给AI出多版界面方案并选型.md",
+        tip: "新做或改版页面时复制发送：",
+        prompt: `请为【PC管理端 / Web前台 / 手机端】的【角色名】设计【页面名】，尺寸【如 1920×1080 兼容 1366 宽】，保留字段与按钮【填内容】。
+
+界面文案铁律：文案说人话、简明、一事一说：只写数字和要做的事，不写套话（如“纳入”“依据”“分母为”）；同一事实只说一次，同页面不重复。（例：删掉“系统已将超时单纳入统计，当前分母为 20 单，待处理 3 单”这种副标题，别在横幅、统计卡、表头连报三次“3 单”，全页只留一处 \`3 单超时\` + \`去处理\`。）
+
+先做这 1 张代表页，用真实感中文数据（禁用 test123、英文状态码、长UUID、第0条）出 A/B 两版及《选版对比表》；定稿后补齐跳详情单号一致、空态、报错重试、只读单关闭按钮、保存按 F5 刷新仍在。`
+      },
+      {
+        step: "第 5 步｜原型转开发",
+        lite: false,
+        title: "先拆单表归属与搭「G00 公共底座」再派活",
+        desc: "清掉原型假数组，定死每张表归谁写，统一写好公共弹窗/表格/状态徽章/权限中间件。",
+        pitfall: "跳过公共底座直接分头写页面，3 天后必出 5 套样式和冲突字段名。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/05_原型定稿转正式开发与搭公共底座.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/05_原型定稿转正式开发与搭公共底座.md",
+        tip: "开只读设计窗口发送：",
+        prompt: `原型已定稿。本窗口**只出设计方案，先不写业务页代码**。请读 \`AGENTS.md\`、\`CONTEXT.md\` 和 \`.agents/skills/prototype-to-dev-plan/SKILL.md\`，写入 \`docs/02_模块归属与外部接口对账单.md\`（文案说人话、简明、一事一说：不写套话（如“纳入”“依据”“分母为”“综上所述”）；不要有废话）：
+1. 列出需删掉的原型硬编码假数据，清掉页面套话与同页重复数字块；
+2. 模块边界与数据库单表归属（每表仅 1 个模块可写，含软删除部分唯一索引与历史归属快照）；
+3. 前后端统一接口路径、字段名与中文状态映射；
+4. 先落地的 \`G00 公共底座\` 清单，以及目录不重叠的并行任务卡表。`
+      },
+      {
+        step: "第 6 步｜写新功能",
+        lite: true,
+        title: "派给 AI 写单个模块/新页面（守边界卡）",
+        desc: "限死改动目录、强制复用公共件、写前先报 4 行计划、写完按 F5 刷新实测。",
+        pitfall: "做 A 模块发现 B 模块问题只记单，严禁在当前窗口顺手一起改。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/06_派给AI写新功能任务卡.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/06_派给AI写新功能任务卡.md",
+        tip: "每次开发具体页面或接口时套用：",
+        prompt: `请读 \`AGENTS.md\`、\`CONTEXT.md\`、\`.agents/skills/ui-delivery-check/SKILL.md\` 与 \`.agents/skills/backend-and-db-guard/SKILL.md\`。本窗口只做以下功能：
+- 目标：【谁在哪个页面做什么】
+- 允许改：【目录】；禁碰：【G00底座、已提交的旧SQL迁移、其他模块】
+- 必复用：【G00筛选分页外壳、状态徽章、北京时间转换、权限中间件】
+- 验收：①界面文案只写数字和要做的事，不写套话（如“纳入”“依据”“分母为”），同一事实同页面不重复；②保存后按F5刷新重开全显中文名，列表总数=统计卡=导出全量行数；③漏填、连点两次或无权账号访问/拼ID均拦截；④不坏相邻旧功能。
+
+先查 \`git status\` 输出 4 行计划，编码后跑通测试、build 与真浏览器回读（0 报错），最后在 \`docs/WORKPACKAGE_HISTORY.md\` 留 5 行记录（无套话无废话）。`
+      },
+      {
+        step: "第 7 步｜修 Bug",
+        lite: true,
+        title: "线上/测试报 Bug（外科手术最小修复卡）",
+        desc: "先找根因行号、先写防复发单测、最小改动修复并去真页面按 F5 刷新核对。",
+        pitfall: "修完正向放行，必须顺手测反向拦截没被破坏。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/08_派给AI修Bug外科手术卡.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/08_派给AI修Bug外科手术卡.md",
+        tip: "开独立修复窗口发送：",
+        prompt: `请读 \`AGENTS.md\`。本窗口只做最小范围 Bug 修复，禁顺带重构或加功能：
+- 故障与复现步骤：【角色、入口、报错表现】
+- 期望结果与保留旧行为：【期望结果与历史归属不变要求】
+- 允许修改路径：【目录】
+
+按顺序执行：①定位首次偏差的文件行号报根因；②先补一条复现该 Bug 的测试；③最小修复（禁改旧SQL迁移；界面提示只写数字和要做的事，禁套话与同页重复）；④真浏览器按 F5 刷新与换角色核对（0 报错），核 \`git diff\` 干净后记 5 行交接。`
+      },
+      {
+        step: "第 8 步｜外部与硬件接口",
+        lite: false,
+        title: "硬件协议 / 第三方接口字段与三层成功对账",
+        desc: "按上报、查询、外推、流媒体四条线核清经纬度、单位、时间、默认 0 与对方业务签收。",
+        pitfall: "HTTP 200 只代表网通了，不代表对方业务真入账；硬件发 0 常代表未知而非异常。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/09_硬件设备或第三方接口对账卡.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/09_硬件设备或第三方接口对账卡.md",
+        tip: "附上协议或样本报文发给 AI：",
+        prompt: `正在对接【设备型号版本 / 第三方平台】，附上【协议 / 样本报文 / 现有代码】。
+请读 \`.agents/skills/external-interface-and-acceptance/SKILL.md\`，禁脑补未写明的规则（输出遵守：文案说人话、简明、一事一说：不写套话（如“纳入”“依据”“分母为”“综上所述”）；不要有废话）：
+1. 按「往我方报 / 来查我方 / 我方外推 / 音视频文件流」拆清发起方、接收方与重试幂等单号；
+2. 填《字段责任对账表》：核清经纬度顺序与坐标系（WGS84/GCJ-02）、单位与基准面、采集时间 vs 收到时间、默认 0 是未知还是异常；
+3. 拆开「HTTP 200」、「对方业务成功码签收」、「真机物理生效」三层状态；
+4. 列出找对方确认的问题及索取 1 条真机脱敏样本的人话清单。`
+      },
+      {
+        step: "第 9 步｜挑刺与打包发版",
+        lite: true,
+        title: "换新窗口独立挑刺 &amp; 脚本验包移机发版",
+        desc: "开干净窗口专挑越权、死锁、套话重复和慢查询；用 4 个脚本查代码边界、文案与发布 ZIP。",
+        pitfall: "别用写代码的原窗口自己审自己；本机能跑不等于发到麒麟/Linux 机器能解压启动。",
+        fileLabel: "02_日常指挥AI提示词与派工卡/10_提测前让另一个AI独立挑刺.md",
+        fileHref: "02_日常指挥AI提示词与派工卡/10_提测前让另一个AI独立挑刺.md",
+        tip: "提测合并前，新开一个干净 AI 窗口发送：",
+        prompt: `你是独立挑刺审查员。请读 \`AGENTS.md\`、\`.agents/skills/ui-delivery-check/SKILL.md\` 和 \`.agents/skills/backend-and-db-guard/SKILL.md\`，审查当前 \`git status\` 与 \`git diff\`：
+1. 有无越界改隔壁模块、原地改旧 SQL 迁移文件、残留密码或本机盘符路径？
+2. 列表/详情/统计/下载/实时推送 5 处数据权限是否一致？撤权断连、软删除同号重登、调人后旧历史归属有无漏洞？
+3. 事务内有无漏传 \`tx\` 二次借连接或调外部慢接口？列表有无扫明细大表？重试有无幂等保护？
+4. 界面是否违反“只写数字和要做的事，不写套话（如‘纳入’‘依据’‘分母为’）；同一事实只说一次，同页面不重复”？有无英文枚举、\`undefined/NaN\`、UTC 时间、\`第 0 条\` 或重复关闭按钮？文档是否违反“不写套话（如‘纳入’‘依据’‘分母为’‘综上所述’）；不要有废话”？
+只输出有确切 \`文件:行号\` 的【致命必改 / 一般建议】和最小改法。`
+      }
+    ];
+
+    const PITFALLS = [
+      { id: "p1", role: "后端", title: "坑 1：权限只拦了列表，详情、统计、下载附件、实时推送漏了", detail: "5 处入口共用同一范围过滤；撤权或退出登录后，旧连接与临时播放票据立刻失效。" },
+      { id: "p2", role: "后端", title: "坑 2：人员调部门或改了新规则，把以前的“历史老账”也改了", detail: "以前产生的历史告警、旧单据和已归档报告必须留原站点、保持原判定快照不变。" },
+      { id: "p3", role: "后端", title: "坑 3：软删除跟“关联检查 / 同号重新登记 / 多角色保存”打架", detail: "查有效绑定排除已软删除行；删后重登的唯一索引只针对未删除行；编辑角色保留原有合法旧角色。" },
+      { id: "p4", role: "前端", title: "坑 4：假保存刷新就丢、露英文/数字 ID、满屏套话与同页重复数字", detail: "按 F5 刷新仍在且显中文名；界面只写数字和动作、无套话、同页不重复；0 英文枚举、北京时间、从第 1 条起算。" },
+      { id: "p5", role: "前端", title: "坑 5：列表总条数、顶部统计卡、导出 Excel/CSV 三处数字对不上", detail: "造超 1 页数据核对全量导出而非仅第 1 页；负数、0、空值用 Excel 真打开可算求和。" },
+      { id: "p6", role: "后端", title: "坑 6：连点两下、断网重传、离线旧报文补传造出重单或“假在线”", detail: "按钮防连点 + 后端请求号幂等去重；迟到的离线旧报文只入历史账，不刷假在线、不串新批次。" },
+      { id: "p7", role: "后端", title: "坑 7：上万条卡死，两人同点报 503 连接池死锁", detail: "事务内子查询全透传同一 tx 且禁调外网；列表禁扫日志/采样明细大表；后台隐藏标签暂停轮询。" },
+      { id: "p8", role: "对接", title: "坑 8：调外部或硬件接口，看到 HTTP 200 就标签收、默认 0 当异常", detail: "拆开网络 200、对方业务成功码、真机现场生效三层；拿真机样本核经纬度顺序、坐标系、单位与默认 0 含义。" },
+      { id: "p9", role: "测试与发布", title: "坑 9：本机能跑，打成 ZIP 发到客户麒麟/Linux 服务器就乱码瘫痪", detail: "跑 check_release_zip.py 验 UTF-8 编码与清单；干净环境实测解压、旧库升级、不伤客户原网站、重启仍在。" },
+      { id: "p10", role: "测试与发布", title: "坑 10：文档满篇套话废话、删图题留错图，或把模拟跑通吹成现场验收", detail: "跑 check_copy_style.py 0 套话废话；Word 逐页核图片型号、批注数与附件；下载样本图真能打开；三档验收如实登记。" }
+    ];
+
+    const ALL_FILES = [
+      { group: "01_新项目根目录骨架", name: "AGENTS.md", href: "01_新项目第一天直接拷进根目录/AGENTS.md", purpose: "代码库根目录给 AI 自动加载的总规矩（含界面与文档文案铁律，< 8KB）", lite: "必用" },
+      { group: "01_新项目根目录骨架", name: "CONTEXT.md", href: "01_新项目第一天直接拷进根目录/CONTEXT.md", purpose: "业务黑话翻译表、角色数据范围表与单据状态表", lite: "必用" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/ui-delivery-check/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/ui-delivery-check/SKILL.md", purpose: "前端文案去套话同页去重、五态、对齐与全量导出自检技能", lite: "必用" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/backend-and-db-guard/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/backend-and-db-guard/SKILL.md", purpose: "后端事务透传 tx、五处权限一致、幂等防重与迁移只增不改技能", lite: "必用" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/external-question-filter/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/external-question-filter/SKILL.md", purpose: "问客户或厂家前的免打扰六道过滤筛技能", lite: "按需" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/meeting-to-action-plan/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/meeting-to-action-plan/SKILL.md", purpose: "会议记录拆已拍板、仅提议与待确认缺件技能", lite: "按需" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/prototype-to-dev-plan/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/prototype-to-dev-plan/SKILL.md", purpose: "原型清假数据、定单表归属、抽 G00 公共底座与派工技能", lite: "多人必用" },
+      { group: "01_新项目根目录骨架", name: ".agents/skills/external-interface-and-acceptance/SKILL.md", href: "01_新项目第一天直接拷进根目录/.agents/skills/external-interface-and-acceptance/SKILL.md", purpose: "硬件与第三方四链路对账、三层回执与三级验收技能（附 CSV 表）", lite: "接外部必用" },
+      { group: "01_新项目根目录骨架", name: "docs/01_需求与待确认问题台账.md", href: "01_新项目第一天直接拷进根目录/docs/01_需求与待确认问题台账.md", purpose: "记拍板事项与待答复卡点，防 AI 瞎编未定规则", lite: "推荐" },
+      { group: "01_新项目根目录骨架", name: "docs/02_模块归属与外部接口对账单.md", href: "01_新项目第一天直接拷进根目录/docs/02_模块归属与外部接口对账单.md", purpose: "锁死哪张表归哪个模块写，登记外部接口字段与成功条件", lite: "多人/接外部必用" },
+      { group: "01_新项目根目录骨架", name: "docs/03_功能进度与三级验收台账.md", href: "01_新项目第一天直接拷进根目录/docs/03_功能进度与三级验收台账.md", purpose: "如实分档登记：界面演示 / 真实后端 / 真机现场", lite: "推荐" },
+      { group: "01_新项目根目录骨架", name: "docs/WORKPACKAGE_HISTORY.md", href: "01_新项目第一天直接拷进根目录/docs/WORKPACKAGE_HISTORY.md", purpose: "每次收工记 5 行交接，防止 AGENTS.md 膨胀", lite: "必用" },
+      { group: "02_日常提示词与派工卡", name: "01_开完会理清需求与待确认项.md", href: "02_日常指挥AI提示词与派工卡/01_开完会理清需求与待确认项.md", purpose: "会议记录转可验收动作与待确认表", lite: "按需" },
+      { group: "02_日常提示词与派工卡", name: "02_发给客户或厂家的免打扰提问单.md", href: "02_日常指挥AI提示词与派工卡/02_发给客户或厂家的免打扰提问单.md", purpose: "过滤免问项，输出带推荐选项的确认话术", lite: "按需" },
+      { group: "02_日常提示词与派工卡", name: "03_排工期与对外汇报真实进度.md", href: "02_日常指挥AI提示词与派工卡/03_排工期与对外汇报真实进度.md", purpose: "拆内部先行项与外部前置条件，不编假死期", lite: "按需" },
+      { group: "02_日常提示词与派工卡", name: "04_给AI出多版界面方案并选型.md", href: "02_日常指挥AI提示词与派工卡/04_给AI出多版界面方案并选型.md", purpose: "出 A/B 代表页选方向并补齐五态（内置界面文案铁律）", lite: "常用" },
+      { group: "02_日常提示词与派工卡", name: "05_原型定稿转正式开发与搭公共底座.md", href: "02_日常指挥AI提示词与派工卡/05_原型定稿转正式开发与搭公共底座.md", purpose: "清假数据、定表归属、先搭 G00 公共底座再分头写页面", lite: "多人必用" },
+      { group: "02_日常提示词与派工卡", name: "06_派给AI写新功能任务卡.md", href: "02_日常指挥AI提示词与派工卡/06_派给AI写新功能任务卡.md", purpose: "限目录、复用底座、先报 4 行计划再写代码", lite: "必用" },
+      { group: "02_日常提示词与派工卡", name: "07_老系统改需求防改坏旧功能.md", href: "02_日常指挥AI提示词与派工卡/07_老系统改需求防改坏旧功能.md", purpose: "老系统加分级、改权限前的旧数据与旧客户端兼容排查", lite: "改老系统必用" },
+      { group: "02_日常提示词与派工卡", name: "08_派给AI修Bug外科手术卡.md", href: "02_日常指挥AI提示词与派工卡/08_派给AI修Bug外科手术卡.md", purpose: "先找根因、先补回归测试、最小修复并按 F5 刷新核对", lite: "必用" },
+      { group: "02_日常提示词与派工卡", name: "09_硬件设备或第三方接口对账卡.md", href: "02_日常指挥AI提示词与派工卡/09_硬件设备或第三方接口对账卡.md", purpose: "核协议差异、经纬度单位、默认 0 与三层回执并索取真机样本", lite: "接外部必用" },
+      { group: "02_日常提示词与派工卡", name: "10_提测前让另一个AI独立挑刺.md", href: "02_日常指挥AI提示词与派工卡/10_提测前让另一个AI独立挑刺.md", purpose: "新窗口交叉挑刺权限、死锁、套话重复与越界改动", lite: "强烈推荐" },
+      { group: "02_日常提示词与派工卡", name: "11_全链路测试与发版部署验收卡.md", href: "02_日常指挥AI提示词与派工卡/11_全链路测试与发版部署验收卡.md", purpose: "双角色主流程对账 + 交付 ZIP 包移机安装五步验收", lite: "发版必用" },
+      { group: "02_日常提示词与派工卡", name: "12_写客户演示稿_改批注文档与新人AI陪练.md", href: "02_日常指挥AI提示词与派工卡/12_写客户演示稿_改批注文档与新人AI陪练.md", purpose: "写演示稿与一线手册、改客户 Word 批注、新人技术陪练", lite: "按需" },
+      { group: "03_防坑清单与实战Excel", name: "所有项目最常翻车的10大坑自查表.md", href: "03_必查大坑清单与实战Excel表/所有项目最常翻车的10大坑自查表.md", purpose: "提测前 2 分钟自查 10 类高频翻车点", lite: "必用" },
+      { group: "03_防坑清单与实战Excel", name: "新人3天上手与带教速查卡.md", href: "03_必查大坑清单与实战Excel表/新人3天上手与带教速查卡.md", purpose: "新人 3 天实战动作、桌头四不准与 1 分钟口试收活法", lite: "带人必用" },
+      { group: "03_防坑清单与实战Excel", name: "项目全流程实战台账与测试表.xlsx", href: "03_必查大坑清单与实战Excel表/项目全流程实战台账与测试表.xlsx", purpose: "带自动汇总看板的 5 合 1 Excel（待确认项/外部接口/12条通用必测/发版核对）", lite: "测试/PM必用" },
+      { group: "04_实用自动化检查脚本", name: "check_repo_guard.py", href: "04_真能用的自动化检查小脚本/check_repo_guard.py", purpose: "零依赖查 Git 越界改动、AGENTS.md 超长、误改旧 SQL 迁移与本机路径残留", lite: "推荐" },
+      { group: "04_实用自动化检查脚本", name: "check_copy_style.py", href: "04_真能用的自动化检查小脚本/check_copy_style.py", purpose: "零依赖扫前端代码与文档，抓套话黑名单（纳入/依据/分母为等）与同页/同篇重复句", lite: "必用" },
+      { group: "04_实用自动化检查脚本", name: "check_release_zip.py", href: "04_真能用的自动化检查小脚本/check_release_zip.py", purpose: "UTF-8 安全打包防 Linux/麒麟中文乱码，核 SHA256SUMS、拦 .env 与坏 Word", lite: "发包必用" },
+      { group: "04_实用自动化检查脚本", name: "check_ui_smoke.mjs", href: "04_真能用的自动化检查小脚本/check_ui_smoke.mjs", purpose: "可选 Playwright 双视口冒烟（抓报错、500、破版、裸露异常值、套话与同页重复块）", lite: "按需" }
+    ];
+
+    let isLiteMode = false;
+    let activePromptText = "";
+    const checkedPitfalls = new Set();
+
+    function showToast(msg) {
+      const toast = document.getElementById("copyToast");
+      toast.textContent = msg;
+      toast.classList.add("show");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制到剪贴板");
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("已复制到剪贴板");
+      }
+    }
+
+    function renderActionCards() {
+      const grid = document.getElementById("actionCardsGrid");
+      grid.innerHTML = "";
+      ACTION_CARDS.forEach((item, idx) => {
+        const card = document.createElement("div");
+        card.className = "action-card" + (isLiteMode && !item.lite ? " lite-optional" : "");
+        const badgeHtml = item.lite
+          ? '<span class="tag-lite">小项目必用</span>'
+          : '<span class="tag-team">多人/外部对接（小项目可跳）</span>';
+
+        card.innerHTML = `
+          <div>
+            <div class="card-head">
+              <span class="step-badge">${item.step}</span>
+              ${badgeHtml}
+            </div>
+            <h3 class="card-title">${item.title}</h3>
+            <p class="card-desc">${item.desc}</p>
+          </div>
+          <div class="pitfall-tip">${item.pitfall}</div>
+          <div class="file-list">文件：<a href="${item.fileHref}" target="_blank">${item.fileLabel}</a></div>
+          <div class="card-footer">
+            <button type="button" class="btn btn-primary btn-sm" data-open-prompt="${idx}">查看指令</button>
+            <button type="button" class="btn btn-sm" data-quick-copy="${idx}">复制指令</button>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+
+      grid.querySelectorAll("[data-open-prompt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = ACTION_CARDS[Number(btn.getAttribute("data-open-prompt"))];
+          activePromptText = item.prompt;
+          document.getElementById("modalTitle").textContent = item.title;
+          document.getElementById("modalUsageTip").textContent = item.tip;
+          document.getElementById("modalPromptText").textContent = item.prompt;
+          document.getElementById("promptModal").classList.add("open");
+        });
+      });
+
+      grid.querySelectorAll("[data-quick-copy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = ACTION_CARDS[Number(btn.getAttribute("data-quick-copy"))];
+          copyText(item.prompt);
+        });
+      });
+    }
+
+    function renderPitfalls() {
+      const role = document.getElementById("pitfallRoleSelect").value;
+      const list = document.getElementById("pitfallsList");
+      list.innerHTML = "";
+      const visible = PITFALLS.filter((p) => role === "ALL" || p.role === role);
+
+      visible.forEach((p) => {
+        const isChecked = checkedPitfalls.has(p.id);
+        const row = document.createElement("label");
+        row.className = "check-item" + (isChecked ? " checked" : "");
+        row.innerHTML = `
+          <input type="checkbox" ${isChecked ? "checked" : ""} data-pitfall-id="${p.id}" />
+          <div>
+            <div class="check-item-title"><span class="step-badge" style="margin-right:8px;">${p.role}</span>${p.title}</div>
+            <div class="check-item-sub">${p.detail}</div>
+          </div>
+        `;
+        row.querySelector("input").addEventListener("change", (e) => {
+          if (e.target.checked) checkedPitfalls.add(p.id);
+          else checkedPitfalls.delete(p.id);
+          renderPitfalls();
+        });
+        list.appendChild(row);
+      });
+
+      const checkedVisible = visible.filter((p) => checkedPitfalls.has(p.id)).length;
+      document.getElementById("checkProgressText").textContent =
+        `已核对：${checkedVisible} / ${visible.length} 项（总计 ${checkedPitfalls.size} / ${PITFALLS.length}）`;
+    }
+
+    function renderFilesTable() {
+      const kw = document.getElementById("fileSearchInput").value.trim().toLowerCase();
+      const grp = document.getElementById("fileGroupSelect").value;
+      const tbody = document.getElementById("filesTableBody");
+      tbody.innerHTML = "";
+
+      const rows = ALL_FILES.filter((f) => {
+        const matchGrp = grp === "ALL" || f.group === grp;
+        const matchKw = !kw || f.name.toLowerCase().includes(kw) || f.purpose.toLowerCase().includes(kw) || f.lite.toLowerCase().includes(kw);
+        return matchGrp && matchKw;
+      });
+
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:28px; color:var(--muted);">无匹配文件，点“重置筛选”恢复全部 31 条。</td></tr>`;
+        return;
+      }
+
+      rows.forEach((f, idx) => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>第 ${idx + 1} 条</td>
+          <td>${f.group.replace(/^\d+_/, "")}</td>
+          <td><a href="${f.href}" target="_blank"><strong>${f.name}</strong></a></td>
+          <td>${f.purpose}</td>
+          <td><span class="${f.lite === '必用' ? 'tag-lite' : 'tag-team'}">${f.lite}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById("modeFullBtn").addEventListener("click", () => {
+      isLiteMode = false;
+      document.getElementById("modeFullBtn").classList.add("active");
+      document.getElementById("modeLiteBtn").classList.remove("active");
+      document.getElementById("modeBannerText").textContent =
+        "当前：团队完整版（9 步全开，含多人拆底座与硬件/第三方接口对账）";
+      renderActionCards();
+    });
+
+    document.getElementById("modeLiteBtn").addEventListener("click", () => {
+      isLiteMode = true;
+      document.getElementById("modeLiteBtn").classList.add("active");
+      document.getElementById("modeFullBtn").classList.remove("active");
+      document.getElementById("modeBannerText").textContent =
+        "当前：1～2 人极简版（只高亮 5 个核心动作，变浅项小项目直接跳过）";
+      renderActionCards();
+    });
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(btn.getAttribute("data-tab")).classList.add("active");
+      });
+    });
+
+    document.getElementById("pitfallRoleSelect").addEventListener("change", renderPitfalls);
+    document.getElementById("resetChecksBtn").addEventListener("click", () => {
+      checkedPitfalls.clear();
+      renderPitfalls();
+    });
+
+    document.getElementById("fileSearchInput").addEventListener("input", renderFilesTable);
+    document.getElementById("fileGroupSelect").addEventListener("change", renderFilesTable);
+    document.getElementById("fileResetBtn").addEventListener("click", () => {
+      document.getElementById("fileSearchInput").value = "";
+      document.getElementById("fileGroupSelect").value = "ALL";
+      renderFilesTable();
+    });
+
+    document.getElementById("modalCopyBtn").addEventListener("click", () => copyText(activePromptText));
+    document.getElementById("modalCloseBtn").addEventListener("click", () => {
+      document.getElementById("promptModal").classList.remove("open");
+    });
+    document.getElementById("promptModal").addEventListener("click", (e) => {
+      if (e.target.id === "promptModal") {
+        document.getElementById("promptModal").classList.remove("open");
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.getElementById("promptModal").classList.remove("open");
+      }
+    });
+
+    renderActionCards();
+    renderPitfalls();
+    renderFilesTable();
+  </script>
+</body>
+</html>

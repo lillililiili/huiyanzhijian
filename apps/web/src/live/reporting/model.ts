@@ -11,18 +11,19 @@ export function activeReportMetrics(raw?:string):Record<string,string>{
  return Object.fromEntries(Object.entries(metrics).filter(([k])=>isMetricEnabled(k,raw)));
 }
 export type ScopeInput={kind:Kind;anchor:string;order_id:string;line_id?:string;environment:string;presentation:{supplier:string;recipient:string;title:string;trends:boolean;details:boolean}};
-export type Stats={total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;quarantined:number;minimum?:number|null;maximum?:number|null;average?:number|null;sum?:number|null};
+export type Stats={total:number;valid:number;passed:number;failed:number;invalid:number;unevaluated:number;quarantined:number;minimum?:number|null;maximum?:number|null;average?:number|null;sum?:number|null;min_limit_upper?:number|null;max_limit_upper?:number|null;min_failed_value?:number|null;max_failed_value?:number|null;min_is_failed?:boolean;max_is_failed?:boolean};
 export type MetricStats=Stats&{metric_code:string;unit:string;method_id:string;task_id?:string;bucket?:string};
-export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions:any[];trace:{high_watermark:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]};alarm_review?:AlarmReview};
+export type PostReportUpdates={check_failed:boolean;has_updates:boolean;added_records:number;added_fail_records:number;needs_recheck:boolean;added_task_count?:number;removed_task_count?:number;false_alarm_changed?:boolean;error_code?:string};
+export type Snapshot={id?:string;report_code?:string;snapshot_hash?:string;schema?:string;scope:ScopeInput&{from:string|null;to:string|null;label:string;bucket:string};presentation:ScopeInput['presentation'];captured_at:string;generated_by:string;factory_id?:string;totals:Stats;metrics:MetricStats[];taskStats:MetricStats[];timeline?:MetricStats[];tasks:any[];orders:any[];spools:any[];exceptions?:any[];issues?:any[];trace:{high_watermark?:string|null;first_sample?:string|null;last_sample:string|null};taskSeries?:{task_id:string;metric_code:string;unit:string;method_id:string;points:{id:string;at:string;value:number|null;result:string;upper?:number|null}[]}[];series_method?:string;task_order?:{line_id:string;specifications:{id:string;code:string;name:string}[];specification_pending_tasks:string[]};alarm_review?:AlarmReview;excluded_task_count?:number;post_report_updates?:PostReportUpdates};
 /** 旧任务单报可能只在报告层冻结单号。对外报告不以内部流水号或 ID 兜底。 */
 export function reportOrderLabel(s:Snapshot,task?:Partial<Task>,spoolCode?:string,orderCode?:string){
- const {odm_line_id,context_snapshot,current_spool_code,current_order_code}=task||{};
- return taskOrderLabel({odm_line_id,context_snapshot,current_spool_code,current_order_code},
+ const {effective_task_order_no,odm_line_id,work_order_id,original_work_order_id,context_snapshot,current_spool_code,current_order_code}=task||{};
+ return taskOrderLabel({effective_task_order_no,odm_line_id,work_order_id,original_work_order_id,context_snapshot,current_spool_code,current_order_code},
   {odm_line_id:s.task_order?.line_id},spoolCode,orderCode);
 }
-/** ALM02：超限记录按报警处理结论分类；旧报告没有此项。 */
-export type AlarmReview={failed:number;pending:number;by:Record<string,number>};
-const conclusionLabels:[string,string][]=[['FALSE_ALARM','误报'],['REWORK','已返工'],['CONCESSION','让步放行'],['OTHER','其他处理'],['UNSPECIFIED','已处理']];
+/** ALM02 / ALM04：超限记录按报警处理结论分类（新报告已自动剔除确认误报）；旧报告没有此项。 */
+export type AlarmReview={failed:number;pending:number;by:Record<string,number>;false_alarm_excluded?:number;false_alarm_by_task?:Record<string,number>};
+const conclusionLabels:[string,string][]=[['FALSE_ALARM','误报'],['REWORK','现场已处理'],['CONCESSION','让步接收'],['OTHER','其他处理'],['UNSPECIFIED','已处理']];
 /** 例：“误报 3 条，待处理 1 条”。没有处理数据（旧报告）时返回空串。 */
 export function alarmReviewText(s:Pick<Snapshot,'alarm_review'>):string{const r=s.alarm_review;if(!r||!r.failed)return '';const parts=conclusionLabels.filter(([k])=>r.by?.[k]).map(([k,label])=>`${label} ${num(r.by[k],0)} 条`);if(r.pending)parts.push(`待处理 ${num(r.pending,0)} 条`);return parts.join('，');}
 export const num=(v:unknown,d=2)=>{if(v===null||v===undefined)return '—';if(typeof v==='string'&&v.trim()==='')return '—';const parsed=Number(v);if(!Number.isFinite(parsed))return '—';const clean=Object.is(parsed,-0)||parsed===0?0:parsed;return clean.toLocaleString('zh-CN',{maximumFractionDigits:d});};
@@ -47,13 +48,13 @@ export function methodDisplayLabel(id?:string|null):string{
   'sheath-a-mean-minus-b-mean.meter-time.v3':'前后双测径差值核算法',
   'sheath-paired-mean-diff.v1':'前后双测径差值核算法'
  };
- return map[id]||id;
+ return map[id]||(/^[A-Za-z0-9_.:-]+$/.test(id)?'测量方法待确认':id);
 }
 export const groupKey=(s:MetricStats)=>[s.metric_code,s.unit,s.method_id].join('|');
 export function ruleText(r:any,u=''):string{if(!r?.comparison)return r?.parameters?.source==='DEVICE_PROCESS_WIDTH'?'按设备标准间隙判定':'缺少判定规则';const b=r.comparison;const bounds=[b.lower!=null?`≥ ${formatNominal(String(b.lower))}`:'',b.upper!=null?`≤ ${formatNominal(String(b.upper))}`:''].filter(Boolean).join('，');return `${bounds} ${unit(u||r.unit||'')}`.trim();}
 /** 只读冻结快照。一个盘可覆盖多张任务单，统计必须按任务 ID 关联。 */
 export function reportOrderCount(s:Snapshot) {
- const ids = new Set(s.tasks.map(task => task.odm_line_id?.trim() || task.context_snapshot?.odm_line_id?.trim()
+ const ids = new Set(s.tasks.map(task => task.effective_task_order_no?.trim() || task.odm_line_id?.trim() || task.context_snapshot?.odm_line_id?.trim()
   || s.task_order?.line_id?.trim() || task.context_snapshot?.scan_execution?.source_task_id || task.id || task));
  return ids.size;
 }
@@ -84,18 +85,32 @@ export function matrix(s:Snapshot){
   id:task.id,label,columns:codes.map(metric=>{
    const rows=stats.filter(r=>r.metric_code===metric);
    const total=rows.reduce((n,x)=>n+x.total,0),failed=rows.reduce((n,x)=>n+x.failed,0),other=rows.reduce((n,x)=>n+x.invalid+x.unevaluated,0);
-   return {metric,total,failed,other,label:!total?'无记录':failed?num(failed,0)+' 条超限':other?'需核查':'记录符合'};
+   const falseExclForTask=Number(s.alarm_review?.false_alarm_by_task?.[task.id]||0);
+   const emptyLabel=falseExclForTask>0&&(!task.metric_code||task.metric_code===metric)?`已剔除误报 ${num(falseExclForTask,0)} 条`:'无记录';
+   return {metric,total,failed,other,label:!total?emptyLabel:failed?num(failed,0)+' 条超限':other?'需核查':'记录符合'};
   })
  }));
 }
-export function conclusion(s:Snapshot){const t=s.totals;if(!t.total)return '无检测记录。';const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
+export function conclusion(s:Snapshot){
+ const t=s.totals;
+ const falseExcl=Number(s.alarm_review?.false_alarm_excluded||0);
+ const taskExcl=Number(s.excluded_task_count||0);
+ const exclParts=[falseExcl>0?`已剔除确认误报 ${num(falseExcl,0)} 条`:'',taskExcl>0?`已排除作废 ${num(taskExcl,0)} 轮`:''].filter(Boolean);
+ const exclSuffix=exclParts.length?`（${exclParts.join('、')}）`:'';
+ if(!t.total){
+  if(taskExcl>0&&!falseExcl)return `所选范围已排除作废 ${num(taskExcl,0)} 轮，无计入报告的记录。`;
+  return '无检测记录。'+exclSuffix;
+ }
+ const judged=t.passed+t.failed,review=t.invalid+t.unevaluated;
  // 说人话：短句、一事一说，只给数字和要做的事。
  const head=`共 ${num(t.total,0)} 条记录（${reportTaskCountLabel(s)}）。`;
- if(!judged)return head+'均未判定，不计算符合率。';
- // TASKNO03：没有超限时“全部符合”就是结论，不再接一句“符合率 100.00%”（符合率在指标卡里）。
- if(!t.failed)return head+(review?`已判定 ${num(judged,0)} 条，全部符合。未判定 ${num(review,0)} 条。`:'全部符合。');
+ if(!judged)return head+'均未判定，不计算符合率。'+exclSuffix;
  const review_=alarmReviewText(s);
- return head+(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`)+(review?`未判定 ${num(review,0)} 条。`:'')+`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`;
+ const verdictText=t.failed
+  ?(review_?`超限 ${num(t.failed,0)} 条：${review_}。`:`超限 ${num(t.failed,0)} 条，需复核。`)+(review?`未判定 ${num(review,0)} 条。`:'')
+  :(review?`已判定 ${num(judged,0)} 条均符合，未判定 ${num(review,0)} 条。`:'全部符合。');
+ // TASKNO03：没有超限时结论到“符合”为止，不再接一句“符合率 100.00%”（符合率在指标卡里）；有未判定时说清已判定几条。
+ return head+verdictText+(t.failed?`符合率 ${rate(t)}（按已判定 ${num(judged,0)} 条计）。`:'')+exclSuffix;
 }
 
 export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?!s.order_id:s.kind==='TASK_ORDER'?!(s.line_id||'').trim():false;}
