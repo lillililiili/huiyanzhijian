@@ -1,12 +1,19 @@
-import {hydrateMeasurementRows} from '../m04-measurements/storage-api';
 import type { PoolClient } from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
 import { pool, transaction } from '../../infrastructure/db';
 import { ApiError, requireValue } from '../../infrastructure/errors';
-import type { Actor, IdentityApi } from '../m00-identity/api';
-import { allow } from '../m00-identity/api';
+import type { Actor } from '../m00-identity/api';
+import { allow, IdentityApi } from '../m00-identity/api';
 import { currentMetricScope } from '../../infrastructure/metric-scope';
+import { readTaskAttributionsForAlarms } from '../m02-tasks/reporting-api';
+import { alarmReinspections } from './reinspection';
+import {
+  alarmFollowUpSample,
+  readFailPointsForAlarmAggregation,
+  readGroupFailPointsForAlarmAggregation,
+  readGroupTimelineForAlarmAggregation,
+} from '../m04-measurements/alarm-context-api';
 
 export type AlarmBusinessStatus = 'TRIGGERED' | 'ACKNOWLEDGED' | 'HANDLED' | 'VERIFIED_CLOSED';
 export type AlarmDbHandlingState = 'PENDING' | 'PROCESSING' | 'HANDLED' | 'REVIEWED';
@@ -72,9 +79,9 @@ export interface ReviewAlarmDto {
 
 export const DISPOSITION_LABELS: Record<string, string> = {
   FALSE_ALARM: '误报',
-  REWORK: '真实缺陷，已返工',
-  CONCESSION: '真实缺陷，让步放行',
-  OTHER: '真实缺陷，其他处理',
+  REWORK: '现场已处理',
+  CONCESSION: '让步接收',
+  OTHER: '其他',
 };
 
 type Cluster = {
@@ -87,12 +94,11 @@ type Cluster = {
   startPos: Decimal | null;
   endPos: Decimal | null;
   peakValue: Decimal;
+  peakRecordId: string | null;
   firstSampleTime: Date;
   lastSampleTime: Date;
   sampleCount: number;
   records: string[];
-  /** FT01: passing samples before the cluster's last point; a change means good cable lies in between. */
-  passBefore?: number;
 };
 
 /** 下限型指标（搭盖率、护套厚度）峰值取最小实测值，其余取最大值。 */
@@ -115,6 +121,7 @@ function clusterFromPoints(base: Cluster, points: any[]): Cluster {
   let startPos: Decimal | null = null;
   let endPos: Decimal | null = null;
   let peak: Decimal | null = null;
+  let peakRecordId: string | null = null;
   let first: Date | null = null;
   let last: Date | null = null;
   for (const pt of points) {
@@ -125,7 +132,10 @@ function clusterFromPoints(base: Cluster, points: any[]): Cluster {
       if (startPos === null || pos.lt(startPos)) startPos = pos;
       if (endPos === null || pos.gt(endPos)) endPos = pos;
     }
-    peak = peak === null ? value : isLowerBoundMetric(base.metricCode) ? Decimal.min(peak, value) : Decimal.max(peak, value);
+    if (peak === null || (isLowerBoundMetric(base.metricCode) ? value.lt(peak) : value.gt(peak))) {
+      peak = value;
+      peakRecordId = String(pt.id);
+    }
     if (first === null || at < first) first = at;
     if (last === null || at > last) last = at;
   }
@@ -134,6 +144,7 @@ function clusterFromPoints(base: Cluster, points: any[]): Cluster {
     startPos,
     endPos,
     peakValue: peak as Decimal,
+    peakRecordId,
     firstSampleTime: first as Date,
     lastSampleTime: last as Date,
     sampleCount: points.length,
@@ -169,8 +180,12 @@ export class AlarmService {
 
     const targetDbState = mapBusinessToDbStatus(filter.status || filter.handling_state);
     if (targetDbState) {
-      conditions.push(`handling_state = $${idx++}`);
-      values.push(targetDbState);
+      if (targetDbState === 'PROCESSING') {
+        conditions.push(`handling_state IN ('PROCESSING', 'HANDLED')`);
+      } else {
+        conditions.push(`handling_state = $${idx++}`);
+        values.push(targetDbState);
+      }
     }
     if (filter.lifecycle) {
       conditions.push(`lifecycle = $${idx++}`);
@@ -198,8 +213,18 @@ export class AlarmService {
       conditions.push(`severity = $${idx++}`);
       values.push(filter.severity);
     }
+    const baseConditions = [...conditions];
+    const baseValues = [...values];
+
     if (filter.after_id) {
-      conditions.push(`id > $${idx++}`);
+      const anchorRes = await db.query(
+        'SELECT 1 FROM m05.alarm_event WHERE factory_id = $1 AND id = $2',
+        [actor.factory, filter.after_id]
+      );
+      if (!anchorRes.rowCount) {
+        throw new ApiError(422, 'CURSOR_INVALID', '分页锚点已失效，请重新查询');
+      }
+      conditions.push(`(triggered_at, id) < (SELECT triggered_at, id FROM m05.alarm_event WHERE factory_id = $1 AND id = $${idx++})`);
       values.push(filter.after_id);
     }
 
@@ -214,27 +239,84 @@ export class AlarmService {
              acknowledged_by,
              to_char(triggered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS triggered_at,
              to_char(recovered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recovered_at,
-             version, created_at
+             version, created_at, reinspection_at_close
       FROM m05.alarm_event
       WHERE ${conditions.join(' AND ')}
       ORDER BY triggered_at DESC, id DESC
       LIMIT $${idx}
     `;
 
+    const summaryValues: any[] = [actor.factory];
+    const summaryWhere = ['factory_id = $1'];
+    if (scope) {
+      summaryValues.push(scope);
+      summaryWhere.push(`metric_code = ANY($${summaryValues.length}::text[])`);
+    }
+
     const rows = (await db.query(sql, values)).rows;
+    const countRes = await db.query(
+      `SELECT count(*)::int AS total FROM m05.alarm_event WHERE ${baseConditions.join(' AND ')}`,
+      baseValues
+    );
+    const summaryRes = await db.query(
+      `SELECT count(*) FILTER (WHERE handling_state = 'PENDING')::int AS pending,
+              count(*) FILTER (WHERE handling_state IN ('PROCESSING', 'HANDLED'))::int AS processing,
+              count(*) FILTER (WHERE handling_state = 'REVIEWED')::int AS reviewed,
+              count(*)::int AS total
+       FROM m05.alarm_event
+       WHERE ${summaryWhere.join(' AND ')}`,
+      summaryValues
+    );
     const more = rows.length > limit;
     const sliced = rows.slice(0, limit);
+    const progress = await alarmReinspections(db, actor.factory, sliced, true);
+    const closedIds = sliced.filter((r) => isClosedAlarm(r)).map((r) => r.id);
+    const closerByAlarm = new Map<string, { actor_id: string | null; actor_name: string | null }>();
+    if (closedIds.length > 0) {
+      const closerRes = await db.query(
+        `SELECT DISTINCT ON (alarm_id) alarm_id, actor_id, actor_name
+         FROM m05.alarm_action
+         WHERE alarm_id = ANY($1::text[]) AND action IN ('HANDLE', 'REVIEW')
+         ORDER BY alarm_id, occurred_at DESC, id DESC`,
+        [closedIds]
+      );
+      for (const row of closerRes.rows) {
+        closerByAlarm.set(row.alarm_id, { actor_id: row.actor_id, actor_name: row.actor_name });
+      }
+    }
+    const actorCandidates = [
+      ...sliced.map((r) => r.acknowledged_by),
+      ...[...closerByAlarm.values()].flatMap((c) => [c.actor_id, c.actor_name]),
+    ];
     const actorNames = this.identity
-      ? await this.identity.resolveActors(sliced.map((r) => r.acknowledged_by), db).catch(() => ({} as Record<string, string>))
+      ? await this.identity.resolveActors(actorCandidates, db).catch(() => ({} as Record<string, string>))
       : {};
-    const items = sliced.map((r) => ({
-      ...r,
-      acknowledged_by: r.acknowledged_by ? (actorNames[r.acknowledged_by] || r.acknowledged_by) : null,
-      status: mapDbToBusinessStatus(r.handling_state),
-    }));
+    const items = sliced.map(({reinspection_at_close, ...r}) => {
+      const ackName = r.acknowledged_by ? (actorNames[r.acknowledged_by] || r.acknowledged_by) : null;
+      const closer = closerByAlarm.get(r.id);
+      const closedName = closer
+        ? (actorNames[closer.actor_name || ''] || actorNames[closer.actor_id || ''] || closer.actor_name || closer.actor_id || ackName)
+        : (isClosedAlarm(r) ? ackName : null);
+      return {
+        ...r,
+        reinspection: progress.get(r.id)?.at(-1),
+        acknowledged_by: ackName,
+        closed_by: closedName,
+        status: mapDbToBusinessStatus(r.handling_state),
+      };
+    });
+    const sumRow = summaryRes.rows[0] || { pending: 0, processing: 0, reviewed: 0, total: 0 };
 
     return {
       items,
+      total: Number(countRes.rows[0]?.total ?? items.length),
+      summary: {
+        pending: Number(sumRow.pending) || 0,
+        processing: Number(sumRow.processing) || 0,
+        reviewed: Number(sumRow.reviewed) || 0,
+        open: (Number(sumRow.pending) || 0) + (Number(sumRow.processing) || 0),
+        total: Number(sumRow.total) || 0,
+      },
       has_more: more,
       next_cursor: more ? items.at(-1)?.id : null,
     };
@@ -282,16 +364,47 @@ export class AlarmService {
         ).catch(() => ({} as Record<string, string>))
       : {};
 
+    const historyMap = await alarmReinspections(db, actor.factory, [alarm]);
+    let followUpError = false;
+    const followUp = await alarmFollowUpSample(
+      db,
+      actor.factory,
+      alarm.task_id,
+      alarm.metric_code,
+      snapshotRecords(alarm),
+      alarm.triggered_at
+    ).catch(() => {
+      followUpError = true;
+      return {
+        first_sample_time: null,
+        last_sample_time: null,
+        next_sample: null,
+      };
+    });
+    const history = historyMap.get(id) ?? [];
+    const {reinspection_at_close, ...detail} = alarm;
+    const mappedActions = actionsRes.rows.map((a) => ({
+      ...a,
+      actor_name: a.action === 'TRIGGER'
+        ? (a.actor_name || '质量检测引擎')
+        : (actorNames[a.actor_name] || actorNames[a.actor_id] || a.actor_name || a.actor_id),
+    }));
+    const ackName = alarm.acknowledged_by ? (actorNames[alarm.acknowledged_by] || alarm.acknowledged_by) : null;
+    const latestCloseAction = [...mappedActions].reverse().find((a) => a.action === 'HANDLE' || a.action === 'REVIEW');
+    const peakRecordId = alarm?.trigger_snapshot && typeof alarm.trigger_snapshot === 'object' && typeof alarm.trigger_snapshot.peak_record_id === 'string'
+      ? alarm.trigger_snapshot.peak_record_id
+      : null;
     return {
-      ...alarm,
-      acknowledged_by: alarm.acknowledged_by ? (actorNames[alarm.acknowledged_by] || alarm.acknowledged_by) : null,
+      ...detail,
+      record_ids: snapshotRecords(alarm),
+      peak_record_id: peakRecordId,
+      follow_up: { ...followUp, error: followUpError },
+      reinspection: history.at(-1),
+      reinspection_history: history,
+      acknowledged_by: ackName,
+      closed_by: latestCloseAction?.actor_name || (isClosedAlarm(alarm) ? ackName : null),
       status: mapDbToBusinessStatus(alarm.handling_state),
-      actions: actionsRes.rows.map((a) => ({
-        ...a,
-        actor_name: a.action === 'TRIGGER'
-          ? (a.actor_name || '质量检测引擎')
-          : (actorNames[a.actor_name] || actorNames[a.actor_id] || a.actor_name || a.actor_id),
-      })),
+      actions: mappedActions,
     };
   }
 
@@ -308,13 +421,18 @@ export class AlarmService {
     const actorName = await this.resolveActorName(actor);
 
     return transaction(async (tx) => {
-      // 幂等检查
+      const hash = createHash('sha256').update(JSON.stringify({ id, action: 'ACK' })).digest('hex');
+      // 幂等检查（加事务级按键锁，校验载荷哈希）
       if (commandKey) {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('m05.cmd'), hashtext($1))", [`${actor.factory}:${actor.id}:${commandKey}`]);
         const receipt = await tx.query(
-          'SELECT response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
+          'SELECT payload_hash, response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
           [actor.factory, actor.id, commandKey]
         );
         if (receipt.rowCount && receipt.rowCount > 0) {
+          if (receipt.rows[0].payload_hash && receipt.rows[0].payload_hash !== hash) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他报警操作');
+          }
           return receipt.rows[0].response;
         }
       }
@@ -359,7 +477,6 @@ export class AlarmService {
       };
 
       if (commandKey) {
-        const hash = createHash('sha256').update(JSON.stringify({ id, action: 'ACK' })).digest('hex');
         await tx.query(
           'INSERT INTO m05.alarm_command_receipt(factory_id, actor_id, command_key, payload_hash, response) VALUES($1, $2, $3, $4, $5)',
           [actor.factory, actor.id, commandKey, hash, JSON.stringify(result)]
@@ -379,6 +496,7 @@ export class AlarmService {
     id: string,
     dto: HandleAlarmDto,
     commandKey: string,
+    expectedVersion?: string,
     db: Pick<PoolClient, 'query'> = pool
   ) {
     allow(actor, 'alarms:write', 'USER');
@@ -391,16 +509,28 @@ export class AlarmService {
       : '';
     const note = typeof dto.opinion === 'string' ? dto.opinion.trim() : '';
     const fullOpinion = `【${DISPOSITION_LABELS[disposition]}】${note}${planText}`;
+    const hash = createHash('sha256')
+      .update(JSON.stringify({ action: 'HANDLE', id, disposition, note, planText, evidence_refs: dto.evidence_refs || [] }))
+      .digest('hex');
 
     return transaction(async (tx) => {
       if (commandKey) {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('m05.cmd'), hashtext($1))", [`${actor.factory}:${actor.id}:${commandKey}`]);
         const receipt = await tx.query(
-          'SELECT response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
+          'SELECT payload_hash, response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
           [actor.factory, actor.id, commandKey]
         );
         if (receipt.rowCount && receipt.rowCount > 0) {
+          if (receipt.rows[0].payload_hash && receipt.rows[0].payload_hash !== hash) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他处理结论');
+          }
           return receipt.rows[0].response;
         }
+      }
+
+      const cleanExpected = typeof expectedVersion === 'string' ? expectedVersion.replaceAll('"', '').trim() : '';
+      if (!cleanExpected) {
+        throw new ApiError(428, 'RESOURCE_VERSION_REQUIRED', '需要提供报警当前版本号（If-Match）后再结案');
       }
 
       const alarmRes = await tx.query(
@@ -415,8 +545,16 @@ export class AlarmService {
       if (alarm.handling_state === 'REVIEWED') {
         throw new ApiError(409, 'ALARM_STATE_INVALID', '这条报警已结案');
       }
+      if (String(alarm.version) !== cleanExpected) {
+        throw new ApiError(
+          412,
+          'ALARM_VERSION_MISMATCH',
+          '报警在查看期间新增了超限测点或状态已变化，已刷新最新数据，请重新核对抓拍后再结案'
+        );
+      }
 
       const fromState = alarm.handling_state;
+      const history = (await alarmReinspections(tx, actor.factory, [alarm])).get(id) ?? [];
       const now = new Date();
 
       await tx.query(
@@ -425,12 +563,13 @@ export class AlarmService {
              lifecycle = 'RECOVERED',
              recovered_at = COALESCE(recovered_at, $1),
              disposition = $4,
+             reinspection_at_close = $5::jsonb,
              acknowledged_at = COALESCE(acknowledged_at, $1),
              acknowledged_by = COALESCE(acknowledged_by, $2),
              version = version + 1,
              updated_at = $1
          WHERE id = $3`,
-        [now, actorName, id, disposition]
+        [now, actorName, id, disposition, JSON.stringify(history)]
       );
 
       await tx.query(
@@ -466,12 +605,12 @@ export class AlarmService {
         handling_state: 'REVIEWED',
         lifecycle: 'RECOVERED',
         disposition,
+        version: Number(alarm.version) + 1,
         handled_by: actorName,
         handled_at: now.toISOString(),
       };
 
       if (commandKey) {
-        const hash = createHash('sha256').update(JSON.stringify({ id, dto })).digest('hex');
         await tx.query(
           'INSERT INTO m05.alarm_command_receipt(factory_id, actor_id, command_key, payload_hash, response) VALUES($1, $2, $3, $4, $5)',
           [actor.factory, actor.id, commandKey, hash, JSON.stringify(result)]
@@ -500,12 +639,19 @@ export class AlarmService {
       : '主管复核通过并确认结案归档';
 
     return transaction(async (tx) => {
+      const hash = createHash('sha256')
+        .update(JSON.stringify({ action: 'CLOSE', id, approved: dto?.approved !== false, opinion, evidence_refs: dto?.evidence_refs || [] }))
+        .digest('hex');
       if (commandKey) {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('m05.cmd'), hashtext($1))", [`${actor.factory}:${actor.id}:${commandKey}`]);
         const receipt = await tx.query(
-          'SELECT response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
+          'SELECT payload_hash, response FROM m05.alarm_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
           [actor.factory, actor.id, commandKey]
         );
         if (receipt.rowCount && receipt.rowCount > 0) {
+          if (receipt.rows[0].payload_hash && receipt.rows[0].payload_hash !== hash) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他复核操作');
+          }
           return receipt.rows[0].response;
         }
       }
@@ -526,6 +672,7 @@ export class AlarmService {
       const isApproved = dto.approved !== false;
       const targetState = isApproved ? 'REVIEWED' : 'PROCESSING';
       const lifecycle = isApproved ? 'RECOVERED' : alarm.lifecycle;
+      const history = isApproved ? (await alarmReinspections(tx, actor.factory, [alarm])).get(id) ?? [] : null;
       const now = new Date();
 
       await tx.query(
@@ -533,10 +680,11 @@ export class AlarmService {
          SET handling_state = $1,
              lifecycle = $2,
              recovered_at = CASE WHEN $2 = 'RECOVERED' THEN $3 ELSE recovered_at END,
+             reinspection_at_close = $5::jsonb,
              version = version + 1,
              updated_at = $3
          WHERE id = $4`,
-        [targetState, lifecycle, now, id]
+        [targetState, lifecycle, now, id, JSON.stringify(history)]
       );
 
       await tx.query(
@@ -555,37 +703,20 @@ export class AlarmService {
         ]
       );
 
-      // 写入审计轨迹 (Audit Event)
-      if (this.identity) {
-        await this.identity.audit(
-          { actor, requestId },
-          isApproved ? 'ALARM_VERIFIED_CLOSED' : 'ALARM_REVIEW_REJECTED',
-          'ALARM',
-          id,
-          {
-            previous_state: 'HANDLED',
-            target_state: targetState,
-            opinion,
-            approved: isApproved,
-          },
-          tx as any
-        );
-      } else {
-        await tx.query(
-          `INSERT INTO m00.audit_event(id, factory_id, actor_type, actor_id, action, resource_type, resource_id, request_id, result, details)
-           VALUES($1, $2, $3, $4, $5, 'ALARM', $6, $7, 'SUCCESS', $8)`,
-          [
-            randomUUID(),
-            actor.factory,
-            actor.kind,
-            actor.id,
-            isApproved ? 'ALARM_VERIFIED_CLOSED' : 'ALARM_REVIEW_REJECTED',
-            id,
-            requestId,
-            JSON.stringify({ previous_state: 'HANDLED', target_state: targetState, opinion, approved: isApproved }),
-          ]
-        );
-      }
+      // 写入审计轨迹 (Audit Event) — 统一通过 M00 公开审计接口，不跨 schema 直写 m00 表
+      await (this.identity ?? new IdentityApi()).audit(
+        { actor, requestId },
+        isApproved ? 'ALARM_VERIFIED_CLOSED' : 'ALARM_REVIEW_REJECTED',
+        'ALARM',
+        id,
+        {
+          previous_state: 'HANDLED',
+          target_state: targetState,
+          opinion,
+          approved: isApproved,
+        },
+        tx as any
+      );
 
       const result = {
         id,
@@ -598,7 +729,6 @@ export class AlarmService {
       };
 
       if (commandKey) {
-        const hash = createHash('sha256').update(JSON.stringify({ id, dto })).digest('hex');
         await tx.query(
           'INSERT INTO m05.alarm_command_receipt(factory_id, actor_id, command_key, payload_hash, response) VALUES($1, $2, $3, $4, $5)',
           [actor.factory, actor.id, commandKey, hash, JSON.stringify(result)]
@@ -635,160 +765,381 @@ export class AlarmService {
   ) {
     allow(actor, 'alarms:write', 'USER');
 
-    // FT01: over-limit points join one alarm only when no passing sample lies between them,
-    // or when they are within 1 m (5 s without position) of each other.
-    const windowSeconds = options?.windowSeconds ?? 5;
-    const windowMeters = options?.windowMeters ?? 1.0;
+    const windowSeconds = options?.windowSeconds ?? 30;
+    const windowMeters = options?.windowMeters ?? 5.0;
 
     return transaction(async (tx) => {
-      const failTasks = taskId ? '$2::text' : `SELECT DISTINCT f.task_id FROM m04.measurement_evaluation fe
-          JOIN m04.measurement_record f ON f.id = fe.record_id
-          WHERE fe.version = 1 AND fe.quality_result <> 'PASS' AND fe.quality_result = 'FAIL' AND f.factory_id = $1`;
-      const sql = `
-        WITH ordered AS (
-          SELECT r.id, count(*) FILTER (WHERE e.quality_result = 'PASS')
-                 OVER (PARTITION BY r.task_id ORDER BY r.sample_time, r.id) AS pass_before
-          FROM m04.measurement_record r
-          JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
-          WHERE r.factory_id = $1 AND r.task_id IN (${failTasks})
-        )
-        SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.sample_time, r.raw_payload,
-               v.metric_code, v.value, v.unit, t.spool_id, t.work_order_id, o.pass_before::int AS pass_before
-        FROM m04.measurement_record r
-        JOIN ordered o ON o.id = r.id
-        JOIN m04.measurement_value v ON v.record_id = r.id
-        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
-        LEFT JOIN m02.inspection_task t ON t.id = r.task_id
-        WHERE r.factory_id = $1
-          AND e.quality_result <> 'PASS' AND e.quality_result = 'FAIL'
-          ${taskId ? 'AND r.task_id = $2' : ''}
-        ORDER BY r.device_id, r.task_id, v.metric_code, r.sample_time ASC, r.id ASC
-      `;
-
-      const values = taskId ? [actor.factory, taskId] : [actor.factory];
-      const failPoints = (await tx.query(sql, values)).rows;
-      await hydrateMeasurementRows(actor.factory, failPoints, tx);
+      const failPoints = await readFailPointsForAlarmAggregation(tx, actor.factory, taskId);
+      const taskAttrMap = await readTaskAttributionsForAlarms(
+        tx,
+        actor.factory,
+        failPoints.map((pt: any) => (typeof pt.task_id === 'string' ? pt.task_id : '')).filter(Boolean)
+      );
+      for (const pt of failPoints) {
+        const attr = pt.task_id ? taskAttrMap.get(String(pt.task_id)) : undefined;
+        pt.spool_id = attr?.spool_id ?? null;
+        pt.work_order_id = attr?.work_order_id ?? null;
+      }
 
       let createdCount = 0;
       let updatedCount = 0;
+      let clustersFormed = 0;
 
-      // 按分组进行滑动窗口防抖归纳
-      const clusters: Cluster[] = [];
-
+      // 按 (device_id, task_id, metric_code) 分组加锁并跨全部分段/续开家族去重，确保每个超限测点终身唯一归属一条报警
+      const pointsByGroup = new Map<string, any[]>();
       for (const pt of failPoints) {
-        const valDec = new Decimal(String(pt.value));
-        const posDec = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
-        const ptTime = new Date(pt.sample_time);
-
-        // 尝试并入已存在的最后一个符合条件的 cluster
-        let targetCluster: Cluster | null = null;
-        for (let i = clusters.length - 1; i >= 0; i--) {
-          const c = clusters[i];
-          if (c.deviceId === pt.device_id && c.taskId === pt.task_id && c.metricCode === pt.metric_code) {
-            // 判定米数或时间窗口防抖
-            const timeDiffSec = Math.abs(ptTime.getTime() - c.lastSampleTime.getTime()) / 1000;
-            const near = posDec !== null && c.endPos !== null
-              ? posDec.minus(c.endPos).abs().toNumber() <= windowMeters
-              : timeDiffSec <= windowSeconds;
-            if (c.passBefore === Number(pt.pass_before) || near) {
-              targetCluster = c;
-            }
-            break;
-          }
-        }
-
-        if (targetCluster) {
-          // 防抖累加并入当前连续毛刺段
-          targetCluster.sampleCount += 1;
-          targetCluster.records.push(pt.id);
-          targetCluster.lastSampleTime = ptTime;
-          targetCluster.passBefore = Number(pt.pass_before);
-          if (posDec !== null) {
-            if (targetCluster.startPos === null || posDec.lt(targetCluster.startPos)) {
-              targetCluster.startPos = posDec;
-            }
-            if (targetCluster.endPos === null || posDec.gt(targetCluster.endPos)) {
-              targetCluster.endPos = posDec;
-            }
-          }
-          // 峰值更新（搭盖率与护套厚度均为下限超标，峰值取最薄/最小实测值）
-          if (pt.metric_code === 'SHIELD_OVERLAP_RATE' || pt.metric_code === 'SHEATH_THICKNESS') {
-            targetCluster.peakValue = Decimal.min(targetCluster.peakValue, valDec);
-          } else {
-            targetCluster.peakValue = Decimal.max(targetCluster.peakValue, valDec);
-          }
-        } else {
-          // 超出窗口，开启新超限段
-          clusters.push({
-            deviceId: pt.device_id,
-            taskId: pt.task_id || 'UNKNOWN',
-            spoolId: pt.spool_id,
-            workOrderId: pt.work_order_id,
-            metricCode: pt.metric_code,
-            unit: pt.unit,
-            startPos: posDec,
-            endPos: posDec,
-            peakValue: valDec,
-            firstSampleTime: ptTime,
-            lastSampleTime: ptTime,
-            sampleCount: 1,
-            records: [pt.id],
-            passBefore: Number(pt.pass_before),
-          });
-        }
+        const gKey = `${pt.device_id}:${pt.task_id || 'UNKNOWN'}:${pt.metric_code}`;
+        const list = pointsByGroup.get(gKey) ?? [];
+        list.push(pt);
+        pointsByGroup.set(gKey, list);
       }
 
-      // 写入或更新数据库（同一任务同指标存在多段独立超限时，首段沿用原键兼容历史，后续分段追加 SEG 序号）
-      const pointById = new Map<string, any>(failPoints.map((pt: any) => [String(pt.id), pt]));
-      const segCounts = new Map<string, number>();
-      for (const cl of clusters) {
-        const groupKey = `${cl.deviceId}:${cl.taskId}:${cl.metricCode}`;
-        const segIdx = (segCounts.get(groupKey) || 0) + 1;
-        segCounts.set(groupKey, segIdx);
-        const baseKey = segIdx === 1 ? `ALARM:${groupKey}` : `ALARM:${groupKey}:SEG${segIdx}`;
-        const existing = await tx.query(
-          `SELECT * FROM m05.alarm_event
-           WHERE factory_id = $1 AND device_id = $2 AND source_alarm_key = $3`,
-          [actor.factory, cl.deviceId, baseKey]
+      const buildClusterFromPoints = (pts: any[]): Cluster => {
+        const p0 = pts[0];
+        let startPos: Decimal | null = null;
+        let endPos: Decimal | null = null;
+        let peakValue = new Decimal(String(p0.value));
+        let peakRecordId: string | null = String(p0.id);
+        let firstSampleTime = new Date(p0.sample_time);
+        let lastSampleTime = firstSampleTime;
+        const records: string[] = [];
+
+        for (const pt of pts) {
+          const rid = String(pt.id);
+          records.push(rid);
+          const valDec = new Decimal(String(pt.value));
+          const posDec = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
+          const ptTime = new Date(pt.sample_time);
+          if (ptTime < firstSampleTime) firstSampleTime = ptTime;
+          if (ptTime > lastSampleTime) lastSampleTime = ptTime;
+          if (posDec !== null) {
+            if (startPos === null || posDec.lt(startPos)) startPos = posDec;
+            if (endPos === null || posDec.gt(endPos)) endPos = posDec;
+          }
+          const beatsPeak = isLowerBoundMetric(pt.metric_code) ? valDec.lt(peakValue) : valDec.gt(peakValue);
+          if (beatsPeak) {
+            peakValue = valDec;
+            peakRecordId = rid;
+          }
+        }
+
+        return {
+          deviceId: p0.device_id,
+          taskId: p0.task_id || 'UNKNOWN',
+          spoolId: p0.spool_id,
+          workOrderId: p0.work_order_id,
+          metricCode: p0.metric_code,
+          unit: p0.unit,
+          startPos,
+          endPos,
+          peakValue,
+          peakRecordId,
+          firstSampleTime,
+          lastSampleTime,
+          sampleCount: records.length,
+          records,
+        };
+      };
+
+      for (const [groupKey, initialGroupPoints] of pointsByGroup.entries()) {
+        const sample0 = initialGroupPoints[0];
+        const rootKey = `ALARM:${groupKey}`;
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('m05.agg.grp'), hashtext($1))", [`${actor.factory}:${groupKey}`]);
+
+        // 在组级互斥锁内重新读取最新超限点，防止并发聚合用锁前旧快照回滚刚并入的新测点
+        const groupPoints = await readGroupFailPointsForAlarmAggregation(
+          tx,
+          actor.factory,
+          sample0.device_id,
+          sample0.task_id ?? null,
+          sample0.metric_code
         );
-
-        if (existing.rowCount === 0) {
-          // FT01: points already in an earlier alarm of this task (made under the old grouping) stay there.
-          const taken = new Set((await tx.query(
-            `SELECT trigger_snapshot FROM m05.alarm_event
-             WHERE factory_id = $1 AND device_id = $2 AND left(source_alarm_key, length($3)) = $3`,
-            [actor.factory, cl.deviceId, `ALARM:${groupKey}`]
-          )).rows.flatMap((row: any) => snapshotRecords(row)));
-          const freshPoints = cl.records.filter((id) => !taken.has(id)).map((id) => pointById.get(id)).filter(Boolean);
-          if (!freshPoints.length) continue;
-          await this.insertAlarm(tx, actor.factory, baseKey, freshPoints.length === cl.records.length ? cl : clusterFromPoints(cl, freshPoints));
-          createdCount++;
-          continue;
+        if (groupPoints.length === 0) continue;
+        for (const pt of groupPoints) {
+          const attr = pt.task_id ? taskAttrMap.get(String(pt.task_id)) : undefined;
+          pt.spool_id = attr?.spool_id ?? sample0.spool_id ?? null;
+          pt.work_order_id = attr?.work_order_id ?? sample0.work_order_id ?? null;
         }
 
-        const cur = existing.rows[0];
-        if (!isClosedAlarm(cur)) {
-          if (await this.mergeIntoAlarm(tx, cur, cl)) updatedCount++;
-          continue;
-        }
-
-        // 已结案的报警不再改动：结案后新出现的超限点另开一条报警（键为原键 + :R 序号）。
-        const family = (await tx.query(
+        const groupAlarms = (await tx.query(
           `SELECT * FROM m05.alarm_event
            WHERE factory_id = $1 AND device_id = $2
-             AND (source_alarm_key = $3 OR left(source_alarm_key, length($3) + 2) = $3 || ':R')
-           ORDER BY created_at ASC, id ASC`,
-          [actor.factory, cl.deviceId, baseKey]
+             AND (source_alarm_key = $3 OR left(source_alarm_key, length($3) + 1) = $3 || ':')
+           ORDER BY created_at ASC, id ASC
+           FOR UPDATE`,
+          [actor.factory, sample0.device_id, rootKey]
         )).rows;
-        const owned = new Set(family.flatMap((row: any) => snapshotRecords(row)));
-        const freshPoints = cl.records.filter((id) => !owned.has(id)).map((id) => pointById.get(id)).filter(Boolean);
-        if (!freshPoints.length) continue;
-        const follow = clusterFromPoints(cl, freshPoints);
-        const openFollow = family.find((row: any) => row.source_alarm_key !== baseKey && !isClosedAlarm(row));
-        if (openFollow) {
-          if (await this.mergeIntoAlarm(tx, openFollow, follow)) updatedCount++;
-        } else {
-          await this.insertAlarm(tx, actor.factory, `${baseKey}:R${family.length}`, follow);
+
+        const pointById = new Map<string, any>(groupPoints.map((pt: any) => [String(pt.id), pt]));
+        const existingKeys = new Set<string>(groupAlarms.map((r: any) => String(r.source_alarm_key)));
+        let nextSegIdx = 2;
+        for (const k of existingKeys) {
+          const m = k.match(/:SEG(\d+)$/);
+          if (m) nextSegIdx = Math.max(nextSegIdx, Number(m[1]) + 1);
+        }
+
+        const closedOwnerByRecord = new Map<string, any>();
+        const openAlarms: any[] = [];
+        const allOwnedBefore = new Set<string>();
+        for (const al of groupAlarms) {
+          const recs = snapshotRecords(al);
+          for (const rid of recs) allOwnedBefore.add(rid);
+          if (isClosedAlarm(al)) {
+            for (const rid of recs) {
+              if (!closedOwnerByRecord.has(rid)) closedOwnerByRecord.set(rid, al);
+            }
+          } else {
+            openAlarms.push(al);
+          }
+        }
+
+        const hasUnowned = groupPoints.some((pt: any) => !allOwnedBefore.has(String(pt.id)));
+        if (!hasUnowned && openAlarms.length === 0) {
+          clustersFormed += groupAlarms.length;
+          continue;
+        }
+
+        // 通过 M04 公共只读接口获取完整画面时间线（不跨模块写 SQL），按 frame_key 完整归并后再按采样时间分段
+        const timelineRows = await readGroupTimelineForAlarmAggregation(
+          tx,
+          actor.factory,
+          sample0.device_id,
+          sample0.task_id ?? null,
+          sample0.metric_code
+        );
+
+        type FrameItem = {
+          frameKey: string;
+          sampleTime: Date;
+          minSeq: bigint;
+          posDec: Decimal | null;
+          segmentId: string | null;
+          failIds: string[];
+          hasPass: boolean;
+          hasUnevaluated: boolean;
+        };
+        const frameMap = new Map<string, FrameItem>();
+        let orderCounter = 0n;
+        for (const tr of timelineRows) {
+          orderCounter += 1n;
+          const ts = new Date(tr.sample_time);
+          const seg = tr.position_segment_id !== null && tr.position_segment_id !== undefined ? String(tr.position_segment_id) : null;
+          const posStr = tr.position_m !== null && tr.position_m !== undefined ? String(tr.position_m) : '';
+          const fk = typeof tr.frame_key === 'string' && tr.frame_key.length > 0
+            ? tr.frame_key
+            : `${ts.toISOString()}|${seg ?? ''}|${posStr}`;
+          let seqNum = orderCounter;
+          if (tr.capture_sequence !== null && tr.capture_sequence !== undefined && /^\d+$/.test(String(tr.capture_sequence))) {
+            seqNum = BigInt(String(tr.capture_sequence));
+          }
+          let curFrame = frameMap.get(fk);
+          if (!curFrame) {
+            curFrame = {
+              frameKey: fk,
+              sampleTime: ts,
+              minSeq: seqNum,
+              posDec: posStr !== '' ? new Decimal(posStr) : null,
+              segmentId: seg,
+              failIds: [],
+              hasPass: false,
+              hasUnevaluated: false,
+            };
+            frameMap.set(fk, curFrame);
+          } else {
+            if (ts < curFrame.sampleTime) curFrame.sampleTime = ts;
+            if (seqNum < curFrame.minSeq) curFrame.minSeq = seqNum;
+            if (curFrame.posDec === null && posStr !== '') curFrame.posDec = new Decimal(posStr);
+            if (curFrame.segmentId === null && seg !== null) curFrame.segmentId = seg;
+          }
+          if (tr.quality_result === 'FAIL') curFrame.failIds.push(String(tr.id));
+          else if (tr.quality_result === 'PASS') curFrame.hasPass = true;
+          else curFrame.hasUnevaluated = true;
+        }
+
+        const frames = [...frameMap.values()].sort((a, b) => {
+          const dt = a.sampleTime.getTime() - b.sampleTime.getTime();
+          if (dt !== 0) return dt;
+          if (a.minSeq !== b.minSeq) return a.minSeq < b.minSeq ? -1 : 1;
+          return a.frameKey < b.frameKey ? -1 : a.frameKey > b.frameKey ? 1 : 0;
+        });
+
+        type Episode = {
+          segmentId: string | null;
+          lastSampleTime: Date;
+          lastPos: Decimal | null;
+          allFailIds: string[];
+        };
+        const episodes: Episode[] = [];
+        let activeEp: Episode | null = null;
+
+        for (const fr of frames) {
+          if (fr.failIds.length === 0) {
+            // 仅当整帧全部已判定为 PASS（不含未判定/缺测残帧）才确认恢复正常并截断当前连续缺陷段
+            if (fr.hasPass && !fr.hasUnevaluated) activeEp = null;
+            continue;
+          }
+          let canContinue = false;
+          if (activeEp !== null && activeEp.segmentId === fr.segmentId) {
+            const timeDiffSec = Math.abs(fr.sampleTime.getTime() - activeEp.lastSampleTime.getTime()) / 1000;
+            const bothHavePos = fr.posDec !== null && activeEp.lastPos !== null;
+            const posDiff = bothHavePos ? fr.posDec!.minus(activeEp.lastPos!).abs().toNumber() : 0;
+            canContinue = timeDiffSec <= windowSeconds && (!bothHavePos || posDiff <= windowMeters);
+          }
+          if (canContinue && activeEp) {
+            activeEp.allFailIds.push(...fr.failIds);
+            if (fr.sampleTime > activeEp.lastSampleTime) activeEp.lastSampleTime = fr.sampleTime;
+            if (fr.posDec !== null) activeEp.lastPos = fr.posDec;
+          } else {
+            activeEp = {
+              segmentId: fr.segmentId,
+              lastSampleTime: fr.sampleTime,
+              lastPos: fr.posDec,
+              allFailIds: [...fr.failIds],
+            };
+            episodes.push(activeEp);
+          }
+        }
+        clustersFormed += episodes.length;
+
+        const allocateNextKey = (closedOwner: any | null): string => {
+          if (!existingKeys.has(rootKey)) return rootKey;
+          if (closedOwner) {
+            const anchor = String(closedOwner.source_alarm_key).replace(/:R\d+$/, '');
+            let rIdx = 1;
+            while (existingKeys.has(`${anchor}:R${rIdx}`)) rIdx++;
+            return `${anchor}:R${rIdx}`;
+          }
+          while (existingKeys.has(`${rootKey}:SEG${nextSegIdx}`)) nextSegIdx++;
+          return `${rootKey}:SEG${nextSegIdx++}`;
+        };
+
+        const usedOpenAlarmIds = new Set<string>();
+        const protectedOpenRecords = new Set<string>();
+
+        for (const ep of episodes) {
+          let closedOwner: any | null = null;
+          for (const rid of ep.allFailIds) {
+            const co = closedOwnerByRecord.get(rid);
+            if (co) closedOwner = co;
+          }
+
+          let activeIds = ep.allFailIds.filter((rid) => !closedOwnerByRecord.has(rid) && !protectedOpenRecords.has(rid) && pointById.has(rid));
+          if (activeIds.length === 0) continue;
+
+          const activeSet = new Set(activeIds);
+          const matchingOpen = openAlarms.filter(
+            (al) => !isClosedAlarm(al) && !usedOpenAlarmIds.has(String(al.id)) && snapshotRecords(al).some((rid) => activeSet.has(rid))
+          );
+
+          if (matchingOpen.length > 0) {
+            const primary = matchingOpen[0];
+            usedOpenAlarmIds.add(String(primary.id));
+
+            if (matchingOpen.length > 1) {
+              for (const extra of matchingOpen.slice(1)) {
+                const canAbsorb =
+                  extra.handling_state === 'PENDING' &&
+                  (await tx.query("SELECT 1 FROM m05.alarm_action WHERE alarm_id = $1 AND action <> 'TRIGGER' LIMIT 1", [extra.id])).rowCount === 0;
+                if (canAbsorb) {
+                  await tx.query("DELETE FROM m05.alarm_action WHERE alarm_id = $1 AND action = 'TRIGGER'", [extra.id]);
+                  const delRes = await tx.query(
+                    "DELETE FROM m05.alarm_event WHERE id = $1 AND version = $2 AND handling_state = 'PENDING'",
+                    [extra.id, extra.version]
+                  );
+                  if (delRes.rowCount && delRes.rowCount > 0) {
+                    usedOpenAlarmIds.add(String(extra.id));
+                    existingKeys.delete(String(extra.source_alarm_key));
+                    continue;
+                  }
+                }
+                // 已确认/有人工动作的未结案报警保留其既有测点，不强行删除合并
+                usedOpenAlarmIds.add(String(extra.id));
+                for (const erid of snapshotRecords(extra)) protectedOpenRecords.add(erid);
+              }
+              activeIds = activeIds.filter((rid) => !protectedOpenRecords.has(rid));
+              if (activeIds.length === 0) continue;
+            }
+
+            const curPrimaryIds = snapshotRecords(primary);
+            const isExactSame =
+              curPrimaryIds.length === activeIds.length &&
+              curPrimaryIds.every((id, i) => id === activeIds[i]);
+            if (isExactSame) {
+              for (const rid of activeIds) protectedOpenRecords.add(rid);
+              continue;
+            }
+
+            const targetCluster = buildClusterFromPoints(activeIds.map((rid) => pointById.get(rid)!));
+            const nextSnap = {
+              ...(primary.trigger_snapshot || {}),
+              records: targetCluster.records,
+              initial_count: primary.trigger_snapshot?.initial_count ?? targetCluster.sampleCount,
+              ...(targetCluster.peakRecordId ? { peak_record_id: targetCluster.peakRecordId } : {}),
+            };
+            const upd = await tx.query(
+              `UPDATE m05.alarm_event
+               SET sample_count = $1,
+                   start_position_m = $2,
+                   end_position_m = $3,
+                   peak_value = $4,
+                   triggered_at = $5,
+                   trigger_snapshot = $6,
+                   version = version + 1,
+                   updated_at = now()
+               WHERE id = $7
+                 AND version = $8
+                 AND handling_state NOT IN ('HANDLED', 'REVIEWED')`,
+              [
+                targetCluster.sampleCount,
+                targetCluster.startPos ? targetCluster.startPos.toFixed() : null,
+                targetCluster.endPos ? targetCluster.endPos.toFixed() : null,
+                targetCluster.peakValue.toFixed(),
+                targetCluster.firstSampleTime,
+                JSON.stringify(nextSnap),
+                primary.id,
+                primary.version,
+              ]
+            );
+            if (upd.rowCount && upd.rowCount > 0) {
+              updatedCount++;
+              primary.sample_count = targetCluster.sampleCount;
+              primary.start_position_m = targetCluster.startPos ? targetCluster.startPos.toFixed() : null;
+              primary.end_position_m = targetCluster.endPos ? targetCluster.endPos.toFixed() : null;
+              primary.peak_value = targetCluster.peakValue.toFixed();
+              primary.triggered_at = targetCluster.firstSampleTime.toISOString();
+              primary.trigger_snapshot = nextSnap;
+              primary.version = Number(primary.version || 1) + 1;
+              for (const rid of activeIds) protectedOpenRecords.add(rid);
+              continue;
+            }
+            // primary 刚刚被人工并发结案：其原有测点归入 closed，仅对剩余未归属测点新建 :R 报警
+            primary.handling_state = 'REVIEWED';
+            for (const rid of curPrimaryIds) closedOwnerByRecord.set(rid, primary);
+            closedOwner = primary;
+            activeIds = activeIds.filter((rid) => !closedOwnerByRecord.has(rid));
+            if (activeIds.length === 0) continue;
+          }
+
+          const cl = buildClusterFromPoints(activeIds.map((rid) => pointById.get(rid)!));
+          const newKey = allocateNextKey(closedOwner);
+          const newId = await this.insertAlarm(tx, actor.factory, newKey, cl);
+          existingKeys.add(newKey);
+          const createdRow = {
+            id: newId,
+            source_alarm_key: newKey,
+            handling_state: 'PENDING',
+            version: 1,
+            sample_count: cl.sampleCount,
+            start_position_m: cl.startPos ? cl.startPos.toFixed() : null,
+            end_position_m: cl.endPos ? cl.endPos.toFixed() : null,
+            peak_value: cl.peakValue.toFixed(),
+            triggered_at: cl.firstSampleTime.toISOString(),
+            trigger_snapshot: { records: cl.records, initial_count: cl.sampleCount, peak_record_id: cl.peakRecordId },
+          };
+          groupAlarms.push(createdRow);
+          openAlarms.push(createdRow);
+          usedOpenAlarmIds.add(newId);
+          for (const rid of cl.records) protectedOpenRecords.add(rid);
           createdCount++;
         }
       }
@@ -796,7 +1147,7 @@ export class AlarmService {
         total_fail_points: failPoints.length,
         created_alarms: createdCount,
         updated_alarms: updatedCount,
-        clusters_formed: clusters.length,
+        clusters_formed: clustersFormed,
       };
     });
   }
@@ -830,7 +1181,7 @@ export class AlarmService {
         cl.peakValue.toFixed(),
         cl.unit,
         cl.firstSampleTime,
-        JSON.stringify({ records: cl.records, initial_count: cl.sampleCount }),
+        JSON.stringify({ records: cl.records, initial_count: cl.sampleCount, peak_record_id: cl.peakRecordId }),
       ]
     );
     await tx.query(
@@ -841,8 +1192,13 @@ export class AlarmService {
     return alarmId;
   }
 
-  /** 把超限点并入未结案的报警；按 record_id 去重，返回是否有变化。 */
-  private async mergeIntoAlarm(tx: Pick<PoolClient, 'query'>, cur: any, cl: Cluster): Promise<boolean> {
+  /** 把超限点并入未结案的报警；按 record_id 去重，同时校验未结案状态并递增 version。 */
+  private async mergeIntoAlarm(
+    tx: Pick<PoolClient, 'query'>,
+    cur: any,
+    cl: Cluster,
+    pointById?: Map<string, any>
+  ): Promise<'UPDATED' | 'UNCHANGED' | 'CONFLICT_CLOSED'> {
     const prevSnap = cur.trigger_snapshot && typeof cur.trigger_snapshot === 'object' ? cur.trigger_snapshot : {};
     const prevRecords = snapshotRecords(cur);
     const mergedRecords = Array.from(new Set([...prevRecords, ...cl.records]));
@@ -865,22 +1221,40 @@ export class AlarmService {
     const endChanged = (curEndDec === null ? null : curEndDec.toFixed()) !== (newEndDec === null ? null : newEndDec.toFixed());
     const peakChanged = !curPeakDec.eq(newPeakDec);
     const recordsChanged = prevRecords.length !== mergedRecords.length;
-    if (!(countChanged || startChanged || endChanged || peakChanged || recordsChanged)) return false;
+    if (!(countChanged || startChanged || endChanged || peakChanged || recordsChanged)) return 'UNCHANGED';
 
+    const clBeatsCurPeak = isLowerBoundMetric(cl.metricCode)
+      ? cl.peakValue.lt(curPeakDec)
+      : cl.peakValue.gt(curPeakDec);
+    const recoveredHistoricalPeakId = typeof prevSnap.peak_record_id === 'string' && prevSnap.peak_record_id
+      ? prevSnap.peak_record_id
+      : (pointById
+          ? (prevRecords.find((rid) => {
+              const pt = pointById.get(rid);
+              return pt && pt.value !== null && pt.value !== undefined && new Decimal(String(pt.value)).eq(curPeakDec);
+            }) || null)
+          : null);
+    const nextPeakRecordId = clBeatsCurPeak
+      ? (cl.peakRecordId ?? null)
+      : recoveredHistoricalPeakId;
     const nextSnapshot = {
       ...prevSnap,
       records: mergedRecords,
       initial_count: prevSnap.initial_count ?? cl.sampleCount,
+      ...(nextPeakRecordId ? { peak_record_id: nextPeakRecordId } : {}),
     };
-    await tx.query(
+    const upd = await tx.query(
       `UPDATE m05.alarm_event
        SET sample_count = $1,
            start_position_m = $2,
            end_position_m = $3,
            peak_value = $4,
            trigger_snapshot = $5,
+           version = version + 1,
            updated_at = now()
-       WHERE id = $6`,
+       WHERE id = $6
+         AND version = $7
+         AND handling_state NOT IN ('HANDLED', 'REVIEWED')`,
       [
         newCount,
         newStartDec ? newStartDec.toFixed() : null,
@@ -888,8 +1262,9 @@ export class AlarmService {
         newPeakDec.toFixed(),
         JSON.stringify(nextSnapshot),
         cur.id,
+        cur.version,
       ]
     );
-    return true;
+    return (upd.rowCount ?? 0) > 0 ? 'UPDATED' : 'CONFLICT_CLOSED';
   }
 }

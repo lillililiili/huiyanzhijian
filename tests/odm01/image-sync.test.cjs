@@ -255,12 +255,20 @@ test('IMG06 AutoCollector syncs vendor HTTP defect images to /api/v1/evidence wi
     assert.deepEqual(
       syncRows.map(r => [r.id, r.state]),
       [
-        ['row-404', 'FAILED'],
+        ['row-404', 'RETRYABLE'],
         ['row-full-url', 'UPLOADED'],
         ['row-rel-png', 'UPLOADED'],
         ['row-win-disk', 'SKIPPED'],
       ]
     );
+    // Exhaust bounded 404 retries (5 attempts total) and confirm permanent missing image settles as FAILED.
+    for (let attempt = 2; attempt <= 5; attempt++) {
+      collector.db.prepare("UPDATE evidence_sync SET next_retry_ms=0 WHERE id='row-404'").run();
+      await collector.syncPendingImages();
+    }
+    const final404 = collector.db.prepare("SELECT state, attempts FROM evidence_sync WHERE id='row-404'").get();
+    assert.equal(final404.state, 'FAILED');
+    assert.equal(final404.attempts, 5);
   } finally {
     collector.close();
   }

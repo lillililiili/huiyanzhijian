@@ -149,7 +149,289 @@ export function vendorPictureRoute(pathname:string):string|null{
  try{return decodeURIComponent(m[1]);}catch{return null;}
 }
 
+export function externalMockImageRoute(pathname:string):string|null{
+ const m=pathname.match(/^\/mock\/image\/([^/]+?)(?:\.png)?$/);
+ if(!m)return null;
+ try{return decodeURIComponent(m[1]);}catch{return null;}
+}
+
+export function renderExternalMockPng(key:string):Buffer{
+ const width=800,height=400,stride=1+width*3;
+ const raw=Buffer.alloc(height*stride);
+ let hash=2166136261>>>0;
+ for(let i=0;i<key.length;i++)hash=Math.imul(hash^key.charCodeAt(i),16777619)>>>0;
+ const gapPx=32+(hash%64);
+ const cx=400,leftEdge=cx-(gapPx>>1),rightEdge=cx+(gapPx>>1);
+ for(let y=0;y<height;y++){
+  const rowOff=y*stride;
+  raw[rowOff]=0;
+  const inBand=y>=70&&y<330;
+  const base=inBand?38:20;
+  for(let x=0;x<width;x++){
+   const o=rowOff+1+x*3;
+   if(!inBand){
+    raw[o]=base;raw[o+1]=base+4;raw[o+2]=base+10;
+   }else if(x>=leftEdge&&x<=rightEdge){
+    const edge=(x===leftEdge||x===leftEdge+1||x===rightEdge-1||x===rightEdge);
+    raw[o]=edge?255:28;raw[o+1]=edge?76:32;raw[o+2]=edge?88:38;
+   }else{
+    const strand=((x<leftEdge?leftEdge-x:x-rightEdge)%48)<28;
+    raw[o]=strand?198:44;raw[o+1]=strand?136:48;raw[o+2]=strand?82:54;
+   }
+  }
+ }
+ const ihdr=Buffer.alloc(13);
+ ihdr.writeUInt32BE(width,0);ihdr.writeUInt32BE(height,4);
+ ihdr[8]=8;ihdr[9]=2;ihdr[10]=0;ihdr[11]=0;ihdr[12]=0;
+ const sig=Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]);
+ return Buffer.concat([sig,pngChunk('IHDR',ihdr),pngChunk('IDAT',deflateSync(raw,{level:3})),pngChunk('IEND',Buffer.alloc(0))]);
+}
+
+const DOC_ITEM_KEYS=[
+ 'id','dataType','workTableTeam','customerNames','voltageLevel','processStandard','processWidth','lineId',
+ 'dataDate','dataTime','seat','buildWidth','createTime','buildPicPath','x1','y1','x2','y2','x0','y0',
+ 'horspace','dataCreateTime','toleranceTop','toleranceBottom','coreSpeed'
+] as const;
+
+function pad2(n:number):string{return n<10?'0'+n:String(n);}
+function formatLocalDateTime(ms:number):{date:string;time:string;full:string}{
+ const d=new Date(ms);
+ const date=`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+ const time=`${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+ return {date,time,full:`${date} ${time}`};
+}
+function parseLocalDateTime(s:unknown):number|null{
+ if(typeof s!=='string'||!s.trim())return null;
+ const t=s.trim();
+ const m=t.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?$/);
+ if(!m)return null;
+ const yr=Number(m[1]),mo=Number(m[2]),da=Number(m[3]);
+ const hh=m[4]!==undefined?Number(m[4]):0,mm=m[5]!==undefined?Number(m[5]):0,ss=m[6]!==undefined?Number(m[6]):0;
+ const dt=new Date(yr,mo-1,da,hh,mm,ss,m[4]!==undefined?0:0);
+ if(dt.getFullYear()!==yr||dt.getMonth()!==mo-1||dt.getDate()!==da||dt.getHours()!==hh||dt.getMinutes()!==mm||dt.getSeconds()!==ss)return null;
+ return dt.getTime();
+}
+
+function normalizeDocItem(raw:any,baseUrl:string):Record<string,any>{
+ const ms=/^\d+$/.test(String(raw?.dataCreateTime||''))?Number(raw.dataCreateTime):Date.now();
+ const fmt=formatLocalDateTime(ms);
+ const toNumOrNull=(v:any)=>typeof v==='number'&&Number.isFinite(v)?v:null;
+ const toIntOrNull=(v:any)=>typeof v==='number'&&Number.isFinite(v)?Math.trunc(v):null;
+ const dt=raw?.dataType==='PITCH'?'PITCH':'GAP';
+ const id=String(raw?.id||'10000-0');
+ const rawPic=typeof raw?.buildPicPath==='string'?raw.buildPicPath:'';
+ const pic=rawPic
+  ?(rawPic.startsWith('http://')||rawPic.startsWith('https://')?rawPic:`${baseUrl}${rawPic.startsWith('/')?'':'/'}${rawPic}`)
+  :'';
+ const hasProcessWidth=raw!==null&&raw!==undefined&&typeof raw==='object'&&'processWidth' in raw;
+ const hasLineId=raw!==null&&raw!==undefined&&typeof raw==='object'&&'lineId' in raw;
+ const out:Record<string,any>={
+  id,
+  dataType:dt,
+  workTableTeam:typeof raw?.workTableTeam==='string'||raw?.workTableTeam===null?raw.workTableTeam:'甲班',
+  customerNames:typeof raw?.customerNames==='string'||raw?.customerNames===null?raw.customerNames:'模拟客户A',
+  voltageLevel:typeof raw?.voltageLevel==='string'||raw?.voltageLevel===null?raw.voltageLevel:null,
+  processStandard:typeof raw?.processStandard==='string'||raw?.processStandard===null?raw.processStandard:null,
+  processWidth:hasProcessWidth?toNumOrNull(raw.processWidth):(dt==='PITCH'?35.0:4.0),
+  lineId:hasLineId?(raw.lineId===null||raw.lineId===undefined?'':String(raw.lineId)):'1',
+  dataDate:/^\d{4}-\d{2}-\d{2}$/.test(String(raw?.dataDate||''))?raw.dataDate:fmt.date,
+  dataTime:/^\d{2}:\d{2}:\d{2}$/.test(String(raw?.dataTime||''))?raw.dataTime:fmt.time,
+  seat:toNumOrNull(raw?.seat),
+  buildWidth:toNumOrNull(raw?.buildWidth),
+  createTime:/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(raw?.createTime||''))?raw.createTime:fmt.full,
+  buildPicPath:pic,
+  x1:toIntOrNull(raw?.x1),
+  y1:toIntOrNull(raw?.y1),
+  x2:toIntOrNull(raw?.x2),
+  y2:toIntOrNull(raw?.y2),
+  x0:toIntOrNull(raw?.x0),
+  y0:toIntOrNull(raw?.y0),
+  horspace:toNumOrNull(raw?.horspace),
+  dataCreateTime:String(ms),
+  toleranceTop:toNumOrNull(raw?.toleranceTop),
+  toleranceBottom:toNumOrNull(raw?.toleranceBottom),
+  coreSpeed:toNumOrNull(raw?.coreSpeed),
+ };
+ const strict:Record<string,any>={};
+ for(const k of DOC_ITEM_KEYS)strict[k]=out[k];
+ return strict;
+}
+
+let seededMockDay='';
+let seededMockItems:any[]=[];
+function ensureDailyExternalSeed(nowMs=Date.now()):any[]{
+ const today=formatLocalDateTime(nowMs).date;
+ if(seededMockDay===today&&seededMockItems.length>0)return seededMockItems;
+ seededMockDay=today;
+ const items:any[]=[];
+ const baseMs=nowMs-120*1000;
+ for(let f=0;f<12;f++){
+  const rid=11000+f;
+  const ts=Math.max(parseLocalDateTime(`${today} 00:00:05`)||0,baseMs+f*2000);
+  const fmt=formatLocalDateTime(ts);
+  const seat=Number((12.5+f*0.45).toFixed(3));
+  const speed=Number((16.2+(f%3)*0.4).toFixed(2));
+  const gapWidths=[1.82,2.14,2.35,1.96,f===4?4.38:2.28,2.05,1.91,2.41,f===9?4.52:2.12];
+  for(let seq=0;seq<gapWidths.length;seq++){
+   const bw=gapWidths[seq];
+   const x1=120+seq*64,x2=x1+Math.round(bw*12),x0=(x1+x2)>>1;
+   const id=`${rid}-${seq}`;
+   items.push({
+    id,
+    dataType:'GAP',
+    workTableTeam:'甲班',
+    customerNames:'模拟客户A',
+    voltageLevel:null,
+    processStandard:null,
+    processWidth:4.0,
+    lineId:'1',
+    dataDate:fmt.date,
+    dataTime:fmt.time,
+    seat,
+    buildWidth:bw,
+    createTime:fmt.full,
+    buildPicPath:bw>4.0||seq===0?`/mock/image/${id}.png`:'',
+    x1,y1:720,x2,y2:720,x0,y0:720,
+    horspace:seq===0?null:18.5,
+    dataCreateTime:String(ts),
+    toleranceTop:0.5,
+    toleranceBottom:-0.5,
+    coreSpeed:speed,
+   });
+  }
+  const pitchVal=Number((34.6+(f%4)*0.3).toFixed(3));
+  items.push({
+   id:String(rid),
+   dataType:'PITCH',
+   workTableTeam:'甲班',
+   customerNames:'模拟客户A',
+   voltageLevel:null,
+   processStandard:null,
+   processWidth:35.0,
+   lineId:'1',
+   dataDate:fmt.date,
+   dataTime:fmt.time,
+   seat,
+   buildWidth:pitchVal,
+   createTime:fmt.full,
+   buildPicPath:`/mock/image/${rid}.png`,
+   x1:140,y1:720,x2:560,y2:720,x0:350,y0:720,
+   horspace:null,
+   dataCreateTime:String(ts),
+   toleranceTop:2.0,
+   toleranceBottom:-2.0,
+   coreSpeed:speed,
+  });
+ }
+ seededMockItems=items;
+ return seededMockItems;
+}
+
+export function vendorEnvelope(code:number,msg:string,data:any[],count:number){
+ return {code,msg,data,success:code===200,timestamp:String(Date.now()),count};
+}
+
+export function externalVendorGapQuery(db:DatabaseSync,body:any,baseUrl:string,xTokenHeader?:string){
+ const requiredToken=process.env.SIM_VENDOR_X_TOKEN||'';
+ if(requiredToken&&xTokenHeader!==requiredToken){
+  return vendorEnvelope(401,'X-Token 校验失败',[],0);
+ }
+ const rawDt=body&&body.dataType!==undefined&&body.dataType!==null?String(body.dataType).trim():'';
+ const dt=rawDt.toUpperCase();
+ if(!dt){
+  return vendorEnvelope(400,'缺少必填参数 dataType（GAP=间隙 / PITCH=节距）',[],0);
+ }
+ if(dt!=='GAP'&&dt!=='PITCH'){
+  return vendorEnvelope(400,`dataType=${body?.dataType} 不支持，只能是 GAP（间隙）或 PITCH（节距）`,[],0);
+ }
+ const rawLine=body?.lineId;
+ const lineId=rawLine!==undefined&&rawLine!==null&&String(rawLine).trim()!==''?String(rawLine).trim():null;
+ const notes:string[]=[];
+ const startMs=parseLocalDateTime(body?.startTime);
+ const hasEndDateOnly=typeof body?.endTime==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.endTime.trim());
+ const parsedEnd=parseLocalDateTime(body?.endTime);
+ const endMs=parsedEnd===null?null:(hasEndDateOnly?parsedEnd+86399999:parsedEnd);
+ if(body?.startTime&&startMs===null)notes.push('startTime 格式无法解析，已忽略该条件');
+ if(body?.endTime&&endMs===null)notes.push('endTime 格式无法解析，已忽略该条件');
+
+ let limit=Number.parseInt(String(body?.limit??'10'),10);
+ if(!Number.isFinite(limit)||limit<1)limit=10;
+ if(limit>500){
+  notes.push(`limit ${limit} 超过上限，已按 500 返回`);
+  limit=500;
+ }
+ let page=Number.parseInt(String(body?.page??'1'),10);
+ if(!Number.isFinite(page)||page<1)page=1;
+
+ const combined:Record<string,any>[]=[];
+ const seenIds=new Set<string>();
+ let hasExternalDbRows=false;
+ try{
+  const extDevice=process.env.SIM_EXTERNAL_VENDOR_DEVICE_ID||'HY-JX-01';
+  const totalExt=Number((db.prepare("SELECT count(*) AS n FROM vendor_http_sample WHERE device_id=? AND metric='WIRE_GAP' AND COALESCE(json_extract(context_json,'$.source_mode'),'')='EXTERNAL_VENDOR'").get(extDevice) as any)?.n||0);
+  hasExternalDbRows=totalExt>0;
+  if(dt==='GAP'&&hasExternalDbRows){
+   const clauses=["device_id=?","metric='WIRE_GAP'","COALESCE(json_extract(context_json,'$.source_mode'),'')='EXTERNAL_VENDOR'"];
+   const sqlArgs:any[]=[extDevice];
+   if(lineId!==null){clauses.push('LOWER(line_id)=LOWER(?)');sqlArgs.push(lineId);}
+   if(startMs!==null){clauses.push('sample_ms>=?');sqlArgs.push(startMs);}
+   if(endMs!==null){clauses.push('sample_ms<=?');sqlArgs.push(endMs);}
+   const dbRows=db.prepare(`SELECT wire_json FROM vendor_http_sample WHERE ${clauses.join(' AND ')} ORDER BY sample_ms DESC,record_id DESC`).all(...sqlArgs) as any[];
+   for(const r of dbRows){
+    const parsed=JSON.parse(r.wire_json);
+    const norm=normalizeDocItem(parsed,baseUrl);
+    if(!seenIds.has(norm.id)){
+     seenIds.add(norm.id);
+     combined.push(norm);
+    }
+   }
+  }
+ }catch(e:any){
+  return vendorEnvelope(500,'模拟数据源查询失败: '+(e?.message||'database error'),[],0);
+ }
+ if(!hasExternalDbRows){
+  for(const item of ensureDailyExternalSeed()){
+   if(item.dataType!==dt)continue;
+   const norm=normalizeDocItem(item,baseUrl);
+   if(!seenIds.has(norm.id)){
+    seenIds.add(norm.id);
+    combined.push(norm);
+   }
+  }
+ }
+
+ const filtered=combined.filter(it=>{
+  if(it.dataType!==dt)return false;
+  if(lineId!==null&&String(it.lineId||'').toLowerCase()!==lineId.toLowerCase())return false;
+  const t=Number(it.dataCreateTime);
+  if(startMs!==null&&t<startMs)return false;
+  if(endMs!==null&&t>endMs)return false;
+  return true;
+ });
+
+ filtered.sort((a,b)=>{
+  if(a.dataCreateTime!==b.dataCreateTime)return a.dataCreateTime<b.dataCreateTime?1:-1;
+  return a.id<b.id?1:(a.id>b.id?-1:0);
+ });
+
+ const total=filtered.length;
+ const offset=(page-1)*limit;
+ const rows=filtered.slice(offset,offset+limit);
+ if(rows.length===0){
+  if(lineId)notes.unshift(`lineId=${lineId} 无 ${dt} 数据`);
+  else notes.unshift(`该时间范围内无 ${dt} 数据`);
+ }
+ return vendorEnvelope(200,notes.join('；'),rows,total);
+}
+
 export function readVendorPicture(db:DatabaseSync,recordId:string):Buffer|null{
+ try{
+  const delay=db.prepare('SELECT remaining_404 FROM vendor_pic_delay WHERE record_id=?').get(recordId) as any;
+  if(delay&&Number(delay.remaining_404)>0){
+   db.prepare('UPDATE vendor_pic_delay SET remaining_404=remaining_404-1,updated_at=? WHERE record_id=?').run(new Date().toISOString(),recordId);
+   return null;
+  }
+ }catch{}
  const row=db.prepare('SELECT metric,wire_json FROM vendor_http_sample WHERE record_id=?').get(recordId) as any;
  if(!row)return null;
  const wire=JSON.parse(row.wire_json);
@@ -161,7 +443,8 @@ export function initVendorStore(db:DatabaseSync){db.exec(`CREATE TABLE IF NOT EX
  record_id TEXT PRIMARY KEY,device_id TEXT NOT NULL,line_id TEXT NOT NULL,metric TEXT NOT NULL,
  sample_ms INTEGER NOT NULL,wire_json TEXT NOT NULL,context_json TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS vendor_http_query ON vendor_http_sample(device_id,metric,line_id,sample_ms,record_id);
- CREATE TABLE IF NOT EXISTS vendor_evidence_sync(record_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated_at TEXT NOT NULL);`);}
+ CREATE TABLE IF NOT EXISTS vendor_evidence_sync(record_id TEXT PRIMARY KEY,state TEXT NOT NULL,updated_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS vendor_pic_delay(record_id TEXT PRIMARY KEY,remaining_404 INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);`);}
 
 export function prepareVendorSample(db:DatabaseSync,record:any){
  const metric=record.values?.[0]?.metric_code;if(![OVERLAP,GAP].includes(metric))return record;

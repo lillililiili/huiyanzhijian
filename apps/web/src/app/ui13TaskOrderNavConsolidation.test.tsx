@@ -419,9 +419,9 @@ test("报警事件与轨迹详情用任务单号追溯，盘号与工单号仅�
   expect([...second.querySelectorAll(".muted")].map(el => el.textContent)).toEqual(["盘号：SP-02", "工单：WO-02"]);
   expect(host.textContent).not.toMatch(/T-01|T-02|任务编号|盘:|单:|PENDING|ACTIVE|WARN/);
   checkBusinessView();
-  const details = [...host.querySelectorAll("button")].find(button => button.textContent === "轨迹详情")!;
+  const details = [...host.querySelectorAll("button")].find(button => button.textContent === "处理" || button.textContent === "查看")!;
   await act(async () => details.click());
-  expect(request).toHaveBeenCalledWith("/alarms/alarm-task-1");
+  expect(request).toHaveBeenCalledWith("/alarms/alarm-task-1", undefined, {}, expect.any(AbortSignal));
   const drawer = dialog();
   expect(drawer.textContent?.match(/OD-01/g)).toHaveLength(1);
   expect(drawer.textContent).not.toMatch(/任务编号|T-01|PENDING|ACTIVE|WARN/);

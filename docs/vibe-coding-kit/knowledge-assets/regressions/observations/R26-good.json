@@ -1,0 +1,20 @@
+{
+  "viewport": 1600,
+  "status_width": 164,
+  "pagination_width": 88,
+  "baseline_widths": [
+    164,
+    236
+  ],
+  "expanded_widths": [
+    164,
+    236
+  ],
+  "date_text_width": 195,
+  "date_inner_width": 205,
+  "action_group_rows": [
+    1,
+    1,
+    1
+  ]
+}

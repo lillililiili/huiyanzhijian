@@ -40,8 +40,10 @@ export function OperationsPage({api,data,refresh,workspaceStatus}:{api:ApiClient
   for(const c of value.connections)if(c.online&&(!scopedDeviceIds.size||scopedDeviceIds.has(c.device_id)))onlineDeviceIds.add(c.device_id);
  }
  const onlineCount:number|string=tasksLoading&&!value?"…":tasksFailed&&(!value||Boolean(error))?"—":onlineDeviceIds.size;
+ const disabledScopedDevices=scopedDevices.filter(d=>d.enabled===false);
 
  return <><PageTitle title="综合监控" subtitle="今日任务概况、产线设备与实时采集状态" actions={<Button onClick={()=>{setTick(n=>n+1);if(refresh)void refresh();}}>刷新监控</Button>}/>
+ {disabledScopedDevices.length>0&&<div className="shopfloor-alert-bar is-warn" role="status"><span>{disabledScopedDevices.map(d=>d.name?`${d.name}（${d.id}）`:d.id).join("、")} 当前已停用。请重新启用设备后核对待补传记录。</span><HashLink className="btn" route="devices">查看设备档案</HashLink></div>}
  <div className="grid cols-4"><Kpi label="今日创建任务" value={createdToday} note={wireGapOnly?undefined:"当日新建检测任务"} icon="clipboard"/><Kpi label="今日结束任务" value={endedToday} note={wireGapOnly?undefined:"当日已完成检测任务"} icon="task"/><Kpi label="运行任务" value={runningCount} note={wireGapOnly?undefined:"当前运行中的任务"} icon="activity"/><Kpi label="在线设备" value={onlineCount} note={wireGapOnly?undefined:"通信正常连接的设备"} icon="monitor"/></div>
  {tasksFailed&&<Note><span role="alert">今日任务概况读取失败，请点击“刷新监控”重试。</span></Note>}
  {error&&<Note><span role="alert">监控读取失败：{error}</span></Note>}

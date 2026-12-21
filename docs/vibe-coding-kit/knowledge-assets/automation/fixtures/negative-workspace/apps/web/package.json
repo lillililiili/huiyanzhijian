@@ -1,0 +1,1 @@
+{"name":"offline-intentionally-failing-test","private":true,"scripts":{"test":"node --test --test-reporter=tap guard.mjs","build":"node -e \"process.exit(0)\""}}

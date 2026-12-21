@@ -30,16 +30,49 @@ const base: Snapshot = {
   trace: { high_watermark: "50", last_sample: "2026-12-10T02:00:00Z" },
 };
 
-describe("ALM02 report shows alarm conclusions", () => {
-  it("lists how over-limit records were handled", () => {
-    const s = { ...base, alarm_review: { failed: 4, pending: 1, by: { FALSE_ALARM: 3 } } };
-    expect(alarmReviewText(s)).toBe("误报 3 条，待处理 1 条");
-    expect(conclusion(s)).toBe("共 50 条记录（1 个任务单）。超限 4 条：误报 3 条，待处理 1 条。符合率 92.00%（按已判定 50 条计）。");
+describe("ALM02 / ALM04 report shows alarm conclusions and auto-excludes false alarms", () => {
+  it("auto-excludes confirmed false alarms so clean wire gets 100.00% compliance with honest note", () => {
+    const cleanAfterExclude: Snapshot = {
+      ...base,
+      schema: "REP04.2",
+      totals: { total: 48, valid: 48, passed: 48, failed: 0, invalid: 0, unevaluated: 0, quarantined: 0 },
+      alarm_review: { failed: 0, pending: 0, by: {}, false_alarm_excluded: 2 },
+      excluded_task_count: 1,
+    };
+    expect(conclusion(cleanAfterExclude)).toBe(
+      "共 48 条记录（1 个任务单）。全部符合。符合率 100.00%（按已判定 48 条计）。（已剔除确认误报 2 条、已排除作废 1 轮）"
+    );
+  });
+
+  it("handles pass + unevaluated without contradictory 全部符合 wording", () => {
+    const withUnevaluated: Snapshot = {
+      ...base,
+      totals: { total: 50, valid: 50, passed: 48, failed: 0, invalid: 0, unevaluated: 2, quarantined: 0 },
+    };
+    expect(conclusion(withUnevaluated)).toBe(
+      "共 50 条记录（1 个任务单）。已判定记录均符合，未判定 2 条。符合率 100.00%（按已判定 48 条计）。"
+    );
+  });
+
+  it("explains clearly when all task rounds in scope were voided", () => {
+    const allVoided: Snapshot = {
+      ...base,
+      tasks: [],
+      totals: { total: 0, valid: 0, passed: 0, failed: 0, invalid: 0, unevaluated: 0, quarantined: 0 },
+      excluded_task_count: 2,
+    };
+    expect(conclusion(allVoided)).toBe("所选范围已排除作废 2 轮，无计入报告的记录。");
+  });
+
+  it("lists how remaining real over-limit records were handled (including historical snapshots)", () => {
+    const s = { ...base, alarm_review: { failed: 4, pending: 1, by: { REWORK: 3 } } };
+    expect(alarmReviewText(s)).toBe("现场已处理 3 条，待处理 1 条");
+    expect(conclusion(s)).toBe("共 50 条记录（1 个任务单）。超限 4 条：现场已处理 3 条，待处理 1 条。符合率 92.00%（按已判定 50 条计）。");
   });
 
   it("all handled: no 需复核 wording", () => {
-    const s = { ...base, alarm_review: { failed: 4, pending: 0, by: { FALSE_ALARM: 1, REWORK: 3 } } };
-    expect(conclusion(s)).toContain("超限 4 条：误报 1 条，已返工 3 条。");
+    const s = { ...base, alarm_review: { failed: 4, pending: 0, by: { REWORK: 3, CONCESSION: 1 } } };
+    expect(conclusion(s)).toContain("超限 4 条：现场已处理 3 条，让步接收 1 条。");
     expect(conclusion(s)).not.toContain("需复核");
   });
 

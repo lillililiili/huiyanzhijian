@@ -4,6 +4,7 @@ import {fieldError,importRowNumber,markImportRow,rowError,validateImportRow} fro
 import {availableRecipes,sheathMinimum} from './recipeOptions';
 import {selectSupplementSpool} from './taskSupplement';
 import {enabledMetrics,isAllMetricsEnabled,isDeviceMetricEnabled,isDualGaugeEnabled,isMetricEnabled,isWireGapOnlyMode} from '../shared/metricScope';
+import {safeRandomUUID} from '../shared/uuid';
 const f=(label:string,hint:string,example='',required='必填')=>({label,hint,example,required});
 const cnMetricByCode:Record<string,string>={SHIELD_OVERLAP_RATE:'搭盖率',WIRE_GAP:'铜丝间隙',OVALITY:'不圆度',SHEATH_THICKNESS:'护套厚度'};
 const taskRuleFields=(hasSheath:boolean)=>[f('检测标准编号','选用配方与判定规则页面的配方编号','JX-001'),f('标准版本','填写页面版本，如V1.0；不自动选择最新版本','V1.0'),...(hasSheath?[f('护套标准编号','双测径设备需同时选择本规格护套配方','','双测径设备必填'),f('护套标准版本','护套配方的明确版本，如V1.0','','双测径设备必填')]:[])];
@@ -166,7 +167,7 @@ export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Recor
    if(oneStep&&old&&g.specs.every(id=>(old.specification_ids||[old.specification_id]).includes(id)))return;
    if(oneStep&&old?.source_system&&old.source_system!=='PLATFORM')fieldError('规格编号','该任务单由外部下发，请到任务详情页完善任务信息');
    if(oneStep&&ids.length>100)fieldError('规格编号','同一任务单最多支持100个规格');
-   const c=add({row:importRowNumber(rows[n],n),label:'工单 '+code,path:old?`/work-orders/${old.id}/specifications`:'/work-orders',body:old?{specification_ids:ids}:{external_code:code,specification_ids:ids},key:crypto.randomUUID(),readback:{path:'/work-order-summaries/$id',id:old?.id},status:'ready'},'order',{'工单编号':code,'规格编号':g.rows.map(i=>normalized[i]['规格编号']).join(';')});
+   const c=add({row:importRowNumber(rows[n],n),label:'工单 '+code,path:old?`/work-orders/${old.id}/specifications`:'/work-orders',body:old?{specification_ids:ids}:{external_code:code,specification_ids:ids},key:safeRandomUUID(),readback:{path:'/work-order-summaries/$id',id:old?.id},status:'ready'},'order',{'工单编号':code,'规格编号':g.rows.map(i=>normalized[i]['规格编号']).join(';')});
    orderSteps.set(code,c.key);
    const obj={...old,id:old?.id||token(c.key),external_code:code,specification_ids:ids,specification_id:ids[0]};if(old)Object.assign(old,obj);else r.orders.push(obj);
   });}
@@ -198,7 +199,7 @@ export async function prepareBusinessImport(api:ApiClient,kind:string,rows:Recor
  }else if(kind==='recipe'){
   const recipeCommands=normalized.map((v,n)=>legacy('recipe',v,n));const sync=new Map<string,{spec:any;next:any[];n:number}>();
   recipeCommands.forEach((c,n)=>rowAt(rows[n],n,()=>{const selected=c.body.specification_ids.length?c.body.specification_ids:r.catalog.product_specification.filter((s:any)=>s.enabled).map((s:any)=>s.id);if(!selected.length)fieldError('规格编号','至少一个启用规格');for(const id of selected){const s=unique(r.catalog.product_specification,id,'id','规格编号');if(!s.enabled)fieldError('规格编号','规格已停用');const metric=c.body.metric_code,current=sync.get(id)||{spec:s,next:[...(s.applicability||[])],n};if(!current.next.some(a=>a.metric_code===metric)){const processes=[...new Set(r.catalog.device.filter((d:any)=>d.metric_code===(metric==='SHEATH_THICKNESS'?'OVALITY':metric)).map((d:any)=>d.process_id))];if(!processes.length)fieldError('检测项','当前没有对应设备工序，不能同步规格');processes.forEach(process_id=>current.next.push({process_id,metric_code:metric}));sync.set(id,current);}}}));
-  const syncKeys:string[]=[];for(const {spec:s,next,n} of sync.values()){if(!user.permissions.includes('catalog:write'))throw Error(rowError(importRowNumber(rows[n],n),'规格编号','规格需要同步适用检测项，当前账号无规格维护权限'));const body=Object.fromEntries(['code','name','voltage_kv','conductor_area_mm2','core_count','shield_structure','enabled','cable_model','customer_code','product_type','description'].map(k=>[k,s[k]??'']));const c=add({row:importRowNumber(rows[n],n),label:'同步规格 '+s.code,path:'/catalog/specifications/'+s.id,body:{...body,applicability:next,reason:normalized[n]['变更原因']},version:String(s.version),key:crypto.randomUUID(),readback:{path:'/catalog/specifications/$id',id:s.id},status:'ready'},'spec',{'规格编号':s.code,'适用检测项':next.map(a=>names[a.metric_code]).join('、')});syncKeys.push(c.key);}
+  const syncKeys:string[]=[];for(const {spec:s,next,n} of sync.values()){if(!user.permissions.includes('catalog:write'))throw Error(rowError(importRowNumber(rows[n],n),'规格编号','规格需要同步适用检测项，当前账号无规格维护权限'));const body=Object.fromEntries(['code','name','voltage_kv','conductor_area_mm2','core_count','shield_structure','enabled','cable_model','customer_code','product_type','description'].map(k=>[k,s[k]??'']));const c=add({row:importRowNumber(rows[n],n),label:'同步规格 '+s.code,path:'/catalog/specifications/'+s.id,body:{...body,applicability:next,reason:normalized[n]['变更原因']},version:String(s.version),key:safeRandomUUID(),readback:{path:'/catalog/specifications/$id',id:s.id},status:'ready'},'spec',{'规格编号':s.code,'适用检测项':next.map(a=>names[a.metric_code]).join('、')});syncKeys.push(c.key);}
   recipeCommands.forEach((c,n)=>add(c,'recipe',rows[n],syncKeys));
  }else if(kind==='task'||kind==='plan'){
   const v=normalized.map(taskRow);const prepared=prepareImport(kind,v,r,user);prepared.forEach(c=>add(c,kind,rows.find((v,n)=>importRowNumber(v,n)===c.row)||rows[0]));

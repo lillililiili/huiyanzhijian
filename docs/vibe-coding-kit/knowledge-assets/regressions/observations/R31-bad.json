@@ -1,0 +1,35 @@
+{
+  "assigned": [
+    "T1",
+    "S1",
+    "device1",
+    "ODM"
+  ],
+  "decoded_png": [
+    "T1",
+    "S1",
+    "device1",
+    "ODM"
+  ],
+  "decoded_zip": [
+    "T1",
+    "S1",
+    "device1",
+    "ODM"
+  ],
+  "before_binding": "B1",
+  "after_invalid_image": "B1",
+  "after_wrong_device": "B2",
+  "feedback": "未识别任务条码，请检查图片或复制条码串",
+  "hardware_mode": "LAB",
+  "device_ref": "TRAIN-scanner",
+  "run_id": "SCAN-RUN-1",
+  "evidence_ref": "training/scan-1",
+  "evidence_meta": {
+    "reference": "training/scan-1",
+    "target": "LAB",
+    "entity": "TRAIN-scanner",
+    "run_id": "SCAN-RUN-1",
+    "bound_device": "device1"
+  }
+}

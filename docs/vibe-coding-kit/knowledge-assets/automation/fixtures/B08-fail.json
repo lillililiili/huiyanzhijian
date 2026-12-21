@@ -1,0 +1,34 @@
+{
+  "cases": [
+    {
+      "id": "DF-01",
+      "pattern": "PT-01",
+      "project": "PR-01",
+      "ref": "EV-QA-01",
+      "type": "步骤判断",
+      "retested": false
+    },
+    {
+      "id": "DF-01",
+      "pattern": "PT-01",
+      "project": "PR-01",
+      "ref": "EV-QA-01",
+      "type": "步骤判断",
+      "retested": false
+    },
+    {
+      "id": "DF-02",
+      "pattern": "PT-01",
+      "project": "PR-02",
+      "ref": "EV-QA-02",
+      "type": "步骤判断",
+      "retested": false
+    }
+  ],
+  "skills": [
+    {
+      "id": "SK-01",
+      "pattern": "PT-01"
+    }
+  ]
+}

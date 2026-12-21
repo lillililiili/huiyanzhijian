@@ -28,5 +28,6 @@ export function clientAddress(peer:string|undefined,realIp:unknown,trusted=proce
 }
 /** True when the TCP peer is the reverse proxy we trust (loopback, or a private address with TRUSTED_PROXY=private). */
 export function fromTrustedProxy(peer:string|undefined,trusted=process.env.TRUSTED_PROXY||'loopback'){const direct=(peer||'').replace(/^::ffff:/,'');return direct==='127.0.0.1'||direct==='::1'||(trusted==='private'&&/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|f[cd][0-9a-f]{2}:)/i.test(direct));}
-/** Pre-authentication budget per address; signed-in people also get their own budget per account. */
-export const LIMITS={ipInteractive:3000,userInteractive:600,loginPerAddress:60,loginFailuresPerAccount:10,loginFailureWindowMs:15*60000};
+/** Pre-authentication budget per address. Each signed-in browser gets its own budget, and one account (a shared
+ * login used on several office PCs) a larger one, so colleagues sharing an account do not lock each other out. */
+export const LIMITS={ipInteractive:3000,sessionInteractive:600,accountInteractive:3000,loginPerAddress:60,loginFailuresPerAccount:10,loginFailureWindowMs:15*60000};

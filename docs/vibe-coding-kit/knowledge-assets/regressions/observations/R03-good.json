@@ -1,0 +1,19 @@
+{
+  "expected_ids": [
+    "A",
+    "B",
+    "C"
+  ],
+  "acked_ids": [
+    "A",
+    "B",
+    "C"
+  ],
+  "requests_bytes": [
+    1080,
+    600
+  ],
+  "limit": 1200,
+  "short_middle_ids": [],
+  "last_page_overflow_ids": []
+}

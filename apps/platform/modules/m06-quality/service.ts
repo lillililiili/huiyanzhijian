@@ -1,5 +1,7 @@
 import {assertDatabaseViews} from '../../infrastructure/database-readiness';
 import {hydrateMeasurementRows} from '../m04-measurements/storage-api';
+import {resolveReportScopeTasks} from '../m02-tasks/reporting-api';
+import {alarmDispositionByRecord} from '../m05-alarms/reporting-api';
 import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { pool, transaction } from '../../infrastructure/db';
@@ -70,54 +72,48 @@ export class QualityReportService {
     db: Pick<PoolClient, 'query'> = pool
   ) {
     allow(actor, 'reports:write', 'USER');
+    const hasValidGenerateTarget = Boolean(
+      dto && typeof dto === 'object' && (
+        (typeof dto.spool_id === 'string' && dto.spool_id.trim().length > 0) ||
+        (typeof dto.task_id === 'string' && dto.task_id.trim().length > 0) ||
+        (Array.isArray(dto.task_ids) && dto.task_ids.some((t) => typeof t === 'string' && t.trim().length > 0))
+      )
+    );
+    requireValue(hasValidGenerateTarget, 'REQUEST_INVALID', '线缆盘号 spool_id 或 task_id 不能为空');
 
-    return transaction(async (tx) => {
-      // 1. 幂等检查
+    const payloadHash = sha(canonical({ action: 'GENERATE', dto }));
+    const legacyPayloadHash = sha(canonical(dto));
+    const isGenerateReceiptPayload = (resp: any): boolean =>
+      Boolean(resp && typeof resp === 'object' && resp.state === 'GENERATED' && (resp.snapshot_hash || resp.statistics));
+    const runInTx = async (tx: PoolClient) => {
+      // 1. 幂等检查（兼容升级前生成回执摘要，同时校验历史回执确属生成结果，拦截与 PUBLISH 混用命令键）
       if (commandKey) {
         const receipt = await tx.query(
-          'SELECT response FROM m06.report_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
+          'SELECT payload_hash, response FROM m06.report_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
           [actor.factory, actor.id, commandKey]
         );
         if (receipt.rowCount && receipt.rowCount > 0) {
-          return receipt.rows[0].response;
+          const savedHash = receipt.rows[0].payload_hash;
+          const savedResp = receipt.rows[0].response;
+          const matchesNew = savedHash === payloadHash;
+          const matchesLegacy = savedHash === legacyPayloadHash && isGenerateReceiptPayload(savedResp);
+          if (savedHash && !matchesNew && !matchesLegacy) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他报告操作或范围');
+          }
+          if (!savedHash && !isGenerateReceiptPayload(savedResp)) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他报告操作');
+          }
+          return savedResp;
         }
       }
 
-      // 2. 解析范围：支持按 spool_id 或 task_id
-      let spoolId = dto.spool_id;
-      let taskIds = dto.task_ids ? [...dto.task_ids] : [];
-      let workOrderId = dto.work_order_id;
+      // 2. 解析范围：支持按 spool_id 或 task_id（经 M02 公开接口排除已作废轮次）
+      const resolvedScope = await resolveReportScopeTasks(tx, actor.factory, dto);
+      const spoolId = resolvedScope.spoolId;
+      const taskIds = resolvedScope.taskIds;
+      const workOrderId = resolvedScope.workOrderId;
 
-      if (!spoolId && dto.task_id) {
-        const taskRow = await tx.query(
-          'SELECT spool_id, work_order_id FROM m02.inspection_task WHERE factory_id = $1 AND id = $2',
-          [actor.factory, dto.task_id]
-        );
-        if (taskRow.rowCount && taskRow.rowCount > 0) {
-          spoolId = taskRow.rows[0].spool_id;
-          if (!workOrderId) workOrderId = taskRow.rows[0].work_order_id;
-          if (!taskIds.includes(dto.task_id)) taskIds.push(dto.task_id);
-        }
-      }
-
-      requireValue(typeof spoolId === 'string' && spoolId.length > 0, 'REQUEST_INVALID', '线缆盘号 spool_id 或 task_id 不能为空');
-
-      // 若未指定 taskIds，通过盘号查找属于该盘的所有任务
-      if (!taskIds.length) {
-        const spoolTasksRes = await tx.query(
-          `SELECT t.id, t.work_order_id, t.device_id, t.state
-           FROM m02.inspection_task t
-           JOIN m02.cable_spool s ON s.id = t.spool_id
-           WHERE t.factory_id = $1 AND (s.id = $2 OR s.canonical_spool_id = $2)`,
-          [actor.factory, spoolId]
-        );
-        taskIds = spoolTasksRes.rows.map((r) => r.id);
-        if (!workOrderId && spoolTasksRes.rows.length > 0) {
-          workOrderId = spoolTasksRes.rows[0].work_order_id;
-        }
-      }
-
-      requireValue(taskIds.length > 0, 'RESOURCE_NOT_FOUND', `未找到线缆盘 ${spoolId} 相关的检测任务，无法生成报告`);
+      requireValue(taskIds.length > 0, 'RESOURCE_NOT_FOUND', `未找到线缆盘 ${spoolId} 可计入报告的检测任务`);
 
       // 3. 获取模板
       const templateCode = dto.template_code || 'DEFAULT_STANDARD';
@@ -151,9 +147,18 @@ export class QualityReportService {
         [actor.factory, taskIds]
       );
 
-      const rows = recordsRes.rows;
-      await hydrateMeasurementRows(actor.factory,rows,tx);
-      requireValue(rows.length > 0, 'RESOURCE_NOT_FOUND', `指定的任务范围内暂无有效测量数据`);
+      const rawRows = recordsRes.rows;
+      if (rawRows.length === 0) {
+        throw new ApiError(422, 'REPORT_EMPTY', '所选任务范围内没有检测记录，无法生成报告');
+      }
+      await hydrateMeasurementRows(actor.factory,rawRows,tx);
+      const conclusions = await alarmDispositionByRecord(tx, actor.factory, taskIds);
+      const isFalseAlarmRow = (row: any) => row.quality_result === 'FAIL' && conclusions.get(String(row.record_id)) === 'FALSE_ALARM';
+      const falseAlarmExcludedCount = rawRows.filter(isFalseAlarmRow).length;
+      const rows = rawRows.filter((row) => !isFalseAlarmRow(row));
+      if (rows.length === 0) {
+        throw new ApiError(422, 'REPORT_EMPTY', '所选范围的超限记录均已确认为误报剔除，无其余可计入记录，无法生成报告');
+      }
 
       // 5. 统计与整盘判定计算（最大值、最小值、均值、标准差、不合格区段总长）
       let minPos: number | null = null;
@@ -173,6 +178,41 @@ export class QualityReportService {
       };
 
       const metricMap: Record<string, MetricAccumulator> = {};
+      const ensureMetricBucket = (mCodeRaw: string | null | undefined, rawUnit?: string | null) => {
+        const mCode = mCodeRaw || 'UNKNOWN';
+        const metricKey = rawUnit === '1' ? mCode + ':roundness' : mCode;
+        if (!metricMap[metricKey]) {
+          const mName = mCode === 'SHIELD_OVERLAP_RATE'
+            ? '金属屏蔽铜带搭盖率'
+            : mCode === 'WIRE_GAP'
+            ? '铜丝屏蔽相邻间隙'
+            : mCode === 'OVALITY'
+            ? '电缆不圆度'
+            : mCode === 'SHEATH_THICKNESS' ? '护套厚度' : mCode;
+          metricMap[metricKey] = {
+            metric_code: mCode,
+            metric_name: mName,
+            unit: rawUnit || (['WIRE_GAP','SHEATH_THICKNESS'].includes(mCode) ? 'mm' : '%'),
+            rule_expression: '各任务冻结规则（不同任务阈值可能不同）',
+            total: 0,
+            valid: 0,
+            passed: 0,
+            failed: 0,
+            values: [],
+            failPoints: [],
+          };
+        }
+        return metricMap[metricKey];
+      };
+      for (const rawRow of rawRows) {
+        ensureMetricBucket(rawRow.metric_code, rawRow.unit);
+      }
+      for (const expected of resolvedScope.expectedMetrics || []) {
+        const alreadyPresent = Object.values(metricMap).some((b) => b.metric_code === expected.metric_code);
+        if (!alreadyPresent) {
+          ensureMetricBucket(expected.metric_code, expected.unit);
+        }
+      }
       const distinctRecords = new Set<string>();
       let quarantinedCount = 0;
 
@@ -188,34 +228,7 @@ export class QualityReportService {
           if (maxPos === null || pos > maxPos) maxPos = pos;
         }
 
-        const mCode = row.metric_code || 'UNKNOWN';
-        const metricKey=row.unit==='1'?mCode+':roundness':mCode;
-        if (!metricMap[metricKey]) {
-          const mName = mCode === 'SHIELD_OVERLAP_RATE'
-            ? '金属屏蔽铜带搭盖率'
-            : mCode === 'WIRE_GAP'
-            ? '铜丝屏蔽相邻间隙'
-            : mCode === 'OVALITY'
-            ? '电缆不圆度'
-            : mCode === 'SHEATH_THICKNESS' ? '护套厚度' : mCode;
-
-          const ruleExpr = '各任务冻结规则（不同任务阈值可能不同）';
-
-          metricMap[metricKey] = {
-            metric_code: mCode,
-            metric_name: mName,
-            unit: row.unit || (['WIRE_GAP','SHEATH_THICKNESS'].includes(mCode) ? 'mm' : '%'),
-            rule_expression: ruleExpr,
-            total: 0,
-            valid: 0,
-            passed: 0,
-            failed: 0,
-            values: [],
-            failPoints: [],
-          };
-        }
-
-        const mStat = metricMap[metricKey];
+        const mStat = ensureMetricBucket(row.metric_code, row.unit);
         mStat.total++;
         if (row.data_status === 'VALID') {
           mStat.valid++;
@@ -352,7 +365,7 @@ export class QualityReportService {
       const reportId = randomUUID();
       const reportSeq = Date.now().toString(36).toUpperCase();
       const reportCode = `QR-${spoolId.slice(0, 8).toUpperCase()}-${reportSeq}`;
-      const reportKind = dto.report_kind || (taskIds.length > 1 ? 'SPOOL_SUMMARY' : 'TASK_FINAL');
+      const reportKind = dto.report_kind || (resolvedScope.isFullSpoolScope && taskIds.length > 1 ? 'SPOOL_SUMMARY' : 'TASK_FINAL');
 
       const snapshotToHash = {
         factory_id: actor.factory,
@@ -369,6 +382,7 @@ export class QualityReportService {
       const snapshotHash = sha(canonical(snapshotToHash));
 
       // 插入不可变质量报告表
+      const reportDataEnvironment = resolvedScope.dataEnvironment || actor.environment || 'SIMULATED';
       await tx.query(
         `INSERT INTO m06.quality_report(
           id, factory_id, report_code, revision, report_kind, data_environment,
@@ -376,7 +390,7 @@ export class QualityReportService {
           template_snapshot, format_snapshot, coverage_snapshot, input_snapshot, statistics,
           state, final_result, snapshot_hash, query_cutoff, generated_by
         ) VALUES(
-          $1, $2, $3, 1, $4, 'SIMULATED',
+          $1, $2, $3, 1, $4, $18,
           $5, $6, $7, $8,
           $9, $10, $11, $12, $13,
           'GENERATED', $14, $15, $16, $17
@@ -393,12 +407,17 @@ export class QualityReportService {
           JSON.stringify(template),
           JSON.stringify(template.format_settings || {}),
           JSON.stringify(coverageSnapshot),
-          JSON.stringify({ total_measurements: rows.length, query_cutoff: queryCutoff.toISOString() }),
+          JSON.stringify({
+            total_measurements: rows.length,
+            false_alarm_excluded: falseAlarmExcludedCount,
+            query_cutoff: queryCutoff.toISOString(),
+          }),
           JSON.stringify(metricsSummary),
           finalResult,
           snapshotHash,
           queryCutoff,
           actor.id,
+          reportDataEnvironment,
         ]
       );
 
@@ -424,7 +443,6 @@ export class QualityReportService {
 
       // 写入幂等凭证
       if (commandKey) {
-        const payloadHash = sha(canonical(dto));
         await tx.query(
           'INSERT INTO m06.report_command_receipt(factory_id, actor_id, command_key, payload_hash, response) VALUES($1, $2, $3, $4, $5)',
           [actor.factory, actor.id, commandKey, payloadHash, JSON.stringify(result)]
@@ -432,7 +450,46 @@ export class QualityReportService {
       }
 
       return result;
-    });
+    };
+    if (db !== pool) {
+      if (commandKey) {
+        await db.query("SELECT pg_advisory_xact_lock(hashtext('m06.cmd'), hashtext($1))", [`${actor.factory}:${actor.id}:${commandKey}`]);
+      }
+      return runInTx(db as PoolClient);
+    }
+    // 先获取会话级幂等锁，再开启 REPEATABLE READ 事务，确保锁等待结束后才建立一致性读快照
+    const client = await pool.connect();
+    const lockKey = `${actor.factory}:${actor.id}:${commandKey || ''}`;
+    let lockAcquired = false;
+    let releaseError: Error | undefined;
+    try {
+      if (commandKey) {
+        await client.query("SELECT pg_advisory_lock(hashtext('m06.cmd'), hashtext($1))", [lockKey]);
+        lockAcquired = true;
+      }
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      const res = await runInTx(client);
+      await client.query('COMMIT');
+      return res;
+    } catch (e) {
+      await client.query('ROLLBACK').catch((rbErr) => {
+        releaseError = rbErr instanceof Error ? rbErr : new Error('rollback failed');
+      });
+      throw e;
+    } finally {
+      try {
+        if (lockAcquired) {
+          const unlockRes = await client.query("SELECT pg_advisory_unlock(hashtext('m06.cmd'), hashtext($1)) AS unlocked", [lockKey]);
+          if (unlockRes.rows[0]?.unlocked !== true) {
+            releaseError = new Error('advisory unlock returned false');
+          }
+        }
+      } catch (unlockErr) {
+        releaseError = unlockErr instanceof Error ? unlockErr : new Error('advisory unlock failed');
+      } finally {
+        client.release(releaseError);
+      }
+    }
   }
 
   /**
@@ -559,12 +616,17 @@ export class QualityReportService {
     allow(actor, 'reports:write', 'USER');
 
     return transaction(async (tx) => {
+      const payloadHash = sha(canonical({ id, action: 'PUBLISH' }));
       if (commandKey) {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext('m06.cmd'), hashtext($1))", [`${actor.factory}:${actor.id}:${commandKey}`]);
         const receipt = await tx.query(
-          'SELECT response FROM m06.report_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
+          'SELECT payload_hash, response FROM m06.report_command_receipt WHERE factory_id = $1 AND actor_id = $2 AND command_key = $3',
           [actor.factory, actor.id, commandKey]
         );
         if (receipt.rowCount && receipt.rowCount > 0) {
+          if (receipt.rows[0].payload_hash && receipt.rows[0].payload_hash !== payloadHash) {
+            throw new ApiError(409, 'IDEMPOTENCY_PAYLOAD_CONFLICT', '幂等请求键已用于其他报告操作');
+          }
           return receipt.rows[0].response;
         }
       }
@@ -602,7 +664,6 @@ export class QualityReportService {
       };
 
       if (commandKey) {
-        const payloadHash = sha(canonical({ id, action: 'PUBLISH' }));
         await tx.query(
           'INSERT INTO m06.report_command_receipt(factory_id, actor_id, command_key, payload_hash, response) VALUES($1, $2, $3, $4, $5)',
           [actor.factory, actor.id, commandKey, payloadHash, JSON.stringify(result)]

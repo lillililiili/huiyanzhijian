@@ -1,0 +1,24 @@
+{
+  "samples": [
+    [
+      "valid",
+      "39.00",
+      "36.15",
+      "2.85"
+    ],
+    [
+      "missing",
+      "39",
+      null,
+      null
+    ],
+    [
+      "mismatch",
+      "39",
+      "36",
+      null
+    ]
+  ],
+  "source_receipts": 3,
+  "after_receipts": 3
+}

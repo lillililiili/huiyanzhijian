@@ -23,6 +23,7 @@ test('FT01 client address uses X-Real-IP only from the trusted proxy',()=>{
 
 test('FT01 limits allow a busy office behind one proxy but lock a guessed account',()=>{
  assert.ok(LIMITS.ipInteractive>=20*100,'twenty people refreshing every few seconds share one proxy address');
+ assert.ok(LIMITS.accountInteractive>=16*100&&LIMITS.sessionInteractive>=100,'sixteen office PCs on one shared login, each page refreshing every few seconds');
  assert.ok(LIMITS.loginPerAddress>=30);
  assert.ok(LIMITS.loginFailuresPerAccount<=10);
 });

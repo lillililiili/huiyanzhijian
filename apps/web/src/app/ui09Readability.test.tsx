@@ -198,19 +198,16 @@ describe("UI09 full-site page, modal, and drawer operator readability", () => {
     expect(host.textContent).not.toContain(uuidAlarmId);
     expect(host.textContent).toContain("铜丝间隙检测仪（HY-JX-01）");
 
-    // Open drawer -> title uses short code, no raw 36-char UUID in visible text
-    const detailBtn = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("轨迹详情"))!;
+    // Open unified handling drawer -> title uses short code, no raw 36-char UUID in visible text, inline closure form is present
+    const detailBtn = [...host.querySelectorAll("button")].find(b => b.textContent === "处理")!;
     await act(async () => detailBtn.click());
     const drawer = document.querySelector(".drawer")!;
-    expect(drawer.querySelector("h2")?.textContent).toBe("报警事件详情 · #a38f91c2…");
+    expect(drawer.querySelector("h2")?.textContent).toContain("报警处理 · #a38f91c2…");
     expect(drawer.textContent).not.toContain(uuidAlarmId);
     expect(drawer.textContent).not.toContain("毛刺防抖");
-
-    // Open handle modal -> title uses short code
-    const handleBtn = [...host.querySelectorAll("button")].find(b => b.textContent?.includes("处理并结案"))!;
-    await act(async () => handleBtn.click());
-    const modal = document.querySelector(".modal")!;
-    expect(modal.querySelector("#modal-title")?.textContent).toBe("处理并结案 · #a38f91c2…");
+    expect(drawer.textContent).toContain("处理结论");
+    expect(drawer.textContent).toContain("确认结案");
+    expect(document.querySelector(".modal")).toBeNull();
   });
 
   it("keeps raw JSON collapsed by default in History measurement drawer while showing copyable short ID and Chinese device name", async () => {

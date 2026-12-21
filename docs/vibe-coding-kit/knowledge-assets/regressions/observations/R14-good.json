@@ -1,0 +1,37 @@
+{
+  "source": [
+    "S1",
+    "S2"
+  ],
+  "steps": [
+    [
+      "order",
+      "W"
+    ],
+    [
+      "spool",
+      "P1",
+      "W",
+      "S1"
+    ],
+    [
+      "spool",
+      "P2",
+      "W",
+      "S2"
+    ],
+    [
+      "task",
+      "T1",
+      "P1"
+    ],
+    [
+      "task",
+      "T2",
+      "P2"
+    ]
+  ],
+  "invalid_csv_line": 4,
+  "error_line": 4,
+  "writes_on_precheck": 0
+}

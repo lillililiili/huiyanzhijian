@@ -135,3 +135,126 @@
 .wb-tech-collapse summary{cursor:pointer;font-size:12px;font-weight:600;color:#476892;margin-bottom:8px}
 @media(max-width:1180px){.wb-grid{grid-template-columns:1fr}.wb-detail-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:700px){.wb-param-grid,.wb-physics-grid,.wb-detail-summary{grid-template-columns:1fr}.wb-filter-bar input.wb-search-input,.wb-inline-field input{width:100%}}
+
+
+/* SHOP02: 车间意外三步演练台 */
+.drill-dev-hint{font-size:12px;color:#64748b;white-space:nowrap}
+@media(max-width:1360px){.drill-dev-hint{display:none}}
+.drill-shell{display:flex;flex-direction:column;gap:16px}
+.drill-stepper{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;background:#fff;padding:12px 16px;border-radius:12px;border:1px solid #dbe3ef}
+.drill-step{display:flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:8px 14px;border-radius:10px;border:1px solid #d7e0ed;background:#f8fafc;color:#475569;font-weight:600;font-size:14px;text-align:center}
+button.drill-step{cursor:pointer}
+.drill-step-num{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;background:#cbd5e1;color:#1e293b;font-size:12px;font-weight:700;flex-shrink:0}
+.drill-step.is-active{background:#1d5fd6;border-color:#1d5fd6;color:#fff}
+.drill-step.is-active .drill-step-num{background:rgba(255,255,255,.22);color:#fff}
+.drill-step.is-done{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
+.drill-step.is-done .drill-step-num{background:#2563eb;color:#fff}
+.drill-step.is-pass{background:#15803d;border-color:#15803d;color:#fff}
+.drill-step.is-pass .drill-step-num{background:rgba(255,255,255,.22);color:#fff}
+.drill-step.is-fail{background:#b91c1c;border-color:#b91c1c;color:#fff}
+.drill-step.is-fail .drill-step-num{background:rgba(255,255,255,.22);color:#fff}
+
+.drill-pick-stage{display:flex;flex-direction:column;gap:14px}
+.drill-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:#fff;padding:14px 18px;border-radius:12px;border:1px solid #dbe3ef}
+.drill-toolbar-left{display:flex;flex-direction:column;gap:4px}
+.drill-vendor-badge{display:inline-block;align-self:flex-start;font-size:12px;color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;border-radius:999px;padding:2px 10px}
+.drill-toolbar-actions{display:inline-flex;flex-wrap:wrap;gap:10px;align-items:center}
+.drill-btn-green{display:inline-flex;align-items:center;justify-content:center;height:38px;padding:0 16px;border-radius:8px;border:1px solid #15803d;background:#16a34a;color:#fff;font-weight:600;font-size:14px;cursor:pointer;text-decoration:none}
+.drill-btn-green:hover{background:#15803d}
+.drill-btn-outline{display:inline-flex;align-items:center;justify-content:center;height:38px;padding:0 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#1e293b;font-weight:600;font-size:13px;cursor:pointer;text-decoration:none}
+.drill-btn-outline:hover{background:#f8fafc;border-color:#94a3b8}
+
+.drill-cards-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+@media(max-width:1360px){.drill-cards-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.drill-cards-grid,.drill-stepper{grid-template-columns:1fr}}
+.drill-story-card{display:flex;flex-direction:column;justify-content:space-between;background:#fff;border:1px solid #dbe3ef;border-radius:14px;padding:18px;transition:border-color .15s,box-shadow .15s}
+.drill-story-card:hover,.drill-story-card.is-featured{border-color:#2563eb;box-shadow:0 6px 18px rgba(37,99,235,.08)}
+.drill-card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.drill-card-icon{font-size:24px;line-height:1}
+.drill-card-badge{font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px}
+.drill-card-badge.tone-blue{background:#dbeafe;color:#1d4ed8}
+.drill-card-badge.tone-red{background:#fee2e2;color:#b91c1c}
+.drill-card-badge.tone-amber{background:#fef3c7;color:#b45309}
+.drill-card-badge.tone-purple{background:#f3e8ff;color:#7e22ce}
+.drill-card-badge.tone-slate{background:#e2e8f0;color:#334155}
+.drill-card-badge.tone-green{background:#dcfce7;color:#15803d}
+.drill-card-title{margin:0 0 8px;font-size:17px;color:#0f172a}
+.drill-card-story{margin:0 0 16px;font-size:13.5px;line-height:1.58;color:#475569;flex:1}
+.drill-card-actions{display:flex;gap:8px;align-items:center}
+.drill-run-btn{flex:1;height:37px;font-weight:600}
+.drill-opt-btn{height:37px;padding:0 12px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#334155;cursor:pointer;white-space:nowrap}
+
+.drill-suite-banner{border-radius:12px;padding:14px 18px;border:1px solid #cbd5e1;background:#f8fafc}
+.drill-suite-banner.is-running{background:#eff6ff;border-color:#93c5fd;color:#1e3a8a}
+.drill-suite-banner.is-pass{background:#f0fdf4;border-color:#86efac}
+.drill-suite-banner.is-fail{background:#fef2f2;border-color:#fca5a5}
+.drill-suite-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.drill-suite-chips{display:flex;flex-wrap:wrap;gap:8px}
+.drill-suite-chip{height:32px;padding:0 12px;border-radius:999px;font-size:12.5px;font-weight:600;cursor:pointer;border:1px solid #86efac;background:#fff;color:#166534}
+.drill-suite-chip.is-fail{border-color:#fca5a5;color:#991b1b;background:#fff1f2}
+
+.drill-result-stage{display:flex;flex-direction:column;gap:14px}
+.drill-active-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;background:#0f172a;color:#fff;padding:12px 18px;border-radius:12px}
+.drill-active-title{display:flex;align-items:center;gap:10px;font-size:15px}
+.drill-live-dot{width:10px;height:10px;border-radius:999px;background:#22c55e;flex-shrink:0}
+.drill-btn-back{height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(255,255,255,.25);background:#fff;color:#0f172a;font-weight:600;cursor:pointer}
+
+.drill-split-grid{display:grid;grid-template-columns:1fr 1.05fr;gap:16px;align-items:stretch}
+@media(max-width:1160px){.drill-split-grid{grid-template-columns:1fr}}
+.drill-acts-card,.drill-verdict-card{display:flex;flex-direction:column;justify-content:space-between;gap:14px;padding:18px}
+.drill-verdict-card.is-pass{border:2px solid #22c55e}
+.drill-verdict-card.is-fail{border:2px solid #ef4444}
+.drill-panel-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.drill-panel-head h3{margin:0;font-size:16px}
+.drill-count-pill{font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;background:#dbeafe;color:#1d4ed8}
+
+.drill-acts-list{display:flex;flex-direction:column;gap:12px;flex:1}
+.drill-act-item{border-radius:10px;padding:13px 15px;border:1px solid #e2e8f0;transition:opacity .2s}
+.drill-act-item.is-pending{opacity:.38;filter:grayscale(.4)}
+.drill-act-item.tone-red{background:#fff1f2;border-color:#fecdd3}
+.drill-act-item.tone-blue{background:#eff6ff;border-color:#bfdbfe}
+.drill-act-item.tone-amber{background:#fffbeb;border-color:#fde68a}
+.drill-act-item.tone-green{background:#f0fdf4;border-color:#bbf7d0}
+.drill-act-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.drill-act-head strong{font-size:14.5px;color:#0f172a}
+.drill-act-tag{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;background:rgba(255,255,255,.85);border:1px solid rgba(15,23,42,.12)}
+.drill-act-lines p{margin:4px 0;font-size:13.5px;line-height:1.55;color:#334155}
+.drill-gap-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.drill-gap-pill{font-size:12px;padding:3px 9px;border-radius:999px;font-weight:600}
+.drill-gap-pill.tone-fail{background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5}
+.drill-gap-pill.tone-ok{background:#dcfce7;color:#166534;border:1px solid #86efac}
+.drill-gap-pill.tone-warn{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+
+.drill-playback-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding-top:10px;border-top:1px solid #e2e8f0}
+.drill-playback-left{display:inline-flex;flex-wrap:wrap;gap:8px}
+
+.drill-verdict-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc}
+.drill-verdict-banner.is-pass{background:#dcfce7;border-color:#86efac;color:#14532d}
+.drill-verdict-banner.is-fail{background:#fee2e2;border-color:#fca5a5;color:#7f1d1d}
+.drill-verdict-banner.is-warn{background:#fef3c7;border-color:#fcd34d;color:#78350f}
+.drill-verdict-banner p{margin:4px 0 0}
+.drill-score-badge{font-size:13px;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.85);white-space:nowrap}
+
+.drill-checks-list{display:flex;flex-direction:column;gap:10px;flex:1}
+.drill-check-row{padding:11px 14px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;font-size:13.5px;line-height:1.55;color:#1e293b}
+.drill-check-row.is-pass .drill-check-title{color:#15803d}
+.drill-check-row.is-fail{background:#fff1f2;border-color:#fca5a5}
+.drill-check-row.is-fail .drill-check-title{color:#b91c1c}
+.drill-verdict-actions{display:flex;flex-wrap:wrap;gap:10px;padding-top:10px;border-top:1px solid #e2e8f0}
+.drill-link-btn{flex:1;min-width:210px}
+.drill-loading-box{padding:24px;text-align:center;color:#475569;background:#f8fafc;border-radius:10px;border:1px dashed #cbd5e1}
+
+.drill-medium-dialog{width:min(640px,94vw)}
+.drill-options-body{padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.drill-options-fields{display:flex;flex-direction:column;gap:12px}
+.drill-opt-check{display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer}
+.drill-opt-field{display:flex;flex-direction:column;gap:6px;font-size:13.5px}
+.drill-opt-field select,.drill-opt-field input{height:37px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px}
+
+.drill-68-body{padding:16px 20px;max-height:74vh;overflow-y:auto}
+.drill-68-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:860px){.drill-68-grid{grid-template-columns:1fr}}
+.drill-68-card{border:1px solid #dbe3ef;border-radius:10px;padding:14px;background:#f8fafc;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
+.drill-68-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.drill-68-list{margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:#334155}
+.drill-68-try{align-self:flex-start}

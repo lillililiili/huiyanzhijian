@@ -37,3 +37,11 @@ test-results/
 playwright-report/
 .DS_Store
 Thumbs.db
+
+# Local temp, build output and release bundles
+/tmp/
+/output/
+/release/
+.playwright-cli/
+~$*
+/通用项目AI协作与交付模板_开箱即用版.zip

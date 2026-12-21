@@ -1,0 +1,35 @@
+{
+  "batch": "b1",
+  "events": [
+    [
+      "b1",
+      "STORED"
+    ],
+    [
+      "b1",
+      "DUPLICATE"
+    ],
+    [
+      "b1",
+      "QUARANTINED"
+    ],
+    [
+      "b1",
+      "REJECTED"
+    ]
+  ],
+  "counts": {
+    "STORED": 1,
+    "DUPLICATE": 2,
+    "QUARANTINED": 1,
+    "REJECTED": 1
+  },
+  "utc": "2026-11-20T16:00:00+00:00",
+  "screen_time": "2026-11-21 00:00:00",
+  "public_fields": [
+    "batch",
+    "status",
+    "actor"
+  ],
+  "actor": "培训操作员"
+}

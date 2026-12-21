@@ -1,4 +1,5 @@
 import {type ApiClient,type Person} from './api';
+import {safeRandomUUID} from '../shared/uuid';
 import {ImportFieldError,fieldError,importRowNumber,rowError,validateImportRow} from './importValidation';
 export type ImportField={label:string;hint:string;example:string;required?:string};
 export type ImportKind={id:string;title:string;group:string;permission:string;description:string;fields:ImportField[];destination:string;business?:boolean};
@@ -39,7 +40,7 @@ export function prepareImport(kind:string,rows:Record<string,string>[],r:Refs,_u
  const spec=(code:string)=>one(r.catalog.product_specification,code,'code','规格');
  const recipe=(id:string)=>{const x=one(r.catalog.recipes,id,'id','配方版本');if(!x.enabled)throw Error('配方版本已停用：'+id);return x;};
  const device=(id:string)=>one(r.catalog.device,id,'id','设备');
- const command=(n:number,label:string,path:string,body:any,version:any,readback:ImportCommand['readback']):ImportCommand=>({row:importRowNumber(rows[n],n),label,path,body,version:version===undefined?undefined:String(version),key:crypto.randomUUID(),readback,status:'ready'});
+ const command=(n:number,label:string,path:string,body:any,version:any,readback:ImportCommand['readback']):ImportCommand=>({row:importRowNumber(rows[n],n),label,path,body,version:version===undefined?undefined:String(version),key:safeRandomUUID(),readback,status:'ready'});
  const task=(v:Record<string,string>)=>{
   const w=one(r.orders,v['工单编号'],'external_code','工单'),s=one(r.spools.filter(s=>s.work_order_id===w.id),v['线缆编号'],'spool_code','线缆'),d=device(v['设备编号']);
   const rec=!v['配方版本ID']&&d.metric_code==='WIRE_GAP'?null:recipe(v['配方版本ID']);

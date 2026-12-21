@@ -1,0 +1,26 @@
+{
+  "revision": "v1.0.0",
+  "items": [
+    {
+      "scope": "UI",
+      "owner": "测试负责人",
+      "revision": "v0.9.0",
+      "ref": "EV-UI-01",
+      "status": "passed",
+      "field": "count",
+      "measured": 1,
+      "unit": "条",
+      "unusedPrivateNote": "FAKE-PRIVATE-MARKER"
+    },
+    {
+      "scope": "模拟器",
+      "owner": "模块负责人",
+      "revision": "v1.0.0",
+      "ref": "EV-SIM-02",
+      "status": "passed",
+      "field": "value",
+      "measured": -0.01,
+      "unit": "mm"
+    }
+  ]
+}

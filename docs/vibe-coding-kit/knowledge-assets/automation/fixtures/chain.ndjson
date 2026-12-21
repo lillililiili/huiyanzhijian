@@ -1,0 +1,9 @@
+{"event":"run","environment":"isolated","run":"RUN-01","revision":"v1.0.0"}
+{"event":"expected","run":"RUN-01","value":[{"id":"REC-01","spool":"SP-01","task":"TASK-01","at":"2026-11-01T10:00:00.000001Z","value":"-0.010","unit":"mm","result":"超限"}]}
+{"event":"binding","run":"RUN-01","value":{"task":"TASK-01","spool":"SP-01"}}
+{"event":"afterFirst","run":"RUN-01","value":1}
+{"event":"afterReplay","run":"RUN-01","value":1}
+{"event":"readonlyWriteStatus","run":"RUN-01","value":403}
+{"event":"history","run":"RUN-01","value":[{"id":"REC-01","spool":"SP-01","task":"TASK-01","at":"2026-11-01T10:00:00.000001Z","value":"-0.010","unit":"mm","result":"超限"}]}
+{"event":"export","run":"RUN-01","value":[{"id":"REC-01","spool":"SP-01","task":"TASK-01","at":"2026-11-01T10:00:00.000001Z","value":"-0.010","unit":"mm","result":"超限"}]}
+{"event":"archive","run":"RUN-01","value":[{"id":"REC-01","spool":"SP-01","task":"TASK-01","at":"2026-11-01T10:00:00.000001Z","value":"-0.010","unit":"mm","result":"超限"}]}

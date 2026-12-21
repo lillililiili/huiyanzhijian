@@ -1,8 +1,9 @@
 import type { ApiClient, Measurement, Page, SampleSummary } from './api';
 import {sortBySampleTime} from './sampleTime';
 
-type SampleFields=Pick<Measurement['raw_payload'],'sample_time'|'data_status'>;
+type SampleFields=Pick<Measurement['raw_payload'],'sample_time'|'data_status'> & {position_m?:string|null;raw?:{data?:{frame_key?:string|null;motion_state?:string|null;position_event?:string|null;meter_state?:string|null}}};
 type TrendFields=Pick<Measurement,'id'|'ingest_order'|'unit'|'value'|'received_at'|'receipt_status'|'quality_result'|'evaluation_reason'>;
+type TrendWireExtras={position_m?:string|null;frame_key?:string|null;motion_state?:string|null;position_event?:string|null;meter_state?:string|null};
 type TrendPoint=TrendFields & {trendOnly:true;raw_payload:SampleFields};
 export type TrendSample=Measurement|TrendPoint;
 export type TrendSummary=Pick<SampleSummary,'task_id'|'total'|'passed'|'failed'|'unevaluated'|'valid'|'invalid'|'quarantined'|'minimum'|'maximum'|'unit'>;
@@ -13,11 +14,20 @@ type TrendOptions={
  onProgress?:(loaded:number,total:number)=>void;
 };
 type Snapshot<T>={rows:T[];total:number;asOf?:string;summary?:TrendSummary;watermark?:string};
-type TrendPage=(Page<TrendFields & SampleFields> & {view:'trend';summary?:TrendSummary|null})|(Page<Measurement> & {view?:undefined});
+type TrendPage=(Page<TrendFields & SampleFields & TrendWireExtras> & {view:'trend';summary?:TrendSummary|null})|(Page<Measurement> & {view?:undefined});
 
 function samples(page:TrendPage):TrendSample[]{
  if(page.view!=='trend')return page.items;
- return page.items.map(({sample_time,data_status,...point})=>({...point,trendOnly:true,raw_payload:{sample_time,data_status}}));
+ return page.items.map(({sample_time,data_status,position_m,frame_key,motion_state,position_event,meter_state,...point})=>({
+  ...point,
+  trendOnly:true,
+  raw_payload:{
+   sample_time,
+   data_status,
+   position_m:position_m??null,
+   ...(frame_key||motion_state||position_event||meter_state?{raw:{data:{frame_key,motion_state,position_event,meter_state}}}:{}),
+  },
+ }));
 }
 
 // Only the selected point needs its original payload and image metadata.

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>慧眼智检 · 检测设备接口模拟器</title><link rel="icon" href="/logo.png"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/random-defects.js" defer></script><script src="/models.js" defer></script><script src="/device-status.js" defer></script><script src="/catalog.js" defer></script><script src="/live.js" defer></script><script src="/vendor/zxing.min.js" defer></script><script src="/scanner.js" defer></script><script src="/specifications.js" defer></script><script src="/preset-bundle.js" defer></script><script src="/parallel-feed.js" defer></script><script src="/workbench.js" defer></script></head>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>慧眼智检 · 车间意外演练台</title><link rel="icon" href="/logo.png"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/random-defects.js" defer></script><script src="/models.js" defer></script><script src="/device-status.js" defer></script><script src="/catalog.js" defer></script><script src="/live.js" defer></script><script src="/vendor/zxing.min.js" defer></script><script src="/scanner.js" defer></script><script src="/specifications.js" defer></script><script src="/preset-bundle.js" defer></script><script src="/parallel-feed.js" defer></script><script src="/workbench.js" defer></script><script src="/drills.js" defer></script></head>
 <body>
 <section id="login-view" class="login-view">
   <div class="login-intro"><img src="/logo.png" alt="慧眼智检 Logo"><span class="eyebrow">慧眼智检 · 独立测试系统</span><h1>检测设备接口模拟器</h1><p>模拟产线检测设备实时接口返回任务单号、标准间隙、实测值与超限抓拍图像，并实时核对主平台入库与判定回执。</p><div class="intro-line"></div><p class="small">铜丝间隙 · 金属屏蔽搭盖率 · 电缆不圆度 · 护套厚度</p><span class="tag">模拟测试环境</span></div>
@@ -9,11 +9,13 @@
 
 <div id="app-view" hidden>
   <header class="topbar">
-    <div class="brand"><img src="/logo.png" alt="慧眼智检 Logo"><div><strong>慧眼智检</strong><span>检测设备接口模拟器</span></div><span class="tag">模拟环境</span></div>
+    <div class="brand"><img src="/logo.png" alt="慧眼智检 Logo"><div><strong>慧眼智检 · 车间意外演练台</strong><span>用来测试系统能不能扛住现场各种突发情况（底层 100% 参照厂家真机 25 字段协议）</span></div><span class="tag">模拟环境</span></div>
     <div class="header-actions">
       <span id="wb-collector-pill" class="pill good">采集轮询开启中</span>
       <span id="connection-pill" class="pill">连接检查中</span>
-      <button id="toggle-compat-drawer" type="button" class="compat-toggle-btn">旧版高级联调 / 扫码 / 队列诊断 ▾</button>
+      <span class="drill-dev-hint">开发人员专用的手动填数功能收在这里 →</span>
+      <button id="toggle-manual-workbench" type="button" class="compat-toggle-btn">手动高级发数</button>
+      <button id="toggle-compat-drawer" type="button" class="compat-toggle-btn">旧版高级联调 ▾</button>
       <button id="logout" class="quiet">退出登录</button>
     </div>
   </header>
@@ -23,7 +25,7 @@
     <div><strong>原版高级联调与回归兼容工具箱</strong><span class="small muted">　100% 保留扫码枪、三路并行送料、单盘/四项预设与断线补传队列诊断，日常测试在下方主工作台即可完成。</span></div>
     <button id="close-compat-drawer" type="button">收起</button>
   </div>
-  <nav class="sim-nav" aria-label="模拟器导航"><a href="#workbench" data-tab="workbench">设备接口主工作台</a><a href="#scanner" data-tab="scanner">扫码枪模拟</a><a href="#feed" data-tab="feed">多路去送料</a><a href="#cable" data-tab="cable">线缆目录</a><a href="#detector" data-tab="detector">设备模拟</a><a href="#specs" data-tab="specs">单项配置</a><a href="#presets" data-tab="presets">四项预设</a><a href="#settings" data-tab="settings">队列与诊断设置</a></nav>
+  <nav class="sim-nav" aria-label="模拟器导航"><a href="#drills" data-tab="drills">车间意外演练台</a><a href="#workbench" data-tab="workbench">手动高级发数工作台</a><a href="#scanner" data-tab="scanner">扫码枪模拟</a><a href="#feed" data-tab="feed">多路去送料</a><a href="#cable" data-tab="cable">线缆目录</a><a href="#detector" data-tab="detector">设备模拟</a><a href="#specs" data-tab="specs">单项配置</a><a href="#presets" data-tab="presets">四项预设</a><a href="#settings" data-tab="settings">队列与诊断设置</a></nav>
 </section>
 <div id="legacy-mode-bar" class="legacy-mode-bar" hidden>
   <span>当前位于旧版高级联调子页，底层数据与主工作台互通。</span>
@@ -31,6 +33,85 @@
 </div>
 <div id="legacy-page-heading" class="page-heading" hidden><div><h1 id="page-title">检测设备接口模拟</h1><p id="page-description" class="muted">管理待检测线缆，预设缺陷，查看检测记录。</p></div><div class="refresh"><span id="updated" class="small muted">等待更新</span><button id="refresh">刷新</button></div></div>
 <div id="connection-banner" class="banner" role="status" hidden></div><div id="global-error" class="error notice" role="alert" hidden></div>
+
+<section id="drills-module" class="drill-shell" aria-label="车间意外三步演练台">
+  <div class="drill-stepper" aria-label="演练三步进度">
+    <button type="button" id="drill-step-btn-1" class="drill-step is-active">
+      <span class="drill-step-num" id="drill-step-num-1">1</span>
+      <span id="drill-step-text-1">第 1 步：选一件车间发生的意外</span>
+    </button>
+    <div id="drill-step-pill-2" class="drill-step">
+      <span class="drill-step-num">2</span>
+      <span>第 2 步：看机台现场是怎么出事的</span>
+    </div>
+    <div id="drill-step-pill-3" class="drill-step">
+      <span class="drill-step-num">3</span>
+      <span>第 3 步：看主系统有没有处理对</span>
+    </div>
+  </div>
+
+  <!-- 第 1 步：8 张大白话车间突发意外卡片 -->
+  <section id="drill-stage-pick" class="drill-pick-stage">
+    <div class="drill-toolbar">
+      <div class="drill-toolbar-left">
+        <strong>请点选一个车间常见突发情况（每张卡都可以点“改条件”自由组合）：</strong>
+        <span id="drill-vendor-badge" class="drill-vendor-badge">厂家真机 25 字段协议同构 · 1 帧多缝 + 未接计米器防呆已就绪</span>
+      </div>
+      <div class="drill-toolbar-actions">
+        <button type="button" id="drill-open-68" class="drill-btn-outline">查看全部 68 种细分情况</button>
+        <button type="button" id="drill-run-all" class="drill-btn-green">▶ 一键把全部意外自动体检一遍</button>
+      </div>
+    </div>
+
+    <div id="drill-suite-banner" class="drill-suite-banner" hidden></div>
+    <div id="drill-cards-grid" class="drill-cards-grid" aria-label="车间常见突发意外列表"></div>
+  </section>
+
+  <!-- 第 2 & 3 步：左三幕现场回放 + 右大白话核对结论 -->
+  <section id="drill-stage-result" class="drill-result-stage" hidden>
+    <div class="drill-active-bar">
+      <div class="drill-active-title">
+        <span class="drill-live-dot"></span>
+        <strong id="drill-running-heading">正在演练：【生产中途插了个急单】</strong>
+      </div>
+      <button type="button" id="drill-back-pick" class="drill-btn-back">← 返回重选其他车间意外</button>
+    </div>
+
+    <div class="drill-split-grid">
+      <section class="panel drill-acts-card" aria-label="车间现场三幕回放">
+        <div class="drill-panel-head">
+          <h3>🎬 车间现场三幕回放（自动加速演示，不用干等）</h3>
+          <span id="drill-emitted-badge" class="drill-count-pill">准备发数中…</span>
+        </div>
+        <div id="drill-acts-list" class="drill-acts-list"></div>
+        <div class="drill-playback-bar">
+          <div class="drill-playback-left">
+            <button type="button" id="drill-btn-pause">⏸ 暂停回放</button>
+            <button type="button" id="drill-btn-step">⏭ 单步看下一幕</button>
+            <button type="button" id="drill-btn-replay" class="primary">⚡ 重新加速演一遍</button>
+          </div>
+          <button type="button" id="drill-btn-combo" class="drill-btn-outline">⚙ 调整条件 / 叠加断网再试</button>
+        </div>
+      </section>
+
+      <section id="drill-verdict-card" class="panel drill-verdict-card" aria-label="系统自动核对结论">
+        <div id="drill-verdict-banner" class="drill-verdict-banner is-loading">
+          <div>
+            <strong id="drill-verdict-title">正在去主系统核对任务、报警、照片与质量报告…</strong>
+            <p id="drill-verdict-sub" class="small">所有结论均实时向主平台（4192）查库核实，绝不写死假绿勾</p>
+          </div>
+          <span id="drill-verdict-score" class="drill-score-badge">核对中</span>
+        </div>
+        <div id="drill-checks-list" class="drill-checks-list"></div>
+        <div class="drill-verdict-actions">
+          <a id="drill-link-primary" class="drill-btn-green drill-link-btn" href="http://127.0.0.1:4181/#tasks" target="_blank" rel="noopener">🔍 点此直接打开主系统（4181）亲眼查看这盘线</a>
+          <a id="drill-link-secondary" class="drill-btn-outline drill-link-btn" href="http://127.0.0.1:4181/#reports" target="_blank" rel="noopener" hidden>查看关联报告</a>
+          <button type="button" id="drill-open-raw" class="drill-btn-outline">查看底层原始报文（开发排障用）</button>
+        </div>
+      </section>
+    </div>
+  </section>
+</section>
 
 <section id="workbench-module" class="wb-grid" aria-label="检测设备接口模拟工作台">
   <section class="panel wb-col wb-device-col" aria-label="检测设备接口返回数据模拟">
@@ -232,5 +313,36 @@
 <dialog id="wb-sample-dialog" class="editor-dialog wb-wide-dialog" aria-labelledby="wb-sample-dialog-title">
   <div class="dialog-header"><h2 id="wb-sample-dialog-title">接口返回报文与平台回执详情</h2><button type="button" data-close="wb-sample-dialog" aria-label="关闭详情">关闭</button></div>
   <div id="wb-sample-dialog-body" class="wb-sample-dialog-body"></div>
+</dialog>
+
+<dialog id="drill-options-dialog" class="editor-dialog drill-medium-dialog" aria-labelledby="drill-options-title">
+  <div class="dialog-header"><h2 id="drill-options-title">调整车间意外演练条件</h2><button type="button" data-close="drill-options-dialog">关闭</button></div>
+  <form id="drill-options-form" class="drill-options-body">
+    <p id="drill-options-story" class="muted small"></p>
+    <div id="drill-options-fields" class="drill-options-fields"></div>
+    <div class="dialog-actions">
+      <button type="submit" class="primary">保存并立即模拟这个情况</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="drill-68-dialog" class="editor-dialog wb-wide-dialog" aria-labelledby="drill-68-title">
+  <div class="dialog-header"><h2 id="drill-68-title">从早班开机到出厂交货：车间 7 大环节、68 种真实意外全清单</h2><button type="button" data-close="drill-68-dialog">关闭</button></div>
+  <div id="drill-68-body" class="drill-68-body"></div>
+</dialog>
+
+<dialog id="drill-raw-dialog" class="editor-dialog wb-wide-dialog" aria-labelledby="drill-raw-title">
+  <div class="dialog-header"><h2 id="drill-raw-title">底层厂家 25 字段原始报文 &amp; 主平台核对快照（开发排障用）</h2><button type="button" data-close="drill-raw-dialog">关闭</button></div>
+  <div id="drill-raw-body" class="wb-sample-dialog-body"></div>
+</dialog>
+
+<dialog id="drill-confirm-dialog" class="editor-dialog drill-medium-dialog" aria-labelledby="drill-confirm-title">
+  <div class="dialog-header"><h2 id="drill-confirm-title">检测到当前有未收尾的手动模拟任务</h2><button type="button" data-close="drill-confirm-dialog">关闭</button></div>
+  <div class="drill-options-body">
+    <p id="drill-confirm-msg"></p>
+    <div class="dialog-actions">
+      <button type="button" id="drill-confirm-proceed" class="primary">先自动收尾该模拟任务，再开始本次演练</button>
+    </div>
+  </div>
 </dialog>
 </body></html>

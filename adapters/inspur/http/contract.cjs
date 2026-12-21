@@ -5,15 +5,41 @@ const OVERLAP='SHIELD_OVERLAP_RATE', GAP='WIRE_GAP';
 const paths={ [OVERLAP]:'/sys/copperStrip/getRealTimeData', [GAP]:'/sys/copperStrip/getGapRealTimeData' };
 const schemas={ [OVERLAP]:'inspur-overlap-http.v1', [GAP]:'inspur-gap-http.v1' };
 function insist(ok,code){if(!ok)throw new Error(code);}
-function decimal(value,shift=0){
-  insist(typeof value==='number'&&Number.isFinite(value),'VENDOR_NUMBER_INVALID');
+function coerceFiniteNumber(v){
+  if(typeof v==='number')return Number.isFinite(v)?v:null;
+  if(typeof v==='string'){
+    const t=v.trim();
+    if(!/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(t))return null;
+    const n=Number(t);
+    return Number.isFinite(n)?n:null;
+  }
+  return null;
+}
+function decimalLexeme(value,shift=0){
+  let rawStr;
+  if(typeof value==='number'){
+    insist(Number.isFinite(value),'VENDOR_NUMBER_INVALID');
+    rawStr=String(value);
+  }else if(typeof value==='string'){
+    rawStr=value.trim();
+    insist(rawStr.length>0&&Number.isFinite(Number(rawStr)),'VENDOR_NUMBER_INVALID');
+  }else{
+    insist(false,'VENDOR_NUMBER_INVALID');
+  }
   // Convert decimal lexical representation by shifting digits, never floating multiplication.
-  const m=String(value).match(/^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
-  insist(m,'VENDOR_NUMBER_INVALID');let digits=m[2]+(m[3]||''),point=m[2].length+Number(m[4]||0)+shift;
+  const m=rawStr.match(/^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
+  insist(m,'VENDOR_NUMBER_INVALID');
+  const exp=Number(m[4]||0);
+  insist(Number.isSafeInteger(exp)&&Math.abs(exp)<=100,'VENDOR_NUMBER_PRECISION_UNSUPPORTED');
+  let digits=m[2]+(m[3]||''),point=m[2].length+exp+shift;
   let result=point<=0?'0.'+'0'.repeat(-point)+digits:point>=digits.length?digits+'0'.repeat(point-digits.length):digits.slice(0,point)+'.'+digits.slice(point);
   result=result.replace(/^0+(?=\d)/,'').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
   if(m[1]&&result!=='0')result='-'+result;
   insist(/^-?(?:0|[1-9]\d{0,13})(?:\.\d{1,10})?$/.test(result),'VENDOR_NUMBER_PRECISION_UNSUPPORTED');return result;
+}
+function decimal(value,shift=0){
+  insist(typeof value==='number'&&Number.isFinite(value),'VENDOR_NUMBER_INVALID');
+  return decimalLexeme(value,shift);
 }
 function dateText(ms,offsetMinutes){return new Date(ms+offsetMinutes*60000).toISOString().slice(0,19).replace('T',' ');}
 function dateMillis(value,offsetMinutes){
@@ -63,12 +89,19 @@ function compareExactDecimalStr(a,b){
 }
 function extractGapProcessWidthMm(row,gapUnit){
   if(!row||typeof row!=='object'||gapUnit==='UNKNOWN')return null;
-  if(typeof row.processWidth!=='number'||!Number.isFinite(row.processWidth)||row.processWidth<=0)return null;
+  const numPw=coerceFiniteNumber(row.processWidth);
+  if(numPw===null||numPw<=0)return null;
   try{
-    return decimal(row.processWidth,gapUnit==='cm'?1:gapUnit==='m'?3:0);
+    return decimalLexeme(row.processWidth,gapUnit==='cm'?1:gapUnit==='m'?3:0);
   }catch{
     return null;
   }
+}
+function extractVendorFrameKey(row,lineId,timeIso){
+  const rawId=row&&typeof row.id==='string'?row.id:'';
+  const m=rawId.match(/^(.+)-(\d+)$/);
+  const prefix=m?m[1]:(typeof row?.dataCreateTime==='string'&&row.dataCreateTime.length>0?'t:'+row.dataCreateTime:'id:'+rawId);
+  return `${lineId}|${timeIso}|${prefix}`;
 }
 function mapRecord(row,context,c){
   validateConfig(c);
@@ -82,18 +115,17 @@ function mapRecord(row,context,c){
     insist(typeof row.dataCreateTime==='string'&&/^\d{1,15}$/.test(row.dataCreateTime),'VENDOR_TIMESTAMP_INVALID');
     const ms=Number(row.dataCreateTime);insist(Number.isSafeInteger(ms)&&ms<=8640000000000000,'VENDOR_TIMESTAMP_INVALID');time=new Date(ms).toISOString();
   }else time=new Date(dateMillis(row.dataDate+' '+row.dataTime,c.timezoneOffsetMinutes)).toISOString();
-  // FT01: a device clock that runs fast or slow is corrected by the offset the collector measured.
-  const skew=Number.isSafeInteger(context.clock_offset_ms)?context.clock_offset_ms:0,deviceTime=time;
-  if(skew)time=new Date(Date.parse(time)-skew).toISOString();
   let value=null,reason=null,status='VALID';
-  const scalar=c.metric===OVERLAP?row.buildPercent:row.buildWidth;
-  if(scalar===null){
-    if(c.metric===GAP||typeof row.buildWidth!=='number'||!Number.isFinite(row.buildWidth)){status='INVALID';reason='VENDOR_REQUIRED_FIELDS_INVALID';}
+  const rawScalar=c.metric===OVERLAP?row.buildPercent:row.buildWidth;
+  const numScalar=coerceFiniteNumber(rawScalar);
+  if(rawScalar===null){
+    if(c.metric===GAP||coerceFiniteNumber(row.buildWidth)===null){status='INVALID';reason='VENDOR_REQUIRED_FIELDS_INVALID';}
     else{status='MISSING';reason='VENDOR_VALUE_MISSING';}
   }
-  else if(typeof scalar!=='number'||!Number.isFinite(scalar)){status='INVALID';reason='VENDOR_VALUE_INVALID';}
+  else if(numScalar===null){status='INVALID';reason='VENDOR_VALUE_INVALID';}
+  else if(numScalar<0){status='INVALID';reason='VENDOR_NEGATIVE_VALUE_INVALID';}
   else if(c.metric===OVERLAP&&c.percentScale==='UNKNOWN'||c.metric===GAP&&c.gapUnit==='UNKNOWN'){status='INVALID';reason='VENDOR_UNIT_UNCONFIRMED';}
-  else {try{value=decimal(scalar,c.metric===OVERLAP?(c.percentScale==='FRACTION'?2:0):c.gapUnit==='cm'?1:c.gapUnit==='m'?3:0);}catch{status='INVALID';reason='VENDOR_NUMBER_PRECISION_UNSUPPORTED';}}
+  else {try{value=decimalLexeme(rawScalar,c.metric===OVERLAP?(c.percentScale==='FRACTION'?2:0):c.gapUnit==='cm'?1:c.gapUnit==='m'?3:0);}catch{status='INVALID';reason='VENDOR_NUMBER_PRECISION_UNSUPPORTED';}}
   let processWidthMm=null,sourceQualityResult='NOT_EVALUATED';
   if(c.metric===GAP){
     processWidthMm=extractGapProcessWidthMm(row,c.gapUnit);
@@ -102,14 +134,26 @@ function mapRecord(row,context,c){
       if(cmp!==null)sourceQualityResult=cmp<=0?'PASS':'FAIL';
     }
   }
-  let position=null;try{if(typeof row.seat==='number'&&Number.isFinite(row.seat)&&row.seat>=0)position=decimal(row.seat);}catch{}
+  const meterUnconnected=context.meter_unconnected===true;
+  let position=null;
+  if(!meterUnconnected){
+    const numSeat=coerceFiniteNumber(row.seat);
+    try{if(numSeat!==null&&numSeat>=0)position=decimalLexeme(row.seat);}catch{}
+  }
   const issues=[];
   for(const k of ['workTableTeam','customerNames','dataDate','dataTime','createTime','buildPicPath'])if(typeof row[k]!=='string')issues.push(k);
-  for(const k of ['seat','buildWidth','coreSpeed',...(c.metric===OVERLAP?['angle','coreDiameter','controlStatus']:[])])if(typeof row[k]!=='number'||!Number.isFinite(row[k]))issues.push(k);
+  for(const k of ['seat','buildWidth','coreSpeed',...(c.metric===OVERLAP?['angle','coreDiameter','controlStatus']:[])])if(coerceFiniteNumber(row[k])===null)issues.push(k);
+  const frameKey=context.frame_key||extractVendorFrameKey(row,context.lineId,time);
+  const extraRaw={
+    frame_key:frameKey,
+    ...(meterUnconnected?{meter_state:'UNCONNECTED_ZERO'}:{}),
+    ...(typeof context.motion_state==='string'&&context.motion_state?{motion_state:context.motion_state}:{}),
+    ...(typeof context.position_event==='string'&&context.position_event?{position_event:context.position_event}:{}),
+  };
   // Auxiliary field gaps remain recorded in raw.data.field_issues without invalidating a valid measured scalar.
   // Supplier dates are retained verbatim even when clocks disagree. No synthetic image evidence.
-  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(skew?{device_clock_offset_ms:skew,device_sample_time:deviceTime}:{}),...(c.metric===GAP?{process_width:processWidthMm}:{})}};
+  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(c.metric===GAP?{process_width:processWidthMm}:{}),...extraRaw}};
   return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:sourceQualityResult,method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};
 }
 function testConfig(metric){return {metric,environment:'SIMULATED',method:'POST',path:paths[metric],timezoneOffsetMinutes:480,percentScale:'PERCENT',gapUnit:'mm',sampleTimeField:'dataCreateTime',confirmed:false};}
-module.exports={OVERLAP,GAP,paths,schemas,decimal,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist,compareExactDecimalStr,extractGapProcessWidthMm};
+module.exports={OVERLAP,GAP,paths,schemas,decimal,decimalLexeme,coerceFiniteNumber,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist,compareExactDecimalStr,extractGapProcessWidthMm,extractVendorFrameKey};

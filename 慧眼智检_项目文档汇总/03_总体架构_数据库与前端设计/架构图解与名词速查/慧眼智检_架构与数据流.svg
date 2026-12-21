@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="930" viewBox="0 0 1440 930" role="img" aria-labelledby="title desc">
+<title id="title">慧眼智检系统架构与数据流</title><desc id="desc">人员从网页访问中心。搭盖率与间隙经厂家 HTTP 适配，双测径经现场采集端，汇入中心。业务库和中心时序库分别保存不同部分。客户 MES 有出站代码，现场联调待确认。</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#176a60"/></marker><marker id="gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8z" fill="#ae672a"/></marker>
+<style>text{font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif;fill:#173c42}.title{font-size:40px;font-weight:700}.section{font-size:19px;font-weight:700;fill:#267568}.heading{font-size:22px;font-weight:700}.copy{font-size:17px;fill:#3b5960}.label{font-size:16px;font-weight:600;fill:#21675b}.small{font-size:15px;fill:#466467}.box{fill:#fff;stroke:#cadbd4;stroke-width:1.6}.line{fill:none;stroke:#176a60;stroke-width:2.5;marker-end:url(#arrow)}.alt{stroke:#ae672a;stroke-dasharray:8 5;marker-end:url(#gold)}@page{size:A4 landscape;margin:8mm}@media print{svg{display:block;width:100%;height:auto}}</style></defs>
+<rect width="1440" height="930" fill="#f7f8f4"/><rect width="1440" height="12" fill="#146c5e"/>
+<text x="54" y="65" class="section">慧眼智检　/　客户技术交流手册</text><text x="54" y="124" class="title">系统架构与数据流</text><text x="56" y="160" class="copy">从左往右跟一笔业务。上方是人查数据，下方是设备交数据；每段同时注明请求与返回。</text>
+<text x="57" y="215" class="section">使用者与设备</text><text x="397" y="215" class="section">连接入口</text><text x="745" y="215" class="section">中心处理</text><text x="1120" y="215" class="section">存储与对接</text>
+<g class="box"><rect x="53" y="244" width="214" height="95" rx="12"/><rect x="53" y="404" width="214" height="104" rx="12"/><rect x="53" y="570" width="214" height="114" rx="12"/>
+<rect x="390" y="244" width="224" height="95" rx="12"/><rect x="390" y="404" width="224" height="104" rx="12"/><rect x="390" y="570" width="224" height="114" rx="12"/>
+<rect x="1110" y="244" width="275" height="104" rx="12"/><rect x="1110" y="404" width="275" height="105" rx="12"/><rect x="1110" y="570" width="275" height="115" rx="12" stroke-dasharray="6 4"/></g>
+<rect x="729" y="345" width="232" height="238" rx="16" fill="#153f44"/>
+<g class="heading"><text x="71" y="283">操作员的浏览器</text><text x="71" y="444">搭盖、间隙整机</text><text x="71" y="610">双测径数据来源</text>
+<text x="407" y="283">业务 / 管理网页</text><text x="407" y="444">厂家 HTTP 适配器</text><text x="407" y="610">Go 现场采集端</text>
+<text x="1127" y="282">PostgreSQL 业务库</text><text x="1127" y="443">InfluxDB 中心时序库</text><text x="1127" y="609">客户 MES</text></g>
+<g class="copy"><text x="71" y="314">打开网址、登录、看任务</text><text x="71" y="475">厂家按订单提供测量页</text><text x="71" y="640">双轴读数、状态与时间</text><text x="71" y="665">联调用模拟样本</text>
+<text x="407" y="314">4181 业务 · 4182 管理</text><text x="407" y="475">整机字段 → 统一记录</text><text x="407" y="640">本地保存，排队补传</text><text x="407" y="665">内部机制据历史契约</text>
+<text x="1127" y="313">工单、任务、规则、索引、判定</text><text x="1127" y="336">也存搭盖与间隙原文</text><text x="1127" y="475">外置不圆度原文、双轴值</text><text x="1127" y="498">按索引回读并核对摘要</text><text x="1127" y="641">对端应回业务确认码</text><text x="1127" y="665">客户现场签收待联调</text></g>
+<text x="750" y="394" style="font-size:27px;fill:white;font-weight:700">平台 API</text><text x="750" y="422" style="font-size:16px;fill:#badfd5">4192 　Node.js / NestJS</text>
+<path d="M750 447H940" stroke="#567a79"/><g style="font-size:17px"><text x="750" y="483" style="fill:white">核对工厂、任务与规则</text><text x="745" y="519" style="fill:white;font-size:15px">双测径产出不圆度、护套厚度</text><text x="743" y="555" style="fill:white">各有任务，按源采样回执</text></g>
+<g class="line"><path d="M267 291H381"/><path d="M390 458H276"/><path d="M267 627H381"/><path d="M614 292H651Q666 292 666 306V361Q666 375 682 375H721"/><path d="M614 458H721"/><path d="M614 627H651Q666 627 666 612V564Q666 549 682 549H721"/>
+<path d="M961 375H989Q1004 375 1004 360V308Q1004 293 1020 293H1101"/><path d="M961 458H1101"/><path d="M961 549H989Q1004 549 1004 565V611Q1004 626 1020 626H1101" class="alt"/></g>
+<g class="label"><text x="278" y="278">请求网页</text><text x="277" y="316">回页面文件</text><text x="274" y="443">按订单拉取</text><text x="275" y="482">回分页读数</text><text x="278" y="613">提交原始点</text><text x="276" y="654">回本地确认</text><text x="622" y="276">转业务请求</text><text x="622" y="441">提交批次</text><text x="618" y="596">传原点</text><text x="618" y="653">回逐条回执</text><text x="1011" y="278">关联、读写</text><text x="975" y="443">写点、取原文</text><text x="1014" y="615">发任务摘要</text></g>
+<path d="M54 728H1385" stroke="#c8d9d4"/><text x="54" y="769" class="section">用一个点读懂系统</text><text x="54" y="804" class="copy">例：整机读到间隙 3.20 mm → 假设任务上限为 3.00 mm，中心判为 FAIL 并保存 → 中心回 STORED（已收）→ 网页查回该点和超限结果。</text>
+<text x="54" y="849" class="small">部署口径：11 月 16 日本机用 Vite preview 提供网页；容器方案用 Nginx。4196 是模拟器入口。线上地址、真机和客户 MES 以现场验收为准。</text>
+<text x="54" y="880" class="small">资料核对 2026-11-21　·　代码 7303d46　·　教学样例，阈值和数值仅用于说明。</text></svg>

@@ -1,0 +1,36 @@
+{
+  "source": [
+    [
+      "R1",
+      "hash1",
+      "T1",
+      "3.5000"
+    ]
+  ],
+  "restored": [
+    [
+      "R1",
+      "hash1",
+      "T1",
+      "3.5000"
+    ]
+  ],
+  "pg_cut": "cut-TRAIN",
+  "ts_cut": "cut-other",
+  "config_cut": "cut-TRAIN",
+  "restored_pages": [
+    "T1"
+  ],
+  "evidence_ref": "lab/restore-readback-9",
+  "target": "LAB",
+  "elapsed_s": 180,
+  "run_id": "RESTORE-1",
+  "instance": "TEST-RC1",
+  "evidence_meta": {
+    "reference": "lab/restore-readback-9",
+    "target": "LAB",
+    "entity": "TEST-RC1",
+    "run_id": "RESTORE-1",
+    "cut": "cut-TRAIN"
+  }
+}

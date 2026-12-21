@@ -48,12 +48,16 @@ function evaluateWireGapDeviceRecord(r:any,baseRule:any){
    }catch{processWidthMm=null;}
   }
  }
- if(processWidthMm===null&&baseRule?.parameters?.source==='DEVICE_PROCESS_WIDTH'&&baseRule?.comparison?.upper){
-  processWidthMm=normalizeWireGapProcessWidthMm(baseRule.comparison.upper,'mm');
- }
+ // Per-record device standard: NEVER borrow an earlier row's processWidth when this record omitted processWidth!
  if(v.data_status!=='VALID'){
   return {
    evaluation:{quality_result:'NOT_EVALUATED',reason_code:v.reason_code||'INVALID_DATA'},
+   ruleSnapshot:processWidthMm?buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm):buildWireGapDeviceRuleSnapshot(r.data_environment,null),
+  };
+ }
+ if(v.value===null||v.value===undefined||new Decimal(String(v.value)).lt(0)){
+  return {
+   evaluation:{quality_result:'NOT_EVALUATED',reason_code:'VENDOR_NEGATIVE_VALUE_INVALID'},
    ruleSnapshot:processWidthMm?buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm):buildWireGapDeviceRuleSnapshot(r.data_environment,null),
   };
  }
@@ -214,52 +218,94 @@ export class MeasurementApi{
   const reason=age>15000?'HEARTBEAT_EXPIRED':age< -5000?'CLOCK_SKEW':last!==null&&BigInt(b.heartbeat_sequence)<=BigInt(last)?'HEARTBEAT_OUT_OF_ORDER':null;
   const until=reason?null:new Date(now+30000).toISOString();if(!reason)await db.query('UPDATE m04.device_connection SET last_heartbeat_sequence=$2,last_heartbeat_at=now(),online_until=$3,heartbeat_payload=$4 WHERE id=$1',[b.connection_id,b.heartbeat_sequence,until,JSON.stringify(b)]);return {accepted:!reason,reason_code:reason,server_time:new Date(now).toISOString(),online_until:until};
  });}
- private reject(index:number,source:string|null,code:string,fields:unknown[]=[]){return {input_index:index,source_id:source,receipt_status:'REJECTED',stored_id:null,initial_status:null,first_received_at:null,error_code:code,retryable:false,retry_after_ms:null,field_errors:fields};}
+ private reject(index:number,source:string|null,code:string,fields:unknown[]=[],retryable=false,retryAfterMs:number|null=null){return {input_index:index,source_id:source,receipt_status:'REJECTED',stored_id:null,initial_status:null,first_received_at:null,error_code:code,retryable,retry_after_ms:retryAfterMs,field_errors:fields};}
  private receipt(row:any,index:number,duplicate=false){return {input_index:index,source_id:row.source_record_key,receipt_status:duplicate?'DUPLICATE':row.receipt_status,stored_id:row.id,initial_status:row.receipt_status,first_received_at:row.received,error_code:row.isolation_reason,retryable:false,retry_after_ms:null,field_errors:[]};}
  async ingest(ctx:Context,b:any){
   object(b,['schema_version','batch_id','sent_at','records']);requireValue(b.schema_version==='1.0','SCHEMA_VERSION_UNSUPPORTED','本阶段仅支持设备契约1.0');validate('Id',b.batch_id);validate('Timestamp',b.sent_at);requireValue(Array.isArray(b.records)&&b.records.length>0);requireValue(b.records.length<=500,'BATCH_LIMIT_EXCEEDED','批次超过500条',413);
   // Complete scope preflight precedes all business writes, including valid items.
   for(const record of b.records)if(record&&typeof record==='object'){if(typeof record.device_id==='string')deviceScope(ctx.actor,record.device_id);if(record.data_environment!==undefined&&record.data_environment!==ctx.actor.environment)throw new ApiError(403,'SOURCE_NOT_ALLOWED','来源环境超出凭据范围');}
   const batch=randomUUID();await pool.query("INSERT INTO m04.ingestion_batch(id,request_id,source_batch_id,factory_id,credential_id,total,state) VALUES($1,$2,$3,$4,$5,$6,'PROCESSING')",[batch,ctx.requestId,b.batch_id,ctx.actor.factory,ctx.actor.id,b.records.length]);
-  const items=[];
+  const persistBatchItem=async(q:Pick<PoolClient,'query'>,idx:number,itemObj:any,rawRec:any,itemHash:string|null)=>{
+   const baseFieldErrors=Array.isArray(itemObj.field_errors)?itemObj.field_errors:[];
+   const persistedFieldErrors=itemObj.receipt_status==='REJECTED'&&rawRec&&typeof rawRec==='object'
+    ?[...baseFieldErrors,{_meta:true,device_id:typeof rawRec.device_id==='string'?rawRec.device_id:null,task_id:typeof rawRec.task_id==='string'?rawRec.task_id:null,metric_code:typeof rawRec?.values?.[0]?.metric_code==='string'?rawRec.values[0].metric_code:null,retryable:Boolean(itemObj.retryable)}]
+    :baseFieldErrors;
+   await q.query(
+    `WITH ins AS (
+      INSERT INTO m04.ingestion_item(batch_id,input_index,source_id,stored_id,receipt_status,error_code,field_errors,payload_hash)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+      RETURNING receipt_status
+     )
+     UPDATE m04.ingestion_batch
+     SET stored = stored + CASE WHEN (SELECT receipt_status FROM ins)='STORED' THEN 1 ELSE 0 END,
+         duplicate = duplicate + CASE WHEN (SELECT receipt_status FROM ins)='DUPLICATE' THEN 1 ELSE 0 END,
+         quarantined = quarantined + CASE WHEN (SELECT receipt_status FROM ins)='QUARANTINED' THEN 1 ELSE 0 END,
+         rejected = rejected + CASE WHEN (SELECT receipt_status FROM ins)='REJECTED' THEN 1 ELSE 0 END
+     WHERE id = $1`,
+    [batch,idx,itemObj.source_id,itemObj.stored_id,itemObj.receipt_status,itemObj.error_code,JSON.stringify(persistedFieldErrors),itemHash]
+   );
+   return itemObj;
+  };
+  const items:any[]=[];
   for(let index=0;index<b.records.length;index++){
-   const r=b.records[index];let item:any;let hash:string|null=null;
+   const r=b.records[index];let item:any;let hash:string|null=null;let persistedInTx=false;
    try{
     validate('Measurement',r);requireValue(uint(r.capture_sequence)&&uint(r.binding_version),'RECORD_INVALID','序号超出uint64');hash=digest(r);
-    const d=await this.catalog.getDevice(ctx.actor.factory,r.device_id);requireValue(d.enabled,'ACCESS_DENIED','设备停用；未授权历史补传',403);
-    requireValue(d.data_environment===r.data_environment,'SOURCE_NOT_ALLOWED','设备环境不匹配',403);
-    requireValue(r.data_status===r.values[0].data_status&&r.values[0].metric_code===d.metric_code,'RECORD_INVALID','指标或有效性不一致');requireValue((r.values[0].metric_code==='OVALITY'&&r.values[0].method_id==='roundness-min-max.v1'?'1':units[r.values[0].metric_code])===r.values[0].unit,'UNIT_MISMATCH','单位不匹配');
-    requireValue(d.raw_schema_versions.includes(r.raw.schema_version),'RAW_SCHEMA_UNSUPPORTED','原文版本未注册');requireValue(Buffer.byteLength(JSON.stringify(r.raw))<=65536&&rawValid(r.raw.data),'RAW_LIMIT_EXCEEDED','原文结构/大小/数值超出限制');validateOvalityObservation(r);
-    requireValue(!(r.data_environment==='REAL'&&r.time_source==='SIMULATOR'),'SOURCE_NOT_ALLOWED','采样时间来源与数据来源不一致');requireValue(r.sample_kind!=='NEW_SAMPLE'||d.source_identification==='SAMPLE_ID','RECORD_INVALID','缺少可靠新样本标识');
-    const w=r.values[0].window;if(w.kind==='POSITION')requireValue(new Decimal(w.position_to_m).gte(w.position_from_m),'WINDOW_INVALID','位置窗口倒序');if(w.kind==='TIME')requireValue(instantMicros(w.end)>=instantMicros(w.start),'WINDOW_INVALID','时间窗口倒序');
-    if(r.evidence_refs.length>0){requireValue(d.metric_code!=='OVALITY','EVIDENCE_NOT_READY','当前设备不支持图像证据');await verifyMeasurementEvidenceRefs(ctx.actor.factory,r.device_id,r.data_environment,r.record_id,r.evidence_refs);}
-    item=await transaction(async db=>{
-     await lock(db,`measurement:${ctx.actor.factory}:${r.device_id}`);
-     const old=await db.query(`SELECT *,${timestamp('received_at')} AS received FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND source_record_key=$3`,[ctx.actor.factory,r.device_id,r.record_id]);
-     if(old.rowCount){if(old.rows[0].payload_hash===hash)return this.receipt(old.rows[0],index,true);await db.query('INSERT INTO m04.ingestion_conflict(id,factory_id,device_id,source_id,original_record_id,conflicting_hash,request_id,reason_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[randomUUID(),ctx.actor.factory,r.device_id,r.record_id,old.rows[0].id,hash,ctx.requestId,'RECORD_PAYLOAD_CONFLICT']);return this.reject(index,r.record_id,'RECORD_PAYLOAD_CONFLICT');}
-     const seq=await db.query('SELECT id FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND capture_session_id=$3 AND capture_sequence=$4 AND derived_from_record_id IS NULL',[ctx.actor.factory,r.device_id,r.capture_session_id,r.capture_sequence]);if(seq.rowCount)return this.reject(index,r.record_id,'CAPTURE_SEQUENCE_CONFLICT');
-     // Serialize verification and storage with M02's switch on this device.
-     if(d.metric_code==='WIRE_GAP'||d.metric_code==='SHIELD_OVERLAP_RATE')await lock(db,'device-task:'+r.device_id);
-     const assignment=await this.tasks.verifyRecord(ctx.actor.factory,r,db);
-     let reason=assignment?null:'TASK_BINDING_UNVERIFIED';if(Date.parse(r.sample_time)>Date.now()+5000)reason='SAMPLE_TIME_UNVERIFIED';
-     const baseRule=assignment?.rule_snapshot||unapproved;
-     const gapEval=reason?null:evaluateWireGapDeviceRecord(r,baseRule);
-     const rule=gapEval?gapEval.ruleSnapshot:baseRule;
-     const id=randomUUID();const sampleRaw=r.values[0].metric_code==='OVALITY'?await ovalityTimeseries.write(ctx.actor.factory,r.device_id,r.record_id,hash!,r,r.values[0].value):r;const external=r.values[0].metric_code==='OVALITY';const evaluation=reason?{quality_result:'NOT_EVALUATED',reason_code:reason}:(gapEval?gapEval.evaluation:this.rules.evaluate(r.values[0],baseRule,r.data_environment));const fields=['id','factory_id','device_id','source_record_key','capture_session_id','capture_sequence','source_record_id','source_session_id','source_sequence','task_id','binding_id','binding_version','recipe_version_id','sample_kind','sample_time','time_source','position_m','position_quality','position_segment_id','source_type','data_environment','data_status','receipt_status','isolation_reason','raw_payload','payload_hash','schema_version'];
-     const values=[id,ctx.actor.factory,r.device_id,r.record_id,r.capture_session_id,r.capture_sequence,r.source_record_id,r.source_session_id,r.source_sequence,assignment?r.task_id:null,r.binding_id,r.binding_version,r.recipe_version_id,r.sample_kind,r.sample_time,r.time_source,r.position_m??null,r.position_quality??'UNKNOWN',r.position_segment_id??null,r.source_type,r.data_environment,r.data_status,reason?'QUARANTINED':'STORED',reason,JSON.stringify(sampleRaw),hash,'1.0'];
-     const stored=await db.query(`INSERT INTO m04.measurement_record(${fields.join(',')}) VALUES(${values.map((_,i)=>'$'+(i+1)).join(',')}) RETURNING *,${timestamp('received_at')} AS received`,values);const v=r.values[0];
-     await db.query('INSERT INTO m04.measurement_value(record_id,metric_code,value,unit,data_status,source_quality_result,method_id,window_definition,reason_code,sample_storage) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id,v.metric_code,external?null:v.value,v.unit,v.data_status,v.source_quality_result,v.method_id,JSON.stringify(v.window),v.reason_code,external?'INFLUXDB':'POSTGRESQL']);
-     await db.query('INSERT INTO m04.measurement_evaluation(record_id,version,quality_result,reason_code,recipe_version_id,rule_snapshot) VALUES($1,1,$2,$3,$4,$5)',[id,evaluation.quality_result,evaluation.reason_code,r.recipe_version_id,JSON.stringify(rule)]);
-     await db.query('INSERT INTO m04.measurement_qualification(record_id,version,eligibility,reason_code) VALUES($1,1,$2,$3)',[id,reason?'QUARANTINED':'EFFECTIVE',reason]);
-     await storeProjection(db,id,v.metric_code,r,v.value);
-     if(v.metric_code==='OVALITY'&&assignment)await storeSheathResult(db,id,await this.tasks.sheathCompanion(ctx.actor.factory,r.task_id,db));
-     await db.query("INSERT INTO m04.measurement_outbox(event_id,event_type,schema_version,factory_id,data_environment,aggregate_id,aggregate_version,payload) VALUES($1,'MeasurementStored.v1','1.0',$2,$3,$4,1,$5)",[randomUUID(),ctx.actor.factory,r.data_environment,id,JSON.stringify({record_id:id,task_id:assignment?r.task_id:null,eligibility:reason?'QUARANTINED':'EFFECTIVE',quality_result:evaluation.quality_result,evaluation_version:1})]);return this.receipt(stored.rows[0],index);
-    });
+    const d=await this.catalog.getDevice(ctx.actor.factory,r.device_id);
+    if(!d.enabled){
+     item=this.reject(index,r.record_id,'ACCESS_DENIED',[],true,5000);
+    }else{
+     requireValue(d.data_environment===r.data_environment,'SOURCE_NOT_ALLOWED','设备环境不匹配',403);
+     requireValue(r.data_status===r.values[0].data_status&&r.values[0].metric_code===d.metric_code,'RECORD_INVALID','指标或有效性不一致');requireValue((r.values[0].metric_code==='OVALITY'&&r.values[0].method_id==='roundness-min-max.v1'?'1':units[r.values[0].metric_code])===r.values[0].unit,'UNIT_MISMATCH','单位不匹配');
+     requireValue(d.raw_schema_versions.includes(r.raw.schema_version),'RAW_SCHEMA_UNSUPPORTED','原文版本未注册');requireValue(Buffer.byteLength(JSON.stringify(r.raw))<=65536&&rawValid(r.raw.data),'RAW_LIMIT_EXCEEDED','原文结构/大小/数值超出限制');validateOvalityObservation(r);
+     requireValue(!(r.data_environment==='REAL'&&r.time_source==='SIMULATOR'),'SOURCE_NOT_ALLOWED','采样时间来源与数据来源不一致');requireValue(r.sample_kind!=='NEW_SAMPLE'||d.source_identification==='SAMPLE_ID','RECORD_INVALID','缺少可靠新样本标识');
+     const w=r.values[0].window;if(w.kind==='POSITION')requireValue(new Decimal(w.position_to_m).gte(w.position_from_m),'WINDOW_INVALID','位置窗口倒序');if(w.kind==='TIME')requireValue(instantMicros(w.end)>=instantMicros(w.start),'WINDOW_INVALID','时间窗口倒序');
+     if(r.evidence_refs.length>0){requireValue(d.metric_code!=='OVALITY','EVIDENCE_NOT_READY','当前设备不支持图像证据');await verifyMeasurementEvidenceRefs(ctx.actor.factory,r.device_id,r.data_environment,r.record_id,r.evidence_refs);}
+     item=await transaction(async db=>{
+      await lock(db,`measurement:${ctx.actor.factory}:${r.device_id}`);
+      const old=await db.query(`SELECT *,${timestamp('received_at')} AS received FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND source_record_key=$3`,[ctx.actor.factory,r.device_id,r.record_id]);
+      if(old.rowCount){
+       if(old.rows[0].payload_hash===hash)return persistBatchItem(db,index,this.receipt(old.rows[0],index,true),r,hash);
+       await db.query('INSERT INTO m04.ingestion_conflict(id,factory_id,device_id,source_id,original_record_id,conflicting_hash,request_id,reason_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[randomUUID(),ctx.actor.factory,r.device_id,r.record_id,old.rows[0].id,hash,ctx.requestId,'RECORD_PAYLOAD_CONFLICT']);
+       return persistBatchItem(db,index,this.reject(index,r.record_id,'RECORD_PAYLOAD_CONFLICT'),r,hash);
+      }
+      const seq=await db.query('SELECT id FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND capture_session_id=$3 AND capture_sequence=$4 AND derived_from_record_id IS NULL',[ctx.actor.factory,r.device_id,r.capture_session_id,r.capture_sequence]);
+      if(seq.rowCount)return persistBatchItem(db,index,this.reject(index,r.record_id,'CAPTURE_SEQUENCE_CONFLICT'),r,hash);
+      // Serialize verification and storage with M02's switch on this device.
+      if(d.metric_code==='WIRE_GAP'||d.metric_code==='SHIELD_OVERLAP_RATE')await lock(db,'device-task:'+r.device_id);
+      const assignment=await this.tasks.verifyRecord(ctx.actor.factory,r,db);
+      let reason=assignment?null:'TASK_BINDING_UNVERIFIED';if(Date.parse(r.sample_time)>Date.now()+5000)reason='SAMPLE_TIME_UNVERIFIED';
+      const baseRule=assignment?.rule_snapshot||unapproved;
+      const v=r.values[0];
+      const negativeDeviceGap=v.metric_code==='WIRE_GAP'&&r.source_type==='DEVICE'&&v.value!==null&&v.value!==undefined&&new Decimal(String(v.value)).lt(0);
+      const effectiveDataStatus=negativeDeviceGap?'INVALID':r.data_status;
+      const effectiveValueStatus=negativeDeviceGap?'INVALID':v.data_status;
+      const effectiveValue=negativeDeviceGap?null:v.value;
+      const effectiveValueReason=negativeDeviceGap?(v.reason_code||'VENDOR_NEGATIVE_VALUE_INVALID'):v.reason_code;
+      const gapEval=reason?null:evaluateWireGapDeviceRecord(r,baseRule);
+      const rule=gapEval?gapEval.ruleSnapshot:baseRule;
+      const id=randomUUID();const sampleRaw=v.metric_code==='OVALITY'?await ovalityTimeseries.write(ctx.actor.factory,r.device_id,r.record_id,hash!,r,effectiveValue):r;const external=v.metric_code==='OVALITY';const evaluation=reason?{quality_result:'NOT_EVALUATED',reason_code:reason}:(gapEval?gapEval.evaluation:this.rules.evaluate(v,baseRule,r.data_environment));const fields=['id','factory_id','device_id','source_record_key','capture_session_id','capture_sequence','source_record_id','source_session_id','source_sequence','task_id','binding_id','binding_version','recipe_version_id','sample_kind','sample_time','time_source','position_m','position_quality','position_segment_id','source_type','data_environment','data_status','receipt_status','isolation_reason','raw_payload','payload_hash','schema_version'];
+      const values=[id,ctx.actor.factory,r.device_id,r.record_id,r.capture_session_id,r.capture_sequence,r.source_record_id,r.source_session_id,r.source_sequence,assignment?r.task_id:null,r.binding_id,r.binding_version,r.recipe_version_id,r.sample_kind,r.sample_time,r.time_source,r.position_m??null,r.position_quality??'UNKNOWN',r.position_segment_id??null,r.source_type,r.data_environment,effectiveDataStatus,reason?'QUARANTINED':'STORED',reason,JSON.stringify(sampleRaw),hash,'1.0'];
+      const stored=await db.query(`INSERT INTO m04.measurement_record(${fields.join(',')}) VALUES(${values.map((_,i)=>'$'+(i+1)).join(',')}) RETURNING *,${timestamp('received_at')} AS received`,values);
+      await db.query('INSERT INTO m04.measurement_value(record_id,metric_code,value,unit,data_status,source_quality_result,method_id,window_definition,reason_code,sample_storage) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id,v.metric_code,external?null:effectiveValue,v.unit,effectiveValueStatus,negativeDeviceGap?'NOT_EVALUATED':v.source_quality_result,v.method_id,JSON.stringify(v.window),effectiveValueReason,external?'INFLUXDB':'POSTGRESQL']);
+      await db.query('INSERT INTO m04.measurement_evaluation(record_id,version,quality_result,reason_code,recipe_version_id,rule_snapshot) VALUES($1,1,$2,$3,$4,$5)',[id,evaluation.quality_result,evaluation.reason_code,r.recipe_version_id,JSON.stringify(rule)]);
+      await db.query('INSERT INTO m04.measurement_qualification(record_id,version,eligibility,reason_code) VALUES($1,1,$2,$3)',[id,reason?'QUARANTINED':'EFFECTIVE',reason]);
+      await storeProjection(db,id,v.metric_code,r,effectiveValue);
+      if(v.metric_code==='OVALITY'&&assignment)await storeSheathResult(db,id,await this.tasks.sheathCompanion(ctx.actor.factory,r.task_id,db));
+      await db.query("INSERT INTO m04.measurement_outbox(event_id,event_type,schema_version,factory_id,data_environment,aggregate_id,aggregate_version,payload) VALUES($1,'MeasurementStored.v1','1.0',$2,$3,$4,1,$5)",[randomUUID(),ctx.actor.factory,r.data_environment,id,JSON.stringify({record_id:id,task_id:assignment?r.task_id:null,eligibility:reason?'QUARANTINED':'EFFECTIVE',quality_result:evaluation.quality_result,evaluation_version:1})]);
+      return persistBatchItem(db,index,this.receipt(stored.rows[0],index),r,hash);
+     });
+     persistedInTx=true;
+    }
    }catch(e){if(e instanceof ApiError&&e.status>=500)throw e;if(e instanceof ApiError)item=this.reject(index,typeof r?.record_id==='string'&&idPattern.test(r.record_id)?r.record_id:null,e.code,e.fields);else throw new ApiError(503,'DEPENDENCY_UNAVAILABLE','接收结果可能部分提交，请保留来源键后对账',[],'UNKNOWN');}
-   await pool.query('INSERT INTO m04.ingestion_item(batch_id,input_index,source_id,stored_id,receipt_status,error_code,field_errors,payload_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',[batch,index,item.source_id,item.stored_id,item.receipt_status,item.error_code,JSON.stringify(item.field_errors),hash]);items.push(item);
+   if(!persistedInTx){
+    await persistBatchItem(pool,index,item,r,hash);
+   }
+   items.push(item);
   }
   const counts={total:items.length,stored:0,duplicate:0,quarantined:0,rejected:0};for(const item of items)counts[item.receipt_status.toLowerCase() as 'stored']++;
-  await pool.query("UPDATE m04.ingestion_batch SET completed_at=now(),state='COMPLETED',stored=$2,duplicate=$3,quarantined=$4,rejected=$5 WHERE id=$1",[batch,counts.stored,counts.duplicate,counts.quarantined,counts.rejected]);return {schema_version:'1.0',batch_id:b.batch_id,counts,items};
+  await pool.query("UPDATE m04.ingestion_batch SET completed_at=now(),state='COMPLETED' WHERE id=$1",[batch]);
+  return {schema_version:'1.0',batch_id:b.batch_id,counts,items};
  }
  async receipts(actor:Actor,b:any){validate('ReceiptQuery',b);deviceScope(actor,b.device_id);requireValue(b.kind==='MEASUREMENT','FEATURE_NOT_IMPLEMENTED','本阶段未开通源报警查询',501);const rows=await pool.query(`SELECT source_record_key,id,receipt_status,${timestamp('received_at')} AS received FROM m04.measurement_record WHERE factory_id=$1 AND device_id=$2 AND source_record_key=ANY($3)`,[actor.factory,b.device_id,b.source_ids]);return {device_id:b.device_id,kind:b.kind,as_of:new Date().toISOString(),items:b.source_ids.map((id:string)=>{const r=rows.rows.find(x=>x.source_record_key===id);return {source_id:id,lookup_status:r?'FOUND':'NOT_FOUND',stored_id:r?.id||null,initial_status:r?.receipt_status||null,first_received_at:r?.received||null};})};}
  async status(actor:Actor,db:Pick<PoolClient,'query'>=pool){return (await db.query(`SELECT device_id,id AS connection_id,online_until>now() AS online,${timestamp('last_heartbeat_at')} AS last_heartbeat_at,${timestamp('online_until')} AS online_until,heartbeat_payload FROM m04.device_connection WHERE factory_id=$1 AND superseded_at IS NULL ORDER BY device_id`,[actor.factory])).rows;}
@@ -371,7 +417,7 @@ export class MeasurementApi{
   const rows=(await db.query(`SELECT r.id,r.task_id,r.device_id,r.source_record_key,r.data_environment,
     r.ingest_order::text,r.raw_payload,r.receipt_status,r.position_eligibility,
     to_char(r.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS received_at,
-    v.value,v.metric_code,v.unit,e.quality_result,e.reason_code AS evaluation_reason,q.eligibility
+    v.value,v.metric_code,v.unit,e.quality_result,e.reason_code AS evaluation_reason,e.rule_snapshot,(e.rule_snapshot #>> '{comparison,upper}') AS limit_upper,q.eligibility
     ${relation} AND r.xmin <> ALL($15::xid[]) AND r.ingest_order${desc?'<':'>'}$16
     ORDER BY r.ingest_order ${desc?'DESC':'ASC'} LIMIT $17`,[...args,inflight,after,limit+1])).rows;
   const more=rows.length>limit,items=rows.slice(0,limit);await hydrateMeasurementRows(actor.factory,items,db);await hydrateEvidenceFlags(actor.factory,items,db);
@@ -446,12 +492,116 @@ export class MeasurementApi{
   await hydrateCalculatedValues(actor.factory,rows,db);return rows;
  }
  async taskSummary(actor:Actor,id:string){
-  const rows=await readTaskStatistics(actor.factory,[id],pool,true);
-  return rows[0]||{total:0,valid:0,invalid:0,failed:0,unevaluated:0,quarantined:0,first_sample_at:null,latest_sample_at:null,minimum:null,maximum:null};
+  const [rows,hintsRes]=await Promise.all([
+   readTaskStatistics(actor.factory,[id],pool,true),
+   pool.query(
+    `SELECT
+      count(DISTINCT COALESCE(NULLIF(r.raw_payload->'raw'->'data'->>'frame_key',''),r.id))
+        FILTER(WHERE r.raw_payload->'raw'->'data'->>'position_event' IN ('METER_RESET','METER_ROLLBACK'))::int AS meter_reset_count,
+      count(*) FILTER(WHERE r.raw_payload->'raw'->'data'->>'motion_state'='STATIONARY_REPEAT' AND COALESCE(r.raw_payload->'raw'->'data'->>'meter_state','')<>'UNCONNECTED_ZERO')::int AS stationary_repeat_count,
+      count(DISTINCT r.position_m::text) FILTER(WHERE r.raw_payload->'raw'->'data'->>'motion_state'='STATIONARY_REPEAT' AND COALESCE(r.raw_payload->'raw'->'data'->>'meter_state','')<>'UNCONNECTED_ZERO' AND r.position_m IS NOT NULL)::int AS stationary_position_count,
+      (array_agg(r.position_m::text ORDER BY r.ingest_order DESC) FILTER(WHERE r.raw_payload->'raw'->'data'->>'motion_state'='STATIONARY_REPEAT' AND COALESCE(r.raw_payload->'raw'->'data'->>'meter_state','')<>'UNCONNECTED_ZERO' AND r.position_m IS NOT NULL))[1] AS stationary_position_m,
+      bool_or(r.raw_payload->'raw'->'data'->>'meter_state'='UNCONNECTED_ZERO') AS unconnected_meter
+     FROM m04.measurement_record r
+     WHERE r.factory_id=$1 AND r.task_id=$2`,
+    [actor.factory,id]
+   ),
+  ]);
+  const base=rows[0]||{total:0,valid:0,invalid:0,failed:0,unevaluated:0,quarantined:0,first_sample_at:null,latest_sample_at:null,minimum:null,maximum:null};
+  const h=hintsRes.rows[0];
+  return {
+   ...base,
+   shopfloor_hints:{
+    meter_reset_count:Number(h?.meter_reset_count||0),
+    stationary_repeat_count:Number(h?.stationary_repeat_count||0),
+    stationary_position_count:Number(h?.stationary_position_count||0),
+    stationary_position_m:h?.stationary_position_m??null,
+    unconnected_meter:Boolean(h?.unconnected_meter),
+   },
+  };
+ }
+ /** Strictly SIMULATED-drill read model for 4196 Step-3 live verification. */
+ async simulationDrillSummary(actor:Actor,taskIds:string[],db:Pick<PoolClient,'query'>=pool){
+  allow(actor,'device:ingest','DEVICE');
+  requireValue(actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','仅允许模拟凭据执行演练核对',403);
+  if(!taskIds.length)return {totals:{total:0,valid:0,invalid:0,passed:0,failed:0,unevaluated:0,quarantined:0,evidence_count:0,meter_reset_count:0,meter_pure_reset_count:0,meter_rollback_count:0,stationary_repeat_count:0,unconnected_meter:false,unconnected_null_position_count:0,rejected_then_recovered_count:0},by_task:{}};
+  const rows=(await db.query(
+   `SELECT r.task_id,
+      count(*)::int AS total,
+      count(*) FILTER(WHERE r.data_status='VALID' AND r.receipt_status='STORED')::int AS valid,
+      count(*) FILTER(WHERE r.data_status<>'VALID' AND r.receipt_status='STORED')::int AS invalid,
+      count(*) FILTER(WHERE r.receipt_status='QUARANTINED')::int AS quarantined,
+      count(*) FILTER(WHERE e.quality_result='PASS' AND r.data_status='VALID' AND r.receipt_status='STORED')::int AS passed,
+      count(*) FILTER(WHERE e.quality_result='FAIL' AND r.data_status='VALID' AND r.receipt_status='STORED')::int AS failed,
+      count(*) FILTER(WHERE e.quality_result='NOT_EVALUATED' AND r.receipt_status='STORED')::int AS unevaluated,
+      count(*) FILTER(WHERE EXISTS (
+        SELECT 1 FROM m04.evidence_file ef
+        WHERE ef.factory_id=r.factory_id
+          AND ef.source_device_id=r.device_id
+          AND ef.data_environment=r.data_environment
+          AND ef.source_record_key=r.source_record_key
+          AND ef.availability='AVAILABLE'
+      ))::int AS evidence_count,
+      count(*) FILTER(WHERE r.receipt_status='STORED' AND EXISTS (
+        SELECT 1 FROM m04.ingestion_item ii
+        JOIN m04.ingestion_batch ib ON ib.id=ii.batch_id
+        WHERE ib.factory_id=r.factory_id
+          AND ib.credential_id=$4
+          AND ii.receipt_status='REJECTED'
+          AND ii.source_id=r.source_record_key
+          AND ii.payload_hash=r.payload_hash
+          AND ib.received_at<=r.received_at
+      ))::int AS rejected_then_recovered_count,
+      count(DISTINCT COALESCE(NULLIF(r.raw_payload->'raw'->'data'->>'frame_key',''),r.id))
+        FILTER(WHERE r.raw_payload->'raw'->'data'->>'position_event' IN ('METER_RESET','METER_ROLLBACK'))::int AS meter_reset_count,
+      count(DISTINCT COALESCE(NULLIF(r.raw_payload->'raw'->'data'->>'frame_key',''),r.id))
+        FILTER(WHERE r.raw_payload->'raw'->'data'->>'position_event'='METER_RESET')::int AS meter_pure_reset_count,
+      count(DISTINCT COALESCE(NULLIF(r.raw_payload->'raw'->'data'->>'frame_key',''),r.id))
+        FILTER(WHERE r.raw_payload->'raw'->'data'->>'position_event'='METER_ROLLBACK')::int AS meter_rollback_count,
+      count(*) FILTER(WHERE r.raw_payload->'raw'->'data'->>'motion_state'='STATIONARY_REPEAT' AND COALESCE(r.raw_payload->'raw'->'data'->>'meter_state','')<>'UNCONNECTED_ZERO')::int AS stationary_repeat_count,
+      count(DISTINCT r.position_m::text) FILTER(WHERE r.raw_payload->'raw'->'data'->>'motion_state'='STATIONARY_REPEAT' AND COALESCE(r.raw_payload->'raw'->'data'->>'meter_state','')<>'UNCONNECTED_ZERO' AND r.position_m IS NOT NULL)::int AS stationary_position_count,
+      bool_or(r.raw_payload->'raw'->'data'->>'meter_state'='UNCONNECTED_ZERO') AS unconnected_meter,
+      count(*) FILTER(WHERE r.position_m IS NULL AND r.raw_payload->'raw'->'data'->>'meter_state'='UNCONNECTED_ZERO')::int AS unconnected_null_position_count
+    FROM m04.measurement_record r
+    LEFT JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1
+    WHERE r.factory_id=$1 AND r.data_environment='SIMULATED' AND r.task_id=ANY($2::text[]) AND r.device_id=ANY($3::text[])
+    GROUP BY r.task_id`,
+   [actor.factory,taskIds,actor.devices,actor.id]
+  )).rows;
+  const totals={total:0,valid:0,invalid:0,passed:0,failed:0,unevaluated:0,quarantined:0,evidence_count:0,meter_reset_count:0,meter_pure_reset_count:0,meter_rollback_count:0,stationary_repeat_count:0,unconnected_meter:false,unconnected_null_position_count:0,rejected_then_recovered_count:0};
+  const by_task:Record<string,any>={};
+  for(const r of rows){
+   by_task[r.task_id]=r;
+   totals.total+=Number(r.total||0);
+   totals.valid+=Number(r.valid||0);
+   totals.invalid+=Number(r.invalid||0);
+   totals.passed+=Number(r.passed||0);
+   totals.failed+=Number(r.failed||0);
+   totals.unevaluated+=Number(r.unevaluated||0);
+   totals.quarantined+=Number(r.quarantined||0);
+   totals.evidence_count+=Number(r.evidence_count||0);
+   totals.rejected_then_recovered_count+=Number(r.rejected_then_recovered_count||0);
+   totals.meter_reset_count+=Number(r.meter_reset_count||0);
+   totals.meter_pure_reset_count+=Number(r.meter_pure_reset_count||0);
+   totals.meter_rollback_count+=Number(r.meter_rollback_count||0);
+   totals.stationary_repeat_count+=Number(r.stationary_repeat_count||0);
+   totals.unconnected_null_position_count+=Number(r.unconnected_null_position_count||0);
+   if(r.unconnected_meter)totals.unconnected_meter=true;
+  }
+  return {totals,by_task};
  }
  async detail(actor:Actor,id:string){const metricScope=actor.kind==='USER'?currentMetricScope():null;const r=await pool.query(`SELECT *,${timestamp('received_at')} AS received_at,${timestamp('sample_time')} AS sample_time FROM m04.measurement_record WHERE factory_id=$1 AND id=$2`,[actor.factory,id]);if(!r.rowCount)throw new ApiError(404,'RESOURCE_NOT_FOUND','记录不存在');const [v,e,q]=await Promise.all([pool.query('SELECT * FROM m04.measurement_value WHERE record_id=$1',[id]),pool.query('SELECT * FROM m04.measurement_evaluation WHERE record_id=$1 ORDER BY version',[id]),pool.query('SELECT * FROM m04.measurement_qualification WHERE record_id=$1 ORDER BY version',[id])]);if(metricScope&&v.rows[0]&&!metricScope.includes(v.rows[0].metric_code))throw new ApiError(404,'RESOURCE_NOT_FOUND','记录不存在');await hydrateMeasurementRows(actor.factory,r.rows);await hydrateEvidenceFlags(actor.factory,r.rows);if(r.rows[0].sample_storage==='INFLUXDB')v.rows[0].value=r.rows[0].value;const ovality_telemetry=v.rows[0]?.metric_code==='OVALITY'?extractOvalityTelemetry(r.rows[0].raw_payload):undefined;return {...r.rows[0],values:v.rows,evaluations:e.rows,qualifications:q.rows,...(ovality_telemetry?{ovality_telemetry}:{})};}
  async uploadEvidence(ctx:Context,parsed:ParsedEvidenceUpload){return storeDeviceEvidence(ctx,this.catalog,parsed);}
  async image(actor:Actor,recordId:string){return readMeasurementEvidenceImage(actor,recordId);}
  async batches(actor:Actor,limit:number,after:string){return (await pool.query('SELECT * FROM m04.ingestion_batch WHERE factory_id=$1 AND ($2=\'\' OR id::text>$2) ORDER BY id LIMIT $3',[actor.factory,after,limit])).rows;}
- async batch(actor:Actor,id:string){const r=await pool.query('SELECT * FROM m04.ingestion_batch WHERE factory_id=$1 AND id::text=$2',[actor.factory,id]);if(!r.rowCount)throw new ApiError(404,'RESOURCE_NOT_FOUND','批次不存在');return {...r.rows[0],items:(await pool.query('SELECT * FROM m04.ingestion_item WHERE batch_id=$1 ORDER BY input_index',[r.rows[0].id])).rows};}
+ async batch(actor:Actor,id:string){
+  const r=await pool.query('SELECT * FROM m04.ingestion_batch WHERE factory_id=$1 AND id::text=$2',[actor.factory,id]);
+  if(!r.rowCount)throw new ApiError(404,'RESOURCE_NOT_FOUND','批次不存在');
+  const rawItems=(await pool.query('SELECT * FROM m04.ingestion_item WHERE batch_id=$1 ORDER BY input_index',[r.rows[0].id])).rows;
+  const items=rawItems.map((it:any)=>({
+   ...it,
+   field_errors:Array.isArray(it.field_errors)?it.field_errors.filter((fe:any)=>!(fe&&typeof fe==='object'&&fe._meta===true)):it.field_errors,
+  }));
+  return {...r.rows[0],items};
+ }
 }

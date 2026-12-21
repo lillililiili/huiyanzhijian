@@ -1,0 +1,15 @@
+{
+  "entry": {
+    "spool": "A",
+    "quality": "FAIL",
+    "limit": 50
+  },
+  "same_on_return": {
+    "spool": "A",
+    "quality": "ALL",
+    "limit": 50
+  },
+  "source_id": "s2",
+  "reopened_id": "s2",
+  "empty_other": []
+}

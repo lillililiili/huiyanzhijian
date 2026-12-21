@@ -1,0 +1,46 @@
+{
+  "environment": "isolated",
+  "allowed": [
+    "web"
+  ],
+  "changes": [
+    {
+      "service": "api",
+      "from": "v1.0.0",
+      "to": "v1.0.1"
+    }
+  ],
+  "source": "v1.0.0",
+  "target": "v1.0.1",
+  "rollbackVersion": "v0.1.0",
+  "operator": "运维甲",
+  "approver": "负责人乙",
+  "backupVerified": true,
+  "before": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ],
+  "afterUpgrade": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ],
+  "afterRollback": [
+    {
+      "id": "REC-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "hash": "a7e6ff31-training-only"
+    }
+  ]
+}

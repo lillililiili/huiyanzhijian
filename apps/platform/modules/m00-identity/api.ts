@@ -44,7 +44,7 @@ export class IdentityApi{
   return {kind:'USER',id:r.rows[0].user_id,factory,permissions:[...new Set<string>(roles.rows.filter(x=>x.factory_id===factory).flatMap(x=>x.permission_codes))],devices:[],environment:null,csrfHash:r.rows[0].csrf_hash,sessionHash:sha(token)};
  }
  async device(token:string):Promise<Actor>{const r=await pool.query('SELECT * FROM m00.access_credential WHERE token_hash=$1 AND revoked_at IS NULL AND expires_at>now()',[sha(token)]);if(!r.rowCount)throw new ApiError(401,'AUTH_EXPIRED','设备凭据缺失、过期或已撤销');const c=r.rows[0];return {kind:'DEVICE',id:c.id,factory:c.factory_id,permissions:c.scopes,devices:c.device_ids,environment:c.data_environment};}
- async profile(actor:Actor){const r=await pool.query('SELECT login_name,display_name FROM m00.app_user WHERE id=$1',[actor.id]);return {id:actor.id,username:r.rows[0]?.login_name||actor.id,name:r.rows[0]?.display_name||actor.id,permissions:actor.permissions,factory_id:actor.factory};}
+ async profile(actor:Actor,db:Pick<PoolClient,'query'>=pool){const r=await db.query('SELECT login_name,display_name FROM m00.app_user WHERE id=$1',[actor.id]);return {id:actor.id,username:r.rows[0]?.login_name||actor.id,name:r.rows[0]?.display_name||actor.id,permissions:actor.permissions,factory_id:actor.factory};}
  async resolveActors(ids:Array<string|null|undefined>,db:Pick<PoolClient,'query'>=pool):Promise<Record<string,string>>{
   const unique=[...new Set(ids.map(x=>typeof x==='string'?x.trim():'').filter(Boolean))];
   const out:Record<string,string>={SYSTEM:'系统自动',U001:'质量管理员（admin）'};

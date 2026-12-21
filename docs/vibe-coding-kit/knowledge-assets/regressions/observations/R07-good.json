@@ -1,0 +1,39 @@
+{
+  "device": "TRAIN-EDGE",
+  "target": "LAB",
+  "site_signed": false,
+  "elapsed_s": 90,
+  "rates": {
+    "submitted": 4
+  },
+  "before": [
+    "s0"
+  ],
+  "during": [
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "end_stream": [
+    "s0",
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "local_ids": [
+    "s0",
+    "s1",
+    "s2",
+    "s3"
+  ],
+  "cursor": 4,
+  "gap_cursor": 1,
+  "evidence": "train-edge/readback-1",
+  "run_id": "EDGE-RUN-1",
+  "evidence_meta": {
+    "reference": "train-edge/readback-1",
+    "target": "LAB",
+    "entity": "TRAIN-EDGE",
+    "run_id": "EDGE-RUN-1"
+  }
+}

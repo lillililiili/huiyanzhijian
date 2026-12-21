@@ -56,6 +56,11 @@ export async function readWireGapTrend(actor:Actor,params:Record<string,string>,
  const {rows}=await db.query(`SELECT r.id,r.ingest_order::text,
   to_char(r.sample_time AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sample_time,
   ${timestamp('received_at')} AS received_at,r.receipt_status,r.data_status,
+  r.position_m::text AS position_m,
+  r.raw_payload->'raw'->'data'->>'frame_key' AS frame_key,
+  r.raw_payload->'raw'->'data'->>'motion_state' AS motion_state,
+  r.raw_payload->'raw'->'data'->>'position_event' AS position_event,
+  r.raw_payload->'raw'->'data'->>'meter_state' AS meter_state,
   p.numeric_value::text AS value,p.record_id IS NULL AS missing_projection,
   v.unit,e.quality_result,e.reason_code AS evaluation_reason
   FROM m04.measurement_record r

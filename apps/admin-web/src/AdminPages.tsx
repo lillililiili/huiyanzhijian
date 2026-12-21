@@ -54,6 +54,13 @@ type Result = {
   source?: string;
   expired?: boolean;
   available?: { earliest: string; latest: string };
+  anomaly_summary?: {
+    anomaly_batches: number;
+    quarantined_total: number;
+    rejected_total: number;
+    recovered_total: number;
+    pending_retry_total: number;
+  };
 };
 
 const format = (v: any) => JSON.stringify(v, null, 2);
@@ -441,7 +448,9 @@ function BatchReceiptDialog({
                       ? 'neutral'
                       : r.receipt_status === 'QUARANTINED'
                         ? 'warn'
-                        : 'danger';
+                        : r.recovered_later
+                          ? 'info'
+                          : 'danger';
                 const taskCell = r.task_code ? (
                   <>
                     <strong>任务 {r.task_code}</strong>
@@ -463,14 +472,19 @@ function BatchReceiptDialog({
                 ) : (
                   r.device_id || <span className="muted">未识别设备</span>
                 );
-                const reasonCell = r.error_code && r.error_code !== 'NONE'
+                const baseReason = r.error_code && r.error_code !== 'NONE'
                   ? ingestionReasonLabel(r.error_code)
                   : receiptStatusHints[r.receipt_status] || '原因待核实';
+                const reasonCell = r.recovered_later
+                  ? `${baseReason}（恢复后已自动补传）`
+                  : r.retryable && r.receipt_status === 'REJECTED'
+                    ? `${baseReason}（等待恢复后自动重传）`
+                    : baseReason;
                 return [
                   `第 ${Number(r.input_index) + 1} 条`,
                   <span title={receiptStatusHints[r.receipt_status] || ''}>
                     <Badge tone={statusTone}>
-                      {receiptStatusNames[r.receipt_status] || '状态待核实'}
+                      {r.recovered_later ? '暂拒后已补传' : r.retryable && r.receipt_status === 'REJECTED' ? '暂拒待重传' : receiptStatusNames[r.receipt_status] || '状态待核实'}
                     </Badge>
                   </span>,
                   taskCell,
@@ -478,6 +492,8 @@ function BatchReceiptDialog({
                   reasonCell,
                   r.stored_id ? (
                     <ShortIdCopy value={r.stored_id} />
+                  ) : r.recovered_stored_id ? (
+                    <ShortIdCopy value={r.recovered_stored_id} />
                   ) : (
                     <span className="muted">未入库</span>
                   ),
@@ -1014,7 +1030,8 @@ export function AdminEvents({ api, user, params }: Props) {
       : ['resource_id', 'request_id'];
   const allFields = [...primaryFields, ...advancedFields];
 
-  const q = queryFrom(params, [...allFields, 'page', 'limit'], prefs.pageSize);
+  const q = queryFrom(params, [...allFields, ...(diag ? ['has_anomalies'] : []), 'page', 'limit'], prefs.pageSize);
+  const onlyAnomalyBatches = diag && params.get('has_anomalies') === 'true';
   const result = useRead<Result>(api, allowed ? `/admin/${mode}?${q}` : null, tick);
   const receipts = useRead<Result>(
     api,
@@ -1152,6 +1169,7 @@ export function AdminEvents({ api, user, params }: Props) {
               e.preventDefault();
               const next = new URLSearchParams();
               if (mode !== 'audits') next.set('view', mode);
+              if (onlyAnomalyBatches) next.set('has_anomalies', 'true');
               new FormData(e.currentTarget).forEach((v, k) => {
                 const raw = String(v).trim();
                 if (!raw) return;
@@ -1200,7 +1218,7 @@ export function AdminEvents({ api, user, params }: Props) {
             <div className="filter-actions">
               <button className="btn primary">查询</button>
               <Button
-                disabled={!allFields.some(k => Boolean(params.get(k))) && !params.get('limit')}
+                disabled={!allFields.some(k => Boolean(params.get(k))) && !params.get('limit') && !onlyAnomalyBatches}
                 onClick={() => navigate(mode === 'audits' ? 'audit' : `audit?view=${mode}`)}
               >
                 重置
@@ -1234,6 +1252,35 @@ export function AdminEvents({ api, user, params }: Props) {
             </Note>
           )}
           <Feedback error={result.error} loading={!result.value && !result.error} />
+
+          {result.value && diag && (result.value.anomaly_summary?.anomaly_batches || 0) > 0 && (() => {
+            const s = result.value!.anomaly_summary!;
+            const parts: string[] = [];
+            if (s.quarantined_total > 0) parts.push(`异常隔离 ${s.quarantined_total} 条`);
+            if (s.rejected_total > 0) {
+              const recNotes: string[] = [];
+              if (s.recovered_total > 0) recNotes.push(`${s.recovered_total} 条已在恢复后自动补传`);
+              if (s.pending_retry_total > 0) recNotes.push(`${s.pending_retry_total} 条等待恢复重传`);
+              parts.push(`暂拒/拒收 ${s.rejected_total} 条${recNotes.length ? `（${recNotes.join('，')}）` : ''}`);
+            }
+            return (
+              <div className="admin-anomaly-banner" role="status">
+                <span>当前查询范围有 {s.anomaly_batches} 批存在隔离或暂拒记录：{parts.join('，')}。</span>
+                <Button
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    next.set('view', 'diagnostics');
+                    next.delete('page');
+                    if (onlyAnomalyBatches) next.delete('has_anomalies');
+                    else next.set('has_anomalies', 'true');
+                    navigate('audit?' + next.toString());
+                  }}
+                >
+                  {onlyAnomalyBatches ? '显示全部批次' : '仅看异常批次'}
+                </Button>
+              </div>
+            );
+          })()}
 
           {result.value && (
             <Panel
@@ -1305,8 +1352,9 @@ export function AdminEvents({ api, user, params }: Props) {
                             </Badge>,
                             `共 ${r.total} 条 · 入库 ${r.stored} · 重复 ${r.duplicate}`,
                             (r.quarantined || 0) + (r.rejected || 0) > 0 ? (
-                              <Badge tone="danger">
+                              <Badge tone={(r.quarantined || 0) === 0 && (r.recovered_rejected || 0) === (r.rejected || 0) && (r.rejected || 0) > 0 ? 'info' : 'danger'}>
                                 隔离 {r.quarantined} · 拒收 {r.rejected}
+                                {(r.recovered_rejected || 0) > 0 ? `（已补传 ${r.recovered_rejected}）` : ''}
                               </Badge>
                             ) : (
                               <span className="muted">无异常</span>
