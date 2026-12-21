@@ -249,3 +249,97 @@ describe("TASKNO03 补传数据只用一个说法", () => {
     expect(host.textContent).not.toContain("补传");
   });
 });
+
+describe("TASKNO03 任务单报下面不留别的报告的数字", () => {
+  const user: Person = { id: "u1", username: "quality", name: "质量员", factory_id: "F1", permissions: ["data:read", "reports:read", "reports:write"] };
+  const daily = { ...base, totals: totals(41, 5), scope: { ...base.scope, kind: "DAILY", line_id: "", label: "2026-12-20" } } as unknown as Snapshot;
+  const type = async (input: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const kindTab = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".rp-tabs button")].find(b => b.textContent === label)!;
+  const lineInput = () => host.querySelector<HTMLInputElement>('input[aria-label="任务单号"]')!;
+  const queryButton = () => [...host.querySelectorAll("button")].find(b => b.textContent === "查询统计")!;
+  const click = async (b: HTMLButtonElement) => { await act(async () => { b.click(); }); await act(async () => {}); };
+  /** 打开报告页：先自动出当天日报（46 条），再点“任务单报”。 */
+  async function openTaskTabAfterDaily() {
+    const api = new ApiClient();
+    const request = vi.spyOn(api, "request").mockImplementation(async (path, body) => {
+      if (path === "/reporting/preview") {
+        const scope = body as { kind: string; line_id?: string };
+        if (scope.kind !== "TASK_ORDER") return { ...daily, scope: { ...daily.scope, ...scope } };
+        if (scope.line_id === "NO-SUCH-001") throw Error("未找到该任务单号的检测任务");
+        return { ...base, scope: { ...base.scope, ...scope } };
+      }
+      if (path.startsWith("/reporting/reports?")) return { items: [], total: 0 };
+      throw Error(path);
+    });
+    await act(async () => root.render(<ReportingReports api={api} user={user} data={emptyWorkspace} params={new URLSearchParams("")} />));
+    await act(async () => {});
+    expect(host.querySelector(".rp-kpis")).not.toBeNull();
+    expect(host.textContent).toContain("共 46 条记录");
+    await click(kindTab("任务单报"));
+    return { previews: () => request.mock.calls.filter(([p]) => p === "/reporting/preview") };
+  }
+
+  it("看过日报再点任务单报、还没填任务单号：日报的数字不留在页面上，只提示请填写任务单号", async () => {
+    const { previews } = await openTaskTabAfterDaily();
+    expect(host.querySelector(".rp-kpis")).toBeNull();
+    expect(host.textContent).not.toContain("共 46 条记录");
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["请填写任务单号。"]);
+    expect(queryButton().disabled).toBe(true);
+    expect(previews()).toHaveLength(1);
+  });
+
+  it("填了任务单号还没查：仍不显示日报的数字，提示点查询统计；查完显示这个任务单的结果", async () => {
+    const { previews } = await openTaskTabAfterDaily();
+    await type(lineInput(), "R5-B-001");
+    expect(host.querySelector(".rp-kpis")).toBeNull();
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["范围已改，请点“查询统计”。"]);
+    expect(queryButton().disabled).toBe(false);
+    await click(queryButton());
+    expect(previews()).toHaveLength(2);
+    expect(host.querySelector(".rp-conclusion p")?.textContent).toBe("共 8 条记录（1 个任务单）。全部符合。");
+    expect(host.querySelectorAll(".rp-notice")).toHaveLength(0);
+  });
+
+  it("看完任务单报把任务单号清空：结果收起，只提示请填写任务单号；改成别的任务单号时沿用原来的提示", async () => {
+    await openTaskTabAfterDaily();
+    await type(lineInput(), "R5-B-001");
+    await click(queryButton());
+    expect(host.querySelector(".rp-kpis")).not.toBeNull();
+    await type(lineInput(), "");
+    expect(host.querySelector(".rp-kpis")).toBeNull();
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["请填写任务单号。"]);
+    await type(lineInput(), "R5-B-002");
+    expect(host.querySelector(".rp-kpis")).not.toBeNull();
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["范围已改，请点“查询统计”。"]);
+  });
+
+  it("任务单号超过 128 个字时同样不留日报的数字", async () => {
+    await openTaskTabAfterDaily();
+    await type(lineInput(), "R5-LONG-" + "9".repeat(121));
+    expect(host.querySelector(".rp-kpis")).toBeNull();
+    expect(host.querySelector('.rp-controls [role="alert"]')?.textContent).toBe("任务单号最多 128 个字，现在 129 个，请核对。");
+    expect(host.querySelectorAll(".rp-notice")).toHaveLength(0);
+  });
+
+  it("从任务单报点回日报：日报的数字还在，照旧提示点查询统计", async () => {
+    await openTaskTabAfterDaily();
+    await click(kindTab("日报"));
+    expect(host.querySelector(".rp-kpis")).not.toBeNull();
+    expect(host.textContent).toContain("共 46 条记录");
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["范围已改，请点“查询统计”。"]);
+  });
+
+  it("查不到任务单号：只提示未找到，下面不再多一句“范围已改”；再改任务单号才提示", async () => {
+    await openTaskTabAfterDaily();
+    await type(lineInput(), "NO-SUCH-001");
+    await click(queryButton());
+    expect(host.querySelector(".rp-error")?.textContent).toBe("未找到该任务单号的检测任务");
+    expect(host.querySelector(".rp-kpis")).toBeNull();
+    expect(host.querySelectorAll(".rp-notice")).toHaveLength(0);
+    await type(lineInput(), "NO-SUCH-002");
+    expect([...host.querySelectorAll(".rp-notice")].map(p => p.textContent)).toEqual(["范围已改，请点“查询统计”。"]);
+  });
+});

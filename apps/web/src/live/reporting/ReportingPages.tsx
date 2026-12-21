@@ -227,6 +227,8 @@ export function ReportingReports({api,user,params}:Props){
     }catch(e){
       setError((e as Error).message);
       setSnapshot(null);
+      // TASKNO03：刚查过（没查到或出错），范围并没有再改，不再提示“范围已改，请点查询统计”。
+      setScopeDirty(false);
     }finally{
       setBusy(false);
     }
@@ -281,6 +283,12 @@ export function ReportingReports({api,user,params}:Props){
   }
 
   const subtitle='按任务单或周期统计，生成质量报告。';
+  // TASKNO03：“任务单报”下面只显示任务单报的结果。任务单号没填或超长（查不了）时，或页面上留的还是日报等周期报告的结果时，
+  // 都不显示，免得把别的报告的数字当成这个任务单的。
+  const taskTab=input.kind==='TASK_ORDER';
+  const noLineId=taskTab&&missingScope(input);
+  const cannotQuery=noLineId||lineIdTooLong(input);
+  const showResult=!(taskTab&&(cannotQuery||snapshot?.scope.kind!=='TASK_ORDER'));
   const archivePages=Math.max(1,Math.ceil(list.total/20));
   const hasLegacy=showLegacy||legacy.length>0;
 
@@ -313,14 +321,14 @@ export function ReportingReports({api,user,params}:Props){
       {activeTab==='workbench'?(
         <>
           <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy}/>
-          {missingScope(input)&&!snapshot&&(
+          {(noLineId||(missingScope(input)&&!snapshot))&&(
             <p className="rp-notice">请填写任务单号。</p>
           )}
-          {/* 任务单号超长时输入框下已有提示，查询按钮也停用，不再叠一句“请点查询统计”。 */}
-          {scopeDirty&&!lineIdTooLong(input)&&(
+          {/* 任务单号没填或超长时查询按钮是停用的，不再叠一句“请点查询统计”（超长时输入框下另有提示）。 */}
+          {scopeDirty&&!cannotQuery&&(
             <p className="rp-notice">范围已改，请点“查询统计”。</p>
           )}
-          {snapshot&&liveSnapshot&&(
+          {snapshot&&liveSnapshot&&showResult&&(
             <>
               <Summary s={snapshot}/>
               <div className="rp-mode-bar">
