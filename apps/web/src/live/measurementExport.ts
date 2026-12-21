@@ -47,6 +47,7 @@ export async function buildMeasurementExport(
   const ids = new Set<string>(), cursors = new Set<string>();
   const invalid = () => new Error("记录不完整或查询范围已变化，请刷新查询后重试。");
   let page = first;
+  const exact = first.total != null && !first.total_capped;
   for (;;) {
     signal.throwIfAborted();
     if (page.as_of !== first.as_of || page.total !== first.total || page.scope?.scope_hash !== first.scope?.scope_hash) throw invalid();
@@ -57,7 +58,7 @@ export async function buildMeasurementExport(
     }).join("");
     // 大批量导出不保留原始响应，也不拼接整份 JSON 长字符串。
     parts.push(ids.size > 1000 ? new Blob([chunk]) : chunk);
-    progress("已读取 " + ids.size + (first.total == null ? "" : " / " + first.total) + " 条");
+    progress("已读取 " + ids.size + (exact ? " / " + first.total : "") + " 条");
     if (!page.has_more) break;
     if (!page.items.length || !page.next_cursor || cursors.has(page.next_cursor)) throw invalid();
     if (cursors.size) await pause(PAGE_INTERVAL_MS, signal);
@@ -65,7 +66,7 @@ export async function buildMeasurementExport(
     query.set("cursor", page.next_cursor);
     page = await requestPage(api, "/measurements?" + query, signal, progress);
   }
-  if (first.total != null && ids.size !== first.total) throw invalid();
+  if (exact && ids.size !== first.total) throw invalid();
   if (json) parts.push("]}");
   return ids.size > 1000 ? new Blob(parts) : parts.join("");
 }

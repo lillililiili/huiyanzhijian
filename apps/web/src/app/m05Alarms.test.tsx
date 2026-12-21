@@ -354,11 +354,34 @@ test('ALM04: handling inside drawer immediately syncs closed state and summary v
     drawer.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
 
-  expect(drawer.textContent).toContain('结案结果');
-  expect(drawer.textContent).toContain('现场已处理');
-  expect(drawer.textContent).toContain('停机调整铜丝');
-  expect(drawer.querySelectorAll('.timeline-item.is-occurred').length).toBe(2);
-  expect(drawer.querySelectorAll('.timeline-item.is-pending').length).toBe(0);
+  // FT01 (rose 2026-12-21): with nothing else to handle the drawer closes and the page says so.
+  expect(document.querySelector('.drawer.open, .drawer[open]')).toBeNull();
+  expect(container.textContent).toContain('已结案：现场已处理。列表里没有待处理的报警了。');
+});
+
+test('FT01: closing an alarm opens the next unhandled one in the list', async () => {
+  const p = setup();
+  const second = { ...sampleAlarm, id: 'ALR-TEST-002' };
+  let closed = false;
+  vi.spyOn(p.api, 'request').mockImplementation(async (path: string) => {
+    if (path.startsWith('/alarms?')) return { items: closed ? [{ ...sampleAlarm, handling_state: 'REVIEWED', disposition: 'FALSE_ALARM' }, second] : [sampleAlarm, second], has_more: false, next_cursor: null } as AlarmListResponse;
+    if (path === '/alarms/ALR-TEST-001') return sampleDetail;
+    if (path === '/alarms/ALR-TEST-002') return { ...sampleDetail, id: 'ALR-TEST-002' };
+    if (path === '/alarms/ALR-TEST-001:handle') { closed = true; return { id: 'ALR-TEST-001', handling_state: 'REVIEWED', disposition: 'FALSE_ALARM' }; }
+    if (path.startsWith('/measurements?')) return { items: [], total: 0, has_more: false, next_cursor: null };
+    return {} as any;
+  });
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => root.render(<AnomalyRecords {...p} />));
+  const first = Array.from(container.querySelectorAll<HTMLButtonElement>('tbody button')).find(b => b.textContent === '处理')!;
+  await act(async () => first.click());
+  const drawer = document.querySelector('.drawer')!;
+  await act(async () => { drawer.querySelector<HTMLInputElement>('input[name=disposition][value=FALSE_ALARM]')!.click(); });
+  await act(async () => { drawer.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  expect(container.textContent).toContain('已打开下一条');
+  expect(document.querySelector('.drawer')!.textContent).toContain('ALR-TEST-002');
 });
 
 test('WP4.2: user can switch to Tab 2 for raw measurement records', async () => {

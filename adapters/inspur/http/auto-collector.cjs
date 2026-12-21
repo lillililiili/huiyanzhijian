@@ -2,6 +2,7 @@
 // M08 automated time-window polling worker (ODM04).
 // Polls vendor HTTP endpoint without a pre-fixed lineId, auto-binds encountered lineIds via M02,
 // persists records durably in SQLite WAL outbox, and ingests into M04 with sliding watermark deduplication.
+const DEFAULT_IDLE_FINISH_MS=600000;
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll,unsafeRowSource}=require('./client.cjs');
@@ -1079,12 +1080,13 @@ class AutoCollector {
 
   const states=await this.drain({backgroundImages});
 
-  // Optional idle finish if configured (idleFinishMs > 0).
+  // FT01: a task ends after 10 minutes without new samples unless idleFinishMs says otherwise (0 turns it off).
   let idleFinishedTaskId=null;
-  if((c.idleFinishMs||0)>0&&enqueued===0){
+  const idleFinishMs=c.idleFinishMs??DEFAULT_IDLE_FINISH_MS;
+  if(idleFinishMs>0&&enqueued===0){
    const activeLineId=this.getMeta('active_line_id');
    const lastActivityMs=Number(this.getMeta('last_activity_ms')||'0');
-   if(activeLineId&&lastActivityMs>0&&nowMs-lastActivityMs>=c.idleFinishMs){
+   if(activeLineId&&lastActivityMs>0&&nowMs-lastActivityMs>=idleFinishMs){
     const activeRow=this.db.prepare('SELECT binding_json FROM line_binding WHERE line_id=?').get(activeLineId);
     let rawActive=null;
     if(activeRow?.binding_json){try{rawActive=JSON.parse(activeRow.binding_json);}catch{}}
@@ -1095,7 +1097,7 @@ class AutoCollector {
        connection_id:connectionId,
        expected_task_id:activeBinding.task_id,
        finished_at:new Date(Math.min(Date.now(),nowMs)).toISOString(),
-       reason:'ODM定时轮询超过空闲时长未见新测量数据，自动收尾',
+       reason:`设备 ${Math.max(1,Math.round(idleFinishMs/60000))} 分钟没有新数据，自动结束`,
       })
      );
      idleFinishedTaskId=fin.ended_task_id||null;

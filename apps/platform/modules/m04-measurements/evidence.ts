@@ -67,7 +67,7 @@ function safePathSegment(input: string): string {
   return cleaned;
 }
 
-function resolveInsideBase(baseDir: string, storageKey: string): string {
+export function resolveInsideBase(baseDir: string, storageKey: string): string {
   const normalizedBase = resolve(baseDir);
   const fullPath = resolve(normalizedBase, storageKey);
   const prefix = normalizedBase.endsWith(sep) ? normalizedBase : normalizedBase + sep;

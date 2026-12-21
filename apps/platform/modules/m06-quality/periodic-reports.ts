@@ -4,7 +4,7 @@ import {sha} from '../../infrastructure/canonical';
 import {ApiError,requireValue} from '../../infrastructure/errors';
 import {allow,IdentityApi,type Actor} from '../m00-identity/api';
 import {reportContext,taskOrderReportContext} from '../m02-tasks/reporting-api';
-import {reportMeasurements,reportFailedRecords,tasksWithSamplesInScope,countPostCaptureMeasurements} from '../m04-measurements/reporting-api';
+import {reportMeasurements,reportFailedRecords,tasksWithSamplesInScope,countPostCaptureMeasurements,reportTaskIds} from '../m04-measurements/reporting-api';
 import {alarmDispositionByRecord} from '../m05-alarms/reporting-api';
 import {reportScope,reportPresentation} from './report-scope';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
@@ -25,7 +25,9 @@ export class PeriodicReports {
  private async collect(db:PoolClient,actor:Actor,input:any){
   const scope=reportScope(input),presentation=reportPresentation(input.presentation);
   const whole=scope.kind==='WORK_ORDER'||scope.kind==='TASK_ORDER';
-  const context:any=scope.kind==='TASK_ORDER'?await taskOrderReportContext(db,actor.factory,(scope as any).line_id,scope.environment):await reportContext(db,actor.factory,scope.order_id,scope.environment);
+  // FT01: a periodic report reads its task list from the per-minute summary instead of scanning every task.
+  const periodTasks=!whole&&scope.from&&scope.to?await reportTaskIds(db,actor.factory,{from:scope.from,to:scope.to}):undefined;
+  const context:any=scope.kind==='TASK_ORDER'?await taskOrderReportContext(db,actor.factory,(scope as any).line_id,scope.environment):await reportContext(db,actor.factory,scope.order_id,scope.environment,periodTasks);
   if(whole){
    this.assertSimActorDeviceScope(actor,Array.isArray(context.all_task_scopes)?context.all_task_scopes:context.tasks);
   }
@@ -126,7 +128,8 @@ export class PeriodicReports {
      try{ctxNow=await taskOrderReportContext(db,actor.factory,sc.line_id,sc.environment||'');}
      catch(err:any){if(err?.status!==404)throw err;}
     }else if(sc&&typeof sc.order_id==='string'){
-     try{ctxNow=await reportContext(db,actor.factory,sc.order_id,sc.environment||'');}
+     const detailPeriodTasks=!whole&&sc.from&&sc.to?await reportTaskIds(db,actor.factory,{from:sc.from,to:sc.to}):undefined;
+     try{ctxNow=await reportContext(db,actor.factory,sc.order_id,sc.environment||'',detailPeriodTasks);}
      catch(err:any){if(err?.status!==404)throw err;}
     }
     const rawCtxTasks=Array.isArray(ctxNow?.tasks)?ctxNow.tasks:[];
