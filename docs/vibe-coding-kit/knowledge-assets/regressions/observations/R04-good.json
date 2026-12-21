@@ -1,0 +1,28 @@
+{
+  "binding_start": 100,
+  "window_start": 110,
+  "window_end": 140,
+  "observations": [
+    [
+      120,
+      "STORED",
+      "T"
+    ],
+    [
+      130,
+      "STORED",
+      "T"
+    ],
+    [
+      139,
+      "STORED",
+      "T"
+    ],
+    [
+      95,
+      "QUARANTINED",
+      null
+    ]
+  ],
+  "expected_task": "T"
+}

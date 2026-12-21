@@ -1,0 +1,18 @@
+{
+  "old_rule": "R1",
+  "selection": [
+    "R2"
+  ],
+  "retired": "R1",
+  "frozen_task_rule": "R1",
+  "new_task_rule": "R1",
+  "source_spec": "S1",
+  "current_eligible": [
+    "S1"
+  ],
+  "audit_objects": [
+    "S1",
+    "R2"
+  ],
+  "viewer_writes": 0
+}

@@ -48,20 +48,39 @@ export function LiveApp() {
   const [error, setError] = useState("");
   const [settingsTick,setSettingsTick]=useState(0);
   const [clockNow, setClockNow] = useState(() => labelSecond(new Date().toISOString()));
-  const [pendingAlarmIds, setPendingAlarmIds] = useState<{ id: string }[]>([]);
+  const [openAlarmCount, setOpenAlarmCount] = useState(0);
+  const alarmCountSeq = useRef(0);
   const settings=useRead<any>(api,user?'/admin/settings':null,settingsTick+':'+user?.id);
   useEffect(()=>{const changed=()=>setSettingsTick(n=>n+1);window.addEventListener('huiyan-settings-changed',changed);return()=>window.removeEventListener('huiyan-settings-changed',changed);},[]);
   useEffect(()=>{if(!user)return;return startVisiblePolling(()=>setClockNow(labelSecond(new Date().toISOString())),1000);},[user]);
   useEffect(()=>{
-    if(!user||!user.permissions.includes("alarms:read")&&!user.permissions.includes("data:read"))return;
+    if(!user||!user.permissions.includes("alarms:read")||!user.permissions.includes("data:read")){
+      alarmCountSeq.current++;
+      setOpenAlarmCount(0);
+      return;
+    }
     let alive=true;
-    const fetchPending=()=>{void api.request<{items?:{id:string;metric_code:string}[]}>("/alarms?handling_state=PENDING&limit=50").then(res=>{if(alive&&Array.isArray(res?.items))setPendingAlarmIds(res.items.filter(a=>isMetricEnabled(a.metric_code)).map(a=>({id:a.id})));}).catch(()=>{});};
-    fetchPending();
-    return startVisiblePolling(fetchPending,15000);
-  },[api,user,parsed.raw]);
+    const fetchOpenCount=()=>{
+      const seq=++alarmCountSeq.current;
+      void api.request<{items?:{id:string;metric_code:string;handling_state?:string}[];summary?:{open?:number}}>("/alarms?limit=1")
+        .then(res=>{
+          if(!alive||seq!==alarmCountSeq.current)return;
+          if(typeof res?.summary?.open==="number"){
+            setOpenAlarmCount(res.summary.open);
+          }else if(Array.isArray(res?.items)){
+            setOpenAlarmCount(res.items.filter(a=>isMetricEnabled(a.metric_code)&&a.handling_state!=="REVIEWED").length);
+          }
+        })
+        .catch(()=>{});
+    };
+    fetchOpenCount();
+    window.addEventListener("huiyan-alarms-changed",fetchOpenCount);
+    const stop=startVisiblePolling(fetchOpenCount,15000);
+    return()=>{alive=false;window.removeEventListener("huiyan-alarms-changed",fetchOpenCount);stop();};
+  },[api,user?.id,user?.factory_id,user?.permissions.join(","),parsed.raw]);
   const generation = useRef(0), loading = useRef(false);
   const target = useRef(parsed.route === "login" ? "monitor" : parsed.raw);
-  const clear = useCallback(() => { generation.current++; setUser(null); setData(emptyWorkspace); setWorkspaceStatus("loading"); api.csrf = ""; }, [api]);
+  const clear = useCallback(() => { generation.current++; alarmCountSeq.current++; setOpenAlarmCount(0); setUser(null); setData(emptyWorkspace); setWorkspaceStatus("loading"); api.csrf = ""; }, [api]);
   api.onExpired = clear;
   useSessionWatch(api,Boolean(user),()=>{});
   const isMonitor=parsed.route==="monitor"||parsed.route==="dashboard";
@@ -104,7 +123,7 @@ export function LiveApp() {
     generation.current++; api.csrf = result.csrf_token; setUser(result.user); setError(""); navigate(target.current);
   }} />{error && <Note>{error}</Note>}<ToastViewport /></>;
   const session = { ...user, role: user.permissions.includes("audit:read") ? "admin" as const : user.permissions.includes("task:write") ? "quality" as const : "viewer" as const };
-  return <><AppShell application="business" session={session} state={{ alarms: pendingAlarmIds as any, settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", organization: settings.value?.platform?.organization_name||undefined, demoTime: clockNow } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={true} onLogout={async () => {
+  return <><AppShell application="business" session={session} state={{ settings: { platformName: settings.value?.platform?.platform_name||"线缆质量管控平台", organization: settings.value?.platform?.organization_name||undefined, demoTime: clockNow } }} parsed={parsed} connectionLabel={error?"平台刷新失败 · 显示上次数据":connection} alarmsAvailable={true} openAlarmCount={openAlarmCount} onLogout={async () => {
     try { await api.request("/auth/logout", {}); clear(); navigate("login"); }
     catch (e) { setError(e instanceof Error ? e.message : "退出失败，请重试"); }
   }}>

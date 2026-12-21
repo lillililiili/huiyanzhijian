@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Idempotent provisioning script for customer MES / SCADA external read-only PostgreSQL role.
+ * Idempotent provisioning script for customer Ecode / MES / SCADA external read-only PostgreSQL role.
  * Grants SELECT ONLY on `ext_read.v_wire_gap_measurements` and `ext_read.v_wire_gap_tasks`.
- * Zero access to internal schemas (m00..m09, ops) and zero write capabilities.
+ * - Never re-executes older migration 022 (preserving 031+ view definitions).
+ * - Never grants access to `ext_read.incoming_dispatch_order` or internal schemas (m00..m09, ops).
+ * - Outputs a pure read-only single-account JSON file (never mixing writable credentials in the same file).
  *
  * Usage:
- *   MIGRATION_DATABASE_URL=postgres://... node scripts/provision-external-readonly.mjs [--password <pwd>]
+ *   MIGRATION_DATABASE_URL=postgres://... node scripts/provision-external-readonly.mjs [--password <pwd>] [--with-dispatch-sync]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,7 +31,9 @@ async function main() {
   const parsedUrl = new URL(adminUrl);
   const dbName = parsedUrl.pathname.replace(/^\//, '');
   const roleName = argVal('--role') || 'hy_external_reader';
-  const outFile = argVal('--out') || path.resolve('../../runtime/b1/external-readonly-access.json');
+  const withDispatchSync = process.argv.includes('--with-dispatch-sync');
+  const outFile = argVal('--out') || path.resolve(import.meta.dirname, '../../../runtime/b1/external-readonly-access.json');
+  const dispatchOutFile = argVal('--dispatch-out') || path.resolve(path.dirname(outFile), 'external-dispatch-sync-access.json');
 
   let password = argVal('--password');
   if (!password && fs.existsSync(outFile)) {
@@ -38,19 +42,54 @@ async function main() {
     } catch {}
   }
   if (!password) {
-    password = 'HY_Read_' + randomBytes(9).toString('base64url');
+    password = 'HY_Read_' + randomBytes(12).toString('base64url');
   }
 
   if (!/^[a-z_][a-z0-9_]{2,60}$/.test(roleName) || !/^[a-zA-Z0-9_]{1,63}$/.test(dbName)) {
     throw new Error('Unsafe role or database identifier');
   }
+  if (roleName === 'hy_external_dispatch') {
+    throw new Error('Read-only role name must be distinct from writable dispatch sync role hy_external_dispatch');
+  }
+  if (path.resolve(outFile) === path.resolve(dispatchOutFile)) {
+    throw new Error('--out and --dispatch-out paths must be distinct to prevent overwriting read-only credentials');
+  }
 
   const pool = new Pool({ connectionString: adminUrl });
   try {
-    // Ensure 022 idempotent view definitions exist before granting permissions
-    const viewSqlPath = path.resolve(import.meta.dirname, '../db/migrations/022_external_readonly_views_and_model.sql');
-    if (fs.existsSync(viewSqlPath)) {
-      await pool.query(fs.readFileSync(viewSqlPath, 'utf8'));
+    const migCheck = await pool.query(
+      `SELECT 1
+       FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = 'hy_schema_migration'`
+    );
+    if (!migCheck.rowCount) {
+      throw new Error('Missing public.hy_schema_migration. Run database migrations through 031_ext_read_wire_gap_hardening.sql first.');
+    }
+    const ver031 = await pool.query(
+      `SELECT 1 FROM public.hy_schema_migration WHERE version = '031_ext_read_wire_gap_hardening.sql'`
+    );
+    if (!ver031.rowCount) {
+      throw new Error('Migration 031_ext_read_wire_gap_hardening.sql is not applied yet. Refusing to provision unhardened 022 views.');
+    }
+    const colCheck = await pool.query(
+      `SELECT table_name::text AS table_name, array_agg(column_name::text ORDER BY ordinal_position) AS cols
+       FROM information_schema.columns
+       WHERE table_schema = 'ext_read'
+         AND table_name IN ('v_wire_gap_measurements', 'v_wire_gap_tasks')
+       GROUP BY table_name`
+    );
+    const colMap = new Map(colCheck.rows.map(r => [r.table_name, r.cols]));
+    const mCols = colMap.get('v_wire_gap_measurements') || [];
+    const tCols = colMap.get('v_wire_gap_tasks') || [];
+    if (
+      mCols.length !== 30 ||
+      !mCols.includes('has_archived_image') ||
+      !mCols.includes('alarm_conclusion_cn') ||
+      tCols.length !== 28 ||
+      !tCols.includes('round_no') ||
+      !tCols.includes('false_alarm_samples')
+    ) {
+      throw new Error('ext_read views do not match expected hardened 031 column contract (30/28 columns).');
     }
 
     const escapedPwd = password.replaceAll("'", "''");
@@ -71,39 +110,9 @@ async function main() {
         await pool.query(`REVOKE ALL ON SCHEMA ${internalSchema} FROM ${roleName}`);
       }
     }
+    await pool.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ext_read FROM ${roleName}`);
     await pool.query(`GRANT USAGE ON SCHEMA ext_read TO ${roleName}`);
-    await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks, ext_read.incoming_dispatch_order TO ${roleName}`);
-
-    // Also provision optional dispatch-sync account (can write ONLY ext_read.incoming_dispatch_order + read ext_read views)
-    const syncRole = 'hy_external_dispatch';
-    let syncPassword = null;
-    if (fs.existsSync(outFile)) {
-      try {
-        syncPassword = JSON.parse(fs.readFileSync(outFile, 'utf8')).dispatch_sync_account?.password;
-      } catch {}
-    }
-    if (!syncPassword) {
-      syncPassword = 'HY_Sync_' + randomBytes(9).toString('base64url');
-    }
-    const escapedSyncPwd = syncPassword.replaceAll("'", "''");
-    const syncExists = await pool.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [syncRole]);
-    if (!syncExists.rowCount) {
-      await pool.query(`CREATE ROLE ${syncRole} LOGIN PASSWORD '${escapedSyncPwd}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
-    } else {
-      await pool.query(`ALTER ROLE ${syncRole} WITH LOGIN PASSWORD '${escapedSyncPwd}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
-    }
-    await pool.query(`ALTER ROLE ${syncRole} SET timezone = 'Asia/Shanghai'`);
-    await pool.query(`GRANT CONNECT ON DATABASE ${dbName} TO ${syncRole}`);
-    await pool.query(`REVOKE ALL ON SCHEMA public FROM ${syncRole}`);
-    for (const internalSchema of ['m00', 'm01', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07', 'm09', 'ops']) {
-      const hasSchema = await pool.query('SELECT 1 FROM information_schema.schemata WHERE schema_name = $1', [internalSchema]);
-      if (hasSchema.rowCount) {
-        await pool.query(`REVOKE ALL ON SCHEMA ${internalSchema} FROM ${syncRole}`);
-      }
-    }
-    await pool.query(`GRANT USAGE ON SCHEMA ext_read TO ${syncRole}`);
-    await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks TO ${syncRole}`);
-    await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ext_read.incoming_dispatch_order TO ${syncRole}`);
+    await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks TO ${roleName}`);
 
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     const summary = {
@@ -114,31 +123,88 @@ async function main() {
       username: roleName,
       password,
       readonly_views: ['ext_read.v_wire_gap_measurements', 'ext_read.v_wire_gap_tasks'],
-      dispatch_sync_account: {
-        username: syncRole,
-        password: syncPassword,
-        writable_table: 'ext_read.incoming_dispatch_order',
-      },
       updated_at: new Date().toISOString(),
     };
     fs.writeFileSync(outFile, JSON.stringify(summary, null, 2), 'utf8');
 
-    // Verify least-privilege behavior using an actual connection as hy_external_reader
+    if (withDispatchSync) {
+      const syncRole = 'hy_external_dispatch';
+      let syncPassword = null;
+      if (fs.existsSync(dispatchOutFile)) {
+        try {
+          syncPassword = JSON.parse(fs.readFileSync(dispatchOutFile, 'utf8')).password;
+        } catch {}
+      }
+      if (!syncPassword) {
+        syncPassword = 'HY_Sync_' + randomBytes(12).toString('base64url');
+      }
+      const escapedSyncPwd = syncPassword.replaceAll("'", "''");
+      const syncExists = await pool.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [syncRole]);
+      if (!syncExists.rowCount) {
+        await pool.query(`CREATE ROLE ${syncRole} LOGIN PASSWORD '${escapedSyncPwd}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+      } else {
+        await pool.query(`ALTER ROLE ${syncRole} WITH LOGIN PASSWORD '${escapedSyncPwd}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`);
+      }
+      await pool.query(`ALTER ROLE ${syncRole} SET timezone = 'Asia/Shanghai'`);
+      await pool.query(`GRANT CONNECT ON DATABASE ${dbName} TO ${syncRole}`);
+      await pool.query(`REVOKE ALL ON SCHEMA public FROM ${syncRole}`);
+      for (const internalSchema of ['m00', 'm01', 'm02', 'm03', 'm04', 'm05', 'm06', 'm07', 'm09', 'ops']) {
+        const hasSchema = await pool.query('SELECT 1 FROM information_schema.schemata WHERE schema_name = $1', [internalSchema]);
+        if (hasSchema.rowCount) {
+          await pool.query(`REVOKE ALL ON SCHEMA ${internalSchema} FROM ${syncRole}`);
+        }
+      }
+      await pool.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ext_read FROM ${syncRole}`);
+      await pool.query(`GRANT USAGE ON SCHEMA ext_read TO ${syncRole}`);
+      await pool.query(`GRANT SELECT ON ext_read.v_wire_gap_measurements, ext_read.v_wire_gap_tasks TO ${syncRole}`);
+      await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ext_read.incoming_dispatch_order TO ${syncRole}`);
+      fs.writeFileSync(
+        dispatchOutFile,
+        JSON.stringify(
+          {
+            database_type: 'PostgreSQL',
+            host: parsedUrl.hostname,
+            port: Number(parsedUrl.port || 5432),
+            database: dbName,
+            username: syncRole,
+            password: syncPassword,
+            writable_table: 'ext_read.incoming_dispatch_order',
+            updated_at: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } else {
+      // Ensure any previously provisioned writable dispatch role cannot stay active without explicit --with-dispatch-sync
+      const legacySyncExists = await pool.query(`SELECT 1 FROM pg_roles WHERE rolname = 'hy_external_dispatch'`);
+      if (legacySyncExists.rowCount) {
+        await pool.query(`ALTER ROLE hy_external_dispatch WITH NOLOGIN`);
+      }
+      if (fs.existsSync(dispatchOutFile)) {
+        fs.rmSync(dispatchOutFile, { force: true });
+      }
+    }
+
+    // Verify strict least-privilege behavior using an actual connection as hy_external_reader
     const readerUrl = new URL(adminUrl);
     readerUrl.username = roleName;
     readerUrl.password = password;
     const readerPool = new Pool({ connectionString: readerUrl.toString() });
     try {
-      const mCount = await readerPool.query('SELECT count(*)::int AS n FROM ext_read.v_wire_gap_measurements');
-      const tCount = await readerPool.query('SELECT count(*)::int AS n FROM ext_read.v_wire_gap_tasks');
-      let internalBlocked = false;
-      try {
-        await readerPool.query('SELECT count(*) FROM m00.app_user');
-      } catch {
-        internalBlocked = true;
-      }
-      if (!internalBlocked) {
-        throw new Error('Security check failed: external reader was able to access m00.app_user');
+      const mSample = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_measurements ORDER BY ingest_order DESC LIMIT 5');
+      const tSample = await readerPool.query('SELECT * FROM ext_read.v_wire_gap_tasks LIMIT 5');
+      for (const forbidden of ['m00.app_user', 'm02.inspection_task', 'm04.measurement_record', 'ext_read.incoming_dispatch_order']) {
+        let blocked = false;
+        try {
+          await readerPool.query(`SELECT 1 FROM ${forbidden} LIMIT 1`);
+        } catch {
+          blocked = true;
+        }
+        if (!blocked) {
+          throw new Error(`Security check failed: external reader was able to access ${forbidden}`);
+        }
       }
       console.log(
         JSON.stringify({
@@ -146,9 +212,12 @@ async function main() {
           role: roleName,
           database: dbName,
           credentials_file: outFile,
-          verified_measurement_rows: mCount.rows[0].n,
-          verified_task_rows: tCount.rows[0].n,
-          internal_tables_blocked: true,
+          dispatch_sync_provisioned: withDispatchSync,
+          verified_views: {
+            'ext_read.v_wire_gap_measurements_sampled': mSample.rowCount,
+            'ext_read.v_wire_gap_tasks_sampled': tSample.rowCount,
+          },
+          internal_and_dispatch_tables_blocked: true,
         })
       );
     } finally {
@@ -159,7 +228,7 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exitCode = 1;
+main().catch(err => {
+  console.error(err.message || err);
+  process.exit(1);
 });

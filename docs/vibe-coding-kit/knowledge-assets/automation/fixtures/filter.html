@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>筛选回归训练样页</title>
+<style>body{font:16px sans-serif;margin:24px}select{width:88px}button,select{margin:4px}</style>
+<h1>检测记录</h1><button id="toggle">展开筛选</button><section id="filters" hidden><select id="state"><option value="all">全部</option><option value="fail">超限</option></select><button id="apply">查询</button></section>
+<p id="row">全部记录</p><button id="next">下一页</button><button id="back">返回</button>
+<script>
+const find=id=>document.getElementById(id);
+location.hash='history';
+find('toggle').onclick=()=>find('filters').hidden=false;
+find('apply').onclick=()=>find('row').textContent=find('state').value==='fail'?'超限记录 01':'全部记录';
+find('next').onclick=()=>location.hash='detail';
+find('back').onclick=()=>location.hash='history';
+</script></html>

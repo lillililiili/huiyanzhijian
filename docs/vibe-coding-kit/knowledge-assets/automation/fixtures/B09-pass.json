@@ -1,0 +1,20 @@
+{
+  "revision": "v1.0.0",
+  "topic": "TOP-01",
+  "model": "MOD-01",
+  "stage": "软件",
+  "library": [
+    {
+      "approved": true,
+      "revision": "v1.0.0",
+      "topic": "TOP-01",
+      "model": "MOD-01",
+      "stage": "软件",
+      "answer": "检查平台就绪响应里的 database 和 ovality_timeseries。把真机现场验证另列一项。",
+      "exercise": "说出健康端点中要读的两个字段，再指出谁提供现场证据。",
+      "ref": "EV-OPS-01",
+      "source": "docs/OPERATIONS.md",
+      "line": 13
+    }
+  ]
+}

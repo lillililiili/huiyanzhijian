@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>慧眼智检 · 开发进度与设备联调评估</title>
+<style>
+:root{--ink:#17334c;--muted:#526b7d;--blue:#1263df;--blue-soft:#eaf2ff;--teal:#087f72;--teal-soft:#e8f6f2;--amber:#965408;--amber-soft:#fff5e4;--paper:#fff;--ground:#f2f6fa;--line:#dbe5ee;--radius:16px}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:90px}
+body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.75 "Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif}
+button,input,select{font:inherit}
+button,a,summary,input,select{-webkit-tap-highlight-color:transparent}
+a{color:var(--blue);text-underline-offset:4px}
+button:focus-visible,a:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+button{cursor:pointer}
+button:hover{filter:brightness(.96)}
+.container{max-width:1200px;margin:auto;padding:0 36px}
+.topbar{background:var(--paper);border-bottom:1px solid var(--line)}
+.topbar-inner{min-height:80px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+.brand{display:flex;align-items:center;gap:13px}
+.brand-mark{width:36px;height:36px;display:grid;place-items:center;border:2px solid var(--blue);border-radius:50%;color:var(--blue);font:bold 17px Bahnschrift,Arial,sans-serif}
+.brand strong{font-size:19px;letter-spacing:1px}
+.brand small{display:block;color:var(--muted);font-size:11px;letter-spacing:2px;line-height:1.5}
+.top-tools{display:flex;align-items:center;gap:20px;color:var(--muted);font-size:13px}
+.btn{border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:8px 16px;border-radius:8px;font-weight:600}
+.btn-primary{background:var(--blue);border-color:var(--blue);color:white}
+main{padding-bottom:50px}
+.hero{padding:48px 0 28px;display:grid;grid-template-columns:1.35fr 1fr;gap:52px;align-items:center}
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:2px;color:var(--blue);margin:0 0 12px}
+h1{font-size:38px;line-height:1.4;letter-spacing:-1px;margin:0 0 16px}
+.lead{font-size:16px;color:var(--muted);margin:0;max-width:600px}
+.lead strong{color:var(--ink);font-weight:600}
+.meta{display:flex;gap:9px;flex-wrap:wrap;margin-top:22px}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:5px;background:var(--paper);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+.score{background:var(--paper);border-radius:var(--radius);padding:24px 28px;border:1px solid var(--line)}
+.score-label{font-size:14px;font-weight:600;margin:0}
+.number{font-family:Bahnschrift,"Arial Narrow",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.score-main{display:flex;align-items:baseline;gap:13px;margin:4px 0}
+.score-main .value{font-size:76px;font-weight:600;line-height:1.2;color:var(--blue);letter-spacing:-4px}
+.score-main .value span{font-size:30px;letter-spacing:0}
+.score-main .range{font-size:13px;color:var(--muted)}
+.progress-track{height:9px;background:#e9eff5;border-radius:10px;overflow:hidden}
+.progress-track>span{display:block;height:100%;background:var(--blue);width:33.19%;border-radius:10px}
+.score-note{font-size:12px;color:var(--muted);margin:11px 0 0;line-height:1.7}
+.notice{display:grid;grid-template-columns:110px 1fr;gap:14px;background:var(--amber-soft);border-left:4px solid #d79a46;border-radius:0 9px 9px 0;padding:16px 20px;margin-bottom:28px;font-size:13px}
+.notice strong{color:var(--amber)}
+.notice p{margin:0}
+.nav{display:flex;gap:25px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:0 0 13px;margin-bottom:30px}
+.nav a{text-decoration:none;font-size:14px;font-weight:600;color:var(--muted)}
+.nav a:hover{color:var(--blue)}
+.section{margin:30px 0}
+.section-head{display:flex;justify-content:space-between;gap:20px;align-items:flex-end;margin-bottom:17px}
+.section-head h2{margin:0;font-size:23px;letter-spacing:-.5px}
+.section-head p{font-size:13px;color:var(--muted);margin:4px 0 0}
+.section-kicker{color:var(--blue);font-size:11px;font-weight:700;letter-spacing:1.5px}
+.pipeline{display:grid;grid-template-columns:repeat(4,1fr);background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.station{padding:24px 20px;position:relative}
+.station+.station{border-left:1px solid var(--line)}
+.station:before{content:"";display:block;height:4px;background:#dfe8f1;border-radius:4px;margin-bottom:20px}
+.station.done:before{background:var(--teal)}
+.station.partial:before{background:linear-gradient(to right,var(--blue) 55%,#dfe8f1 55%)}
+.station h3{font-size:16px;margin:10px 0 6px}
+.station p{font-size:13px;color:var(--muted);margin:0}
+.pill{display:inline-block;font-size:11px;font-weight:600;line-height:1.5;padding:3px 9px;border-radius:5px;white-space:nowrap}
+.pill.done{color:var(--teal);background:var(--teal-soft)}
+.pill.partial{color:var(--blue);background:var(--blue-soft)}
+.pill.todo{color:var(--amber);background:var(--amber-soft)}
+.factline{display:flex;gap:30px;flex-wrap:wrap;margin-top:12px;font-size:13px;color:var(--muted)}
+.factline strong{font-size:18px;color:var(--ink);margin-right:5px}
+.panel{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.table-wrap{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}
+th{background:#f8fafc;color:var(--muted);font-weight:600;white-space:nowrap}
+th,td{padding:16px 20px;border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr:last-child td{border-bottom:0}
+td:first-child{min-width:140px;font-weight:600}
+td small{display:block;font-weight:400;color:var(--muted);font-size:11px;margin-top:4px}
+.scope-table th:nth-child(1){width:18%}
+.scope-table th:nth-child(2){width:14%}
+.scope-table th:nth-child(3){width:34%}
+.scope-table th:nth-child(4){width:34%}
+.filter{display:flex;align-items:center;gap:8px;font-size:13px;white-space:nowrap}
+.filter input{accent-color:var(--blue);width:16px;height:16px}
+.table-footer{padding:10px 20px;background:#f8fafc;font-size:12px;color:var(--muted)}
+.estimator{padding:25px 28px}
+.control-row{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;padding-bottom:20px;border-bottom:1px solid var(--line)}
+.control{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)}
+.control select{padding:9px 34px 9px 12px;border:1px solid var(--line);border-radius:7px;color:var(--ink);background:white;font-size:14px;max-width:100%}
+.capacity-caption{margin-left:auto;font-size:12px;color:var(--muted)}
+.forecast{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:24px}
+.forecast-card{padding:0 21px 4px 0}
+.forecast-card+.forecast-card{border-left:1px solid var(--line);padding-left:24px}
+.forecast-card h3{font-size:15px;margin:0}
+.forecast-card .duration{font:600 36px/1.4 Bahnschrift,Arial,sans-serif;color:var(--blue);margin:9px 0 3px}
+.duration small{font:400 13px "Microsoft YaHei",sans-serif;color:var(--muted);padding-left:5px}
+.forecast-card p{font-size:12px;color:var(--muted);margin:0}
+.forecast-card .effort{margin-bottom:9px;color:var(--ink)}
+.scenario-note{margin:20px 0 0;background:var(--blue-soft);border-radius:8px;padding:13px 16px;font-size:13px}
+.scenario-note.pending{background:var(--amber-soft);color:var(--amber)}
+.forecast-assumptions{font-size:12px;color:var(--muted);margin:12px 0 0}
+.two-column{display:grid;grid-template-columns:1.05fr 1fr;gap:24px}
+.card-pad{padding:24px 26px}
+.card-pad h3{margin:0 0 12px;font-size:18px}
+.step-list{list-style:none;counter-reset:step;margin:0;padding:0}
+.step-list li{counter-increment:step;position:relative;padding:0 0 19px 36px;font-size:13px}
+.step-list li:last-child{padding-bottom:0}
+.step-list li:before{content:counter(step);position:absolute;left:0;top:3px;width:23px;height:23px;display:grid;place-items:center;background:var(--blue-soft);color:var(--blue);border-radius:50%;font:600 12px Bahnschrift,Arial,sans-serif}
+.step-list strong{display:block}
+.step-list span{color:var(--muted)}
+.effort-table td,.effort-table th{padding:10px 0;font-size:12px}
+.effort-table td:last-child,.effort-table th:last-child{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.effort-table td:first-child{font-weight:400}
+.effort-total{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px;font-size:14px;font-weight:600}
+.scope-note{padding:16px 20px;background:var(--paper);border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--muted)}
+.scope-note strong{color:var(--ink)}
+details{border-top:1px solid var(--line)}
+details:first-child{border-top:0}
+summary{padding:20px 24px;cursor:pointer;font-weight:600;font-size:15px}
+summary::marker{color:var(--blue)}
+.details-content{padding:0 24px 24px}
+.details-content p{font-size:13px;color:var(--muted)}
+.method-table th,.method-table td{padding:11px 14px;font-size:12px}
+.method-table td:first-child{min-width:70px}
+.method-table th:nth-child(3),.method-table th:nth-child(4),.method-table th:nth-child(5){text-align:right}
+.method-table td:nth-child(3),.method-table td:nth-child(4),.method-table td:nth-child(5){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.formula{font-size:14px;padding:15px 18px;border-radius:8px;background:var(--blue-soft);color:var(--ink)}
+.sources{display:grid;grid-template-columns:1fr 1fr;gap:15px 24px}
+.sources a{font-size:13px}
+.sources p{margin:3px 0 0;font-size:12px}
+footer{border-top:1px solid var(--line);padding-top:20px;margin-top:32px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;gap:24px}
+.print-only{display:none}
+[hidden]{display:none!important}
+@media(max-width:860px){
+.container{padding:0 24px}.hero{gap:25px;grid-template-columns:1.1fr 1fr}h1{font-size:30px}.score{padding:22px}.score-main .value{font-size:66px}.pipeline{grid-template-columns:1fr 1fr}.station:nth-child(3){border-left:0;border-top:1px solid var(--line)}.station:nth-child(4){border-top:1px solid var(--line)}.two-column{grid-template-columns:1fr}.top-tools time{display:none}.capacity-caption{margin:0}.forecast{gap:12px}.forecast-card+.forecast-card{padding-left:15px}.forecast-card .duration{font-size:29px}.section-head{align-items:flex-start}
+}
+@media(max-width:600px){
+body{font-size:14px}.container{padding:0 18px}.topbar-inner{min-height:72px;gap:10px}.brand strong{font-size:17px}.brand small{font-size:9px}.brand-mark{width:31px;height:31px}.btn{padding:7px 10px;font-size:12px}.hero{grid-template-columns:1fr;gap:22px;padding-top:30px}h1{font-size:30px;letter-spacing:0}.lead{font-size:14px}.score{padding:21px 24px}.score-main .value{font-size:68px}.notice{grid-template-columns:1fr;gap:5px;padding:15px}.nav{gap:17px}.nav a{font-size:13px}.section-head{flex-direction:column;gap:10px}.section-head h2{font-size:21px}.pipeline{grid-template-columns:1fr}.station+.station{border-left:0;border-top:1px solid var(--line)}.station{padding:19px}.station:before{margin-bottom:14px}.factline{gap:10px 25px}.estimator{padding:20px}.control-row{align-items:stretch;gap:14px}.control{width:100%}.forecast{grid-template-columns:1fr;gap:16px}.forecast-card{padding:0 0 15px}.forecast-card+.forecast-card{border-left:0;border-top:1px solid var(--line);padding:15px 0 0}.forecast-card .duration{font-size:35px}.card-pad{padding:21px}.sources{grid-template-columns:1fr}summary{padding:18px}.details-content{padding:0 16px 20px}footer{flex-direction:column;gap:8px}th,td{padding:12px 15px}.scope-table{min-width:790px}.method-table{min-width:690px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media print{
+@page{size:A4;margin:13mm}
+body{background:white;font-size:10pt;line-height:1.5;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.container{padding:0;max-width:none}
+.topbar{border:0}.topbar-inner{min-height:48px}.top-tools,.nav,.filter,.control-row,.screen-only{display:none!important}
+.hero{padding:20px 0;gap:25px;grid-template-columns:1.3fr 1fr}h1{font-size:24pt}.lead{font-size:10pt}.score-main .value{font-size:49pt}.score{padding:15px}.notice{margin-bottom:18px}
+.section{margin:20px 0}.section-head h2{font-size:16pt}.section-head p{font-size:9pt}.pipeline{grid-template-columns:repeat(4,1fr)}.station{padding:12px}.station h3{font-size:11pt}.station p{font-size:9pt}
+.panel,.score,.pipeline,.notice,.forecast-card,.card-pad{break-inside:avoid}.table-wrap{overflow:visible}.scope-table,.method-table{min-width:0}th,td{padding:8px;font-size:9pt}tr{break-inside:avoid}thead{display:table-header-group}
+.scope-table tr[hidden]{display:table-row!important}.two-column{grid-template-columns:1fr 1fr;gap:15px}.card-pad{padding:15px}.forecast{grid-template-columns:repeat(3,1fr)}.forecast-card .duration{font-size:25pt}.estimator{padding:16px}.details-content{padding:0 15px 15px}summary{padding:15px;font-size:11pt}.sources{grid-template-columns:1fr 1fr}.print-only{display:block}.print-only p{font-size:9pt;color:var(--muted)}footer{font-size:8pt}
+}
+
+.evidence-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.evidence-item{padding:17px 19px;background:var(--paper);border:1px solid var(--line);border-radius:9px}
+.evidence-item strong{display:block;font:600 25px Bahnschrift,Arial,sans-serif;color:var(--blue)}
+.evidence-item span{font-size:12px;color:var(--muted)}
+.review-notice{background:var(--blue-soft);border-left-color:var(--blue)}
+.review-notice strong{color:var(--blue)}
+.local-links{display:flex;gap:12px;flex-wrap:wrap;margin-top:14px}
+.change-note{font-size:13px;color:var(--muted);margin:16px 0}
+.verification-list{margin:0;padding-left:20px;font-size:13px}
+.verification-list li{margin:9px 0}
+.source-code{font:12px Consolas,monospace;overflow-wrap:anywhere}
+@media(max-width:600px){.evidence-grid{grid-template-columns:1fr 1fr}.evidence-item{padding:13px}.evidence-item strong{font-size:23px}}
+@media print{.evidence-grid{grid-template-columns:repeat(4,1fr)}.local-links{display:none}.evidence-item{padding:10px}.evidence-item strong{font-size:19px}}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="container topbar-inner"><div class="brand"><span class="brand-mark" aria-hidden="true">HY</span><div><strong>慧眼智检</strong><small>PROJECT PROGRESS REVIEW · REV 2</small></div></div><div class="top-tools"><time datetime="2026-10-27">新版代码复核 · 2026.10.27</time><button class="btn" id="print-report" type="button">打印 / 保存 PDF</button></div></div></header>
+<main class="container">
+<section class="hero" aria-labelledby="report-title"><div><p class="eyebrow">按本机新代码重评 · 三类真机 + 客户MES核心范围</p><h1 id="report-title">前后台与模拟器已运行，<br>核心交付约完成三分之一。</h1><p class="lead">软件底座和模拟数据链已有实际实现。剩余主线是<strong>三类真机适配、现场采集、正式规则、报警处置与客户MES</strong>，之后还要完成实机恢复、长稳和验收。</p><div class="meta"><span class="tag">源码、运行、数据库交叉核对</span><span class="tag">1人 + AI · 排期假设</span><span class="tag">实现 / 测试 / 验收分别记录</span></div></div><div class="score"><p class="score-label">核心交付进度 · 同一分母重估</p><div class="score-main"><strong class="number value" id="core-score">33<span>%</span></strong><span class="range">参考区间 30%–38%</span></div><div class="progress-track" role="progressbar" aria-label="核心交付估算进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="33"><span></span></div><p class="score-note">沿用原116小时核心WBS，折算完成量38.5小时：38.5 ÷ 116 ≈ 33%。上版约30%；本次增加3个百分点，主要来自本机部署、回归及恢复证据。<a href="#method">查看逐项权重</a></p></div></section>
+<aside class="notice review-notice" aria-label="当前代码与证据边界"><strong>旧结论已更新</strong><p>新版已由压缩包合入 <b>E:\huiyanzhijian</b>。业务前端、独立后台、API、数据库和设备模拟器均已在本机运行；旧4180演示服务已停止。<b>“缺完整源码、尚未启动”已不再是阻塞。</b>解压和启动确认了已有成果，不重复计算为新业务开发量。</p></aside>
+<nav class="nav" aria-label="报告目录"><a href="#current">当前成果</a><a href="#verification">验证与差异</a><a href="#simulator">设备模拟器</a><a href="#scope">完成与缺口</a><a href="#schedule">联调还需多久</a><a href="#method">计算与出处</a></nav>
+<section class="section" id="current"><div class="section-head"><div><span class="section-kicker">已经具备的系统</span><h2>业务前台、管理后台、真实API、数据库、独立模拟器都有了</h2><p>这是可运行的软件基础；真机类别与客户MES仍无通过记录。</p></div></div><div class="pipeline"><article class="station done"><span class="pill done">已实现 · 本机登录成功</span><h3>业务前台与管理后台</h3><p>工单、线缆、任务、检测、历史；账号、权限、设置、审计和日志。</p></article><article class="station done"><span class="pill done">已实现 · 数值接收已测</span><h3>API、数据库与模拟器</h3><p>模拟器通过统一接口入库，业务页回读；支持任务绑定、回执、去重和队列恢复。</p></article><article class="station partial"><span class="pill todo">驱动与现场端待开发</span><h3>真实设备接入</h3><p>两类浪潮适配及共久/最终选型设备采集端尚是目录预留。</p></article><article class="station"><span class="pill todo">待开发与现场验证</span><h3>正式质量闭环与交付</h3><p>生产规则、报警处置、客户MES、真实证据、连续运行与签认。</p></article></div><div class="evidence-grid"><div class="evidence-item"><strong>4 / 4</strong><span>应用构建通过，服务HTTP可达</span></div><div class="evidence-item"><strong>80 / 80</strong><span>后端隔离集成测试通过</span></div><div class="evidence-item"><strong>0 / 3</strong><span>真机类别有验收通过记录</span></div><div class="evidence-item"><strong>0 / 1</strong><span>客户MES有联调通过记录</span></div></div><div class="local-links"><a class="btn" href="http://127.0.0.1:4181/" target="_blank" rel="noopener">业务前端 · 4181</a><a class="btn" href="http://127.0.0.1:4182/" target="_blank" rel="noopener">管理后台 · 4182</a><a class="btn" href="http://127.0.0.1:4196/" target="_blank" rel="noopener">设备模拟器 · 4196</a><a class="btn" href="http://127.0.0.1:4192/api/v1/health/ready" target="_blank" rel="noopener">API健康 · 4192</a></div></section>
+<section class="section" id="verification"><div class="section-head"><div><span class="section-kicker">完成度的证据边界</span><h2>已验证什么，哪些仍不能算通过</h2></div></div><div class="two-column"><article class="panel card-pad"><h3>本机直接证据</h3><ul class="verification-list"><li>四个工程构建通过；业务、管理、API和模拟器均HTTP 200，PostgreSQL健康，8个迁移版本校验通过。</li><li>后端80/80、管理后台7/7、前端domain 39/39、components 5/5；UI 178/182通过。</li><li>本轮另对模拟模型和设备状态运行12项单元测试，12/12通过；不等于SIM07全部交互或送料链路通过。</li><li>浏览器真实登录、任务回看、后台服务状态和模拟器目录已验证；当前业务备份为1个SIMULATED任务、200条记录。</li></ul></article><article class="panel card-pad"><h3>需要收尾的验证差异</h3><ul class="verification-list"><li><b>4项UI测试仍失败：</b>异常预览入口、配方编辑版本命令、检测页返回范围/图表卸载、结束任务历史视图。不能据构建成功标全通过。</li><li><b>旧数据≠修复后状态：</b>恢复的200条记录均NOT_EVALUATED / METHOD_NOT_APPROVED；原方法sim02-ovality与任务test-by不同。新源码和编译产物已使用任务冻结方法ID，但本机尚未重新跑出文档中的18条FAIL闭环。</li><li><b>备份时刻不同：</b>模拟器旧快照含331条历史样本、7次运行、7个模型版本；不能和平台200条直接当同批次对账。</li><li>分析worker仅health-only；健康心跳不是分析/报告完成。真实设备与客户MES尚未接入验证。</li></ul></article></div></section>
+<section class="section" id="simulator" aria-labelledby="simulator-title"><div class="section-head"><div><span class="section-kicker">已有的独立成果</span><h2 id="simulator-title">设备模拟器主体已可用，能继续做软件联调</h2><p>不是静态页面：独立登录、参数模型、SQLite队列与平台真实API已经连接。</p></div><span class="pill partial">功能自测与用户验收仍需收尾</span></div><div class="two-column"><article class="panel card-pad"><h3>已经实现</h3><ul class="step-list"><li><strong>独立Web与存储</strong><span>本机4196可登录；SQLite持久化、健康检查，随包已有独立Compose定义。</span></li><li><strong>三类设备与线缆模型</strong><span>搭盖率、铜丝间隙、不圆度；参数版本、正常基准、区段缺陷和异常物理值。</span></li><li><strong>送料与故障控制</strong><span>开始、调速、暂停、继续、停止；待命/占用/送料/断连等状态，补传和原键重放。</span></li><li><strong>平台目录与数值链路</strong><span>读取工单/盘/任务/授权模拟设备，绑定后上传，回执与数据库查询可核对。</span></li></ul></article><article class="panel card-pad"><h3>还需要完成</h3><ul class="step-list"><li><strong>修复后新数据全链复验</strong><span>方法ID修复已在源码；应使用隔离测试任务重新验证三指标正常/超限/无效值与P13查询，不改写历史200条记录。</span></li><li><strong>SIM07参数操作验收</strong><span>补齐编辑、保存、刷新、版本冲突与异常区段实际送料回读；当前12项单元测试不覆盖全部网页操作。</span></li><li><strong>真机边界保持清楚</strong><span>模拟器可减少平台调试等待；不替代设备协议、现场离线端、图像、位置精度与真机长稳。</span></li></ul><p class="scenario-note">模拟器已计入核心WBS的统一接收、回归与故障恢复项；独立控制台和管理功能不额外重复加分。</p></article></div></section>
+<section class="section" id="scope"><div class="section-head"><div><span class="section-kicker">源码逐项盘点</span><h2>哪些做了，哪些还没做</h2><p>以当前可执行代码为主；历史工作包提供线索，不能覆盖本机未复验的部分。</p></div><label class="filter"><input id="remaining-only" type="checkbox">只看仍有缺口的项</label></div><div class="panel"><div class="table-wrap"><table class="scope-table"><thead><tr><th scope="col">能力范围</th><th scope="col">当前状态</th><th scope="col">已有成果</th><th scope="col">仍需完成</th></tr></thead><tbody><tr data-gap="no"><td>前后台与身份<small>M00 / M10 · B1 / B2 / AD01 / AD02</small></td><td><span class="pill done">主体已运行</span></td><td>真实登录、服务端权限、独立管理后台；账号、设置、审计、日志与工厂范围。</td><td>本包基础子范围已有本机验证；完整用户验收仍待完成，自定义角色扩展未计入。</td></tr>
+<tr data-gap="yes"><td>基础档案与配方<small>M01 / M03 · CAT01 / RULE01</small></td><td><span class="pill partial">部分完成</span></td><td>规格与设备资料维护，配方新增/版本/启停，任务冻结规则；参考资料已随包到本机。</td><td>实际交付型号、校准参数、生产方法与限值批准；模拟配方不能直接升级为生产标准。</td></tr>
+<tr data-gap="yes"><td>工单、盘号与任务<small>M02 · B3 / B3R / WO01</small></td><td><span class="pill partial">主体已实现</span></td><td>多盘、多任务、批量计划、开始结束、同盘追溯、关联更正、空工单删除及并发约束。</td><td>现场开始/结束/换盘信号与物料身份映射，自动流程候选规则确认和实机复验。</td></tr>
+<tr data-gap="yes"><td>测量接收后端<small>M04 · 1.0设备契约</small></td><td><span class="pill partial">数值链已通</span></td><td>设备身份、会话、绑定确认、心跳、接收回执、去重、持久化与查询；三指标隔离集成测试已通过。</td><td>真实设备输入映射、源报警、真实附件/图像接收、位置1.1及生产负载验证。</td></tr>
+<tr data-gap="yes"><td>独立设备模拟器<small>SIMWEB01 · SIM02—07 / ALR02</small></td><td><span class="pill partial">主体已运行</span></td><td>独立Web/登录/SQLite，线缆与设备参数版本、送料控制、目录同步、补传、重放及状态；方法ID修复源码已在本机。</td><td>SIM07编辑保存与新异常链路本机端到端复验；完整位置/图像场景仍缺。旧队列快照与PG备份时间不同。</td></tr>
+<tr data-gap="yes"><td>检测与历史查询<small>M10 · DET01—04 / B3R1</small></td><td><span class="pill partial">主体已实现</span></td><td>三项检测页、完整趋势与分页、原始记录、按盘追溯、CSV/JSON导出；本机回看200条记录成功。</td><td>4项UI失败排查、DET04目视验收、关键导出与异常交互补验；真实来源与位置资格待核。</td></tr>
+<tr data-gap="yes"><td>三类设备适配与现场端<small>M08 / M09</small></td><td><span class="pill todo">未实现</span></td><td>统一接入契约、手册和待确认清单可供开发；数值接收后端可复用。</td><td>两类浪潮协议适配、共久/最终选型设备采集端、离线落盘/补传、逐型号状态与原始字段映射。</td></tr>
+<tr data-gap="yes"><td>报警事件与处置<small>M05 · P13 / ALR01 / ALR02</small></td><td><span class="pill todo">闭环未实现</span></td><td>只读FAIL测量记录列表已有真实API接线；原环境有18条FAIL记录文档。</td><td>事件生成/合并/防抖、确认、处理、复核、关闭均待开发；本机恢复库没有那18条FAIL，不能算本机已复验。</td></tr>
+<tr data-gap="yes"><td>计米、位置与真实证据<small>位置1.1 · 源报警 / 图像</small></td><td><span class="pill todo">待实施</span></td><td>来源米数显示、示意图、位置与证据设计契约已有。</td><td>计米资格、复位/倒退/分段、真实图像上传与记录绑定、源报警接收及证据保留；示意图不能替代现场照片。</td></tr>
+<tr data-gap="yes"><td>分析与正式报告<small>M06 · 最终清单扩展</small></td><td><span class="pill todo">业务未实现</span></td><td>同盘查询和采样摘要可复用；worker有健康心跳。</td><td>缺陷区段、覆盖/长度统计、整盘质量结论、报告快照、模板、审核/发布；不在原116h核心分母，MES必需报告须补回。</td></tr>
+<tr data-gap="yes"><td>客户MES<small>M07</small></td><td><span class="pill todo">未实现</span></td><td>页面保留入口，契约与业务ACK方向已有设计。</td><td>客户字段/接口/测试账号、发送队列、业务ACK、拒绝/重复/超时/补偿及双方对账。</td></tr>
+<tr data-gap="yes"><td>生产部署与验收<small>HW · 长稳 · 恢复 · 交接</small></td><td><span class="pill partial">本机已恢复</span></td><td>四工程构建与HTTP成功、独立PG容器、真实登录和SQLite恢复；原文件已备份。</td><td>现场安装、三类真机并行、断电/断网、批准负载24h观察、用户签认和运维交接；本机预览不等于生产部署。</td></tr></tbody></table></div><div class="table-footer" id="filter-note" aria-live="polite">显示全部12项；已实现、已测试、已验收是不同状态。</div></div></section>
+<section class="section" id="schedule"><div class="section-head"><div><span class="section-kicker">从现在起的剩余投入</span><h2>首台真机约2–4天，三类进入联调约5–8天</h2><p>以下均为条件到位后的投入日，默认1人+AI、每日8个有效工时；三类真机+MES核心验收约10–15个投入日。</p></div></div><div class="panel estimator"><div class="control-row"><label class="control">设备与接口条件<select id="readiness"><option value="waiting" selected>现场型号、协议/样机与MES尚未确认齐备</option><option value="ready">相应阶段所需条件均已到位</option></select></label><label class="control">每天有效人工投入<select id="daily-hours"><option value="8" selected>8小时 / 日</option><option value="10">10小时 / 日</option><option value="12">12小时 / 日（高强度假设）</option></select></label><span class="capacity-caption">源码和本机环境已具备；AI协助已包含</span></div><div class="print-only"><p id="print-scenario">情景：外部条件未确认；1人+AI，每天8有效工时。</p></div><div class="forecast" aria-live="polite"><article class="forecast-card"><h3>首台真机数值进入页面</h3><div class="duration" id="first-days">2–4<small>个投入日</small></div><p class="effort">16–32人工小时 · 最早可开始的真机阶段</p><p>至少一台型号/固件、可用接口、真实报文和厂家配合齐备；做只读采集→绑定→入库→回读。不依赖MES先完成，也不等于质量验收。</p></article><article class="forecast-card"><h3>三类设备具备逐项联调条件</h3><div class="duration" id="all-days">5–8<small>个投入日</small></div><p class="effort">累计40–64人工小时 · 不含MES验收</p><p>三类协议和样机齐备，三驱动与现场落盘/补传具备可测版本，可开展真实开始/结束、换盘、断线恢复联调。</p></article><article class="forecast-card"><h3>三类真机 + MES核心验收</h3><div class="duration" id="finish-days">10–15<small>个投入日</small></div><p class="effort">累计80–120人工小时</p><p>补核心报警、客户MES、正式规则与真机对账，完成恢复/24h观察、修复复测与交接。完整分析和正式报告扩展另排。</p></article></div><p id="schedule-note" class="scenario-note pending">当前未核实外部条件齐备，不能给固定日历交期。首台联调只需该台设备条件；三类阶段需三套条件；最终验收还需客户MES和批准规则。</p><p class="forecast-assumptions">三个里程碑都是从现在累计计算，不能相加。小时是规划估算，未得到真实驱动开发速度校准；包含AI协助，不含厂家等待、差旅、硬件改造或新视觉算法研发。24h连续观察仍需要真实流逝时间，不能按12h投入直接压缩为8小时观察。</p></div></section>
+<section class="section two-column" id="next"><article class="panel card-pad"><span class="section-kicker">最短推进顺序</span><h3>先收尾软件，再接真实设备</h3><ol class="step-list"><li><strong>固定当前版本、收敛验证缺口</strong><span>处理4项UI失败；复验方法ID修复后的三指标异常链路和SIM07；保存新的版本与测试证据。</span></li><li><strong>确认三类现场接口与MES输入</strong><span>确认实际型号/固件、连接方式、报文/寄存器、单位、无效码、换盘、计米和图片字段；同步确认客户MES契约。</span></li><li><strong>实现三类适配、现场端与核心闭环</strong><span>先做只读采集、绑定、落盘和补传；再补正式报警处置与MES业务确认。首台成功只是中间里程碑。</span></li><li><strong>按真实证据验收</strong><span>三类分别验证后做并行、断线/重启、恢复与长稳；第一台真实输入打通后重新校准剩余工期。</span></li></ol></article><article class="panel card-pad"><span class="section-kicker">剩余工作量 · 重新估算</span><h3>80–120小时的构成</h3><table class="effort-table"><thead><tr><th scope="col">工作</th><th scope="col">人工小时</th></tr></thead><tbody><tr><td>软件基线收尾与模拟链路复验</td><td>6–10</td></tr><tr><td>实际型号、协议、单位与规则核对</td><td>4–8</td></tr><tr><td>三类驱动、现场采集与离线队列</td><td>20–30</td></tr><tr><td>核心报警处置及客户MES实现</td><td>18–26</td></tr><tr><td>三类/MES联调、恢复与长稳观察</td><td>24–34</td></tr><tr><td>缺陷修复、回归、验收交接</td><td>8–12</td></tr></tbody></table><div class="effort-total"><span>总计</span><span class="number">80–120 h</span></div><p class="score-note">已移除“等待源码同步与本机恢复”的旧前置项，增加当前回归/版本验证收尾；驱动、MES与现场验证仍占主要部分。因此剩余总区间没有随解压明显缩短。复杂SDK、未开放接口或客户必需正式报告会导致超出此区间。</p></article></section>
+<aside class="scope-note"><strong>“做了两天”怎样理解：</strong>两天是此前用户提供的投入口径，不是本次测得的净工时；当前代码包含累计成果。不能用2÷10直接算20%，也不能把前后台和模拟器能打开直接算到七八成。若仍沿用10天总目标且已经投入2天，默认8小时/日只剩64小时，低于本次80–120小时估算。</aside>
+<section class="section" id="method"><div class="section-head"><div><span class="section-kicker">可核对的估算口径</span><h2>为什么是33%，而不是按页面数量算完成率</h2><p>沿用原核心分母，避免因新增管理页面或模拟器页面改变口径；不修改正式模块和页面验收台账。</p></div></div><div class="panel"><details id="weight-details"><summary>展开22项核心WBS与本次完成度</summary><div class="details-content"><p>原116h目标明确包含三类真机和真实MES。按源码、直接验证及剩余范围，对每项作人工完成度判断；无HW/MES通过证据的部分记0。折算量不是实际已花工时，剩余排期是另行估算，不能把116−38.5直接当成承诺工期。</p><div class="formula" id="weight-formula">Σ（原计划小时 × 本次评估完成度）÷ 116 = 38.5 ÷ 116 ≈ 33%</div><div class="table-wrap"><table class="method-table"><thead><tr><th scope="col">WBS</th><th scope="col">工作包</th><th scope="col">原计划h</th><th scope="col">本次评估</th><th scope="col">折算量</th><th scope="col">证据 / 限制</th></tr></thead><tbody id="weight-rows"></tbody></table></div><p>30%–38%表达部分完成度与生产验证的不确定性，不是统计置信区间。原27页全量范围中的高级分析、位置/图像扩展、正式报告、补录审核等不能套用此百分比；若作为全部交付，应另建完整WBS。客户MES必需报告或字段不能因核心版删页而豁免。</p><p><strong>与上版对比：</strong>34.5/116≈30% → 38.5/116≈33%。后端与登录底座上版已计100%，现在找到源码不会再加一次；增加来自档案/任务/接收、打包接线、回归和恢复的直接证据。</p></div></details><details id="source-details"><summary>展开源码、验证记录与设备前提</summary><div class="details-content"><div class="sources"><div><a href="慧眼智检_10天核心版范围与WBS_2026-10-25.md">原核心范围与116小时WBS</a><p>三类真机、真实MES、22个工作包及延期边界。</p></div><div><a href="../verification/2026-10-27_新版工程合入与本机启动.md">本机合入、数据恢复与启动记录</a><p>四应用构建、真实登录、80项后端、7项后台、4项UI失败及备份时刻。</p></div><div><a href="../../apps/web/src/live/LivePages.tsx">业务前端实际路由</a><p>任务/历史/超限/档案/规则已接API；分析、报告、MES、补录仍显示待开放。</p></div><div><a href="../../apps/platform/composition/main.ts">后端接口与健康能力清单</a><p>真实接收及业务API；未实现清单包含analysis、reports、MES、hardware、source-alarms、evidence、position-1.1。</p></div><div><a href="../../tools/simulator/src/model-store.ts">模拟器方法ID修复源码</a><p>modelRecord读取任务rule_snapshot.method_id；不能据恢复的旧数据倒推修复未合入。</p></div><div><a href="../../apps/platform/modules/m03-rules/api.ts">平台判定保护</a><p>方法不匹配或规则未批准返回NOT_EVALUATED；TEST_ONLY仅用于模拟环境。</p></div><div><a href="../../adapters/inspur/README.md">浪潮适配现状</a><p>仅预留说明，无实际驱动实现。</p></div><div><a href="../../apps/device-edge/README.md">现场采集端现状</a><p>无驱动或运行程序；不能用模拟SQLite队列替代真机现场软件。</p></div><div><a href="../../huiyanzhijian/docs/17_最终开发清单与验收标准.md">当前最终开发清单</a><p>多盘任务、位置、证据、分析、正式报告和验收的完整范围。</p></div><div><a href="../../huiyanzhijian/docs/18_设备参考资料与开发依据.md">设备资料差异与待确认项</a><p>参考原件现已在本机；仍需确认实际型号/固件、接口、计量口径和生产规则。本轮未新增协议或参数批准结论。</p></div><div><a href="../../huiyanzhijian/docs/workpackages/ALR02_P13真实异常数据闭环.md">原环境ALR02记录</a><p>三项各6条FAIL的历史验证；当前恢复库不含该批120条数据，待本机端到端复验。</p></div><div><a href="../../output/zip-import-20261027/web-ui-tests.json">本机前端UI测试结果</a><p>178通过、4失败；通过构建不能覆盖这些失败。</p></div><div><a href="../../output/reassessment-20261027/simulator-unit-tests.log">本轮模拟器定向测试</a><p>模型与设备状态12/12，范围限于这些单元测试。</p></div><div><a href="../../huiyanzhijian/docs/workpackages/DET04_检测回看重点与趋势布局.md">DET04显示增量记录</a><p>已实现/构建记录与浏览器目视验收分别登记。</p></div></div><p><strong>复核基线：</strong>本机Git分支docs/project-definition，基线fd55455；新版应用来自本次压缩包合入，尚未提交，不能只用旧SHA代表新增源码。健康状态和数据库统计在本轮重新读取；上一轮构建/回归与浏览器证据按同一未变业务源码复用。本轮仅更新评估HTML及验证材料，不开发驱动、不修改业务数据、不自动标记验收。</p><p><strong>设备联调前应确认：</strong>交付设备/固件和开放协议；原始值、单位、采样/时间/无效码；任务/盘号/换盘信号；计米/图片及异常字段；三项批准方法与限值；客户MES字段、测试环境和配合人。手册不能替代现场设备可访问的确认，mm差值与%不圆度也不能直接混用。</p></div></details></div></section>
+<footer><span>慧眼智检 · 开发进度与设备联调评估<br>评估快照：2026-10-27 · 新版源码 / 本机运行 / 验证记录</span><span>规划估算，非验收证书<br>原文件就地更新 · 可离线阅读与打印</span></footer><noscript><p class="scope-note">未启用JavaScript：可阅读默认8小时情景；动态重算与权重展开表需启用JavaScript。</p></noscript>
+</main>
+<script>
+"use strict";
+const weights=[["1.1","范围、协议与MES样例核对",2,50,"核心范围和参考手册已在本机；实际型号/开放协议、MES样例与批准规则未确认"],["1.2","后端、数据库、登录权限底座",10,100,"源码与运行均核实；真实登录、PostgreSQL、独立管理后台；80项后端回归通过"],["2.1","基础配置及批准规则导入",4,60,"档案维护、规则版本/启停/快照已有；规则仍为TEST_ONLY，生产批准未完成"],["2.2","任务中心与详情",6,95,"工单、多盘、批量计划、任务生命周期、关联更正已实现并有API回归；现场绑定待核"],["2.3","统一接收与可重放样本",6,90,"1.0身份、绑定、回执、去重、隔离库三指标模拟已测；位置/证据扩展和现场输入未完成"],["3.1","搭盖率真实适配",6,0,"adapters/inspur只有说明，未发现该设备驱动或HW通过证据"],["3.2","铜丝间隙真实适配",6,0,"第二类真实设备驱动尚未实现，不能用模拟器抵扣"],["3.3","共久采集、落盘及补传",10,0,"apps/device-edge只有预留说明；现场采集端未实现"],["4.1","固定MES契约、队列与对账",8,0,"m07-mes仅README；客户真实发送与业务ACK均未实现"],["5.1","三项检测与实时状态",6,85,"真实API数值、趋势、回看与状态已有；三类REAL来源及部分UI回归尚未通过"],["5.2","报警列表与处理",4,15,"P13是FAIL测量记录查询；M05事件生成、确认、处置、复核和关闭未实现"],["5.3","历史、盘筛选和CSV",2,90,"服务端分页、同盘范围、完整过滤集CSV/JSON代码与回归已有；现场导出复验待做"],["5.4","配置打包及跨页接线",2,75,"本机四应用构建、运行、代理及跳转已核实；三驱动/MES和生产安装仍缺"],["6.1","主流程、权限与持久化回归",4,75,"后端80/80、后台7/7、前端39+5及UI178/182；最终现场候选回归未完成"],["6.2","搭盖率真机完整流程",4,0,"HW未执行"],["6.3","铜丝间隙真机完整流程",4,0,"HW未执行"],["6.4","共久不圆度真机完整流程",6,0,"HW未执行"],["6.5","客户MES异常与三类对账",6,0,"客户MES未执行"],["6.6","断线重启、补传和备份恢复",4,50,"隔离测试有队列恢复/重放；本机实际恢复PG与SQLite；完整现场断电/断网仍待测"],["6.7","三类同时运行及24h观察",8,0,"没有三类真机并行、批准负载与24h长稳通过记录"],["7.1","缺陷修复与直接回归缓冲",4,0,"最终联调缺陷缓冲保留；现有UI失败未清零"],["7.2","验收、培训与交接",4,0,"用户验收与正式交接未完成"]];
+function renderWeights(){
+ const total=weights.reduce((n,r)=>n+r[2],0),earned=weights.reduce((n,r)=>n+r[2]*r[3]/100,0),pct=Math.round(earned/total*100);
+ const body=document.getElementById('weight-rows');body.replaceChildren();
+ weights.forEach(r=>{const tr=document.createElement('tr');[r[0],r[1],String(r[2]),r[3]+'%',(r[2]*r[3]/100).toFixed(1),r[4]].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.appendChild(td);});body.appendChild(tr);});
+ document.getElementById('weight-formula').textContent='Σ（原计划小时 × 本次评估完成度）÷ '+total+' = '+earned.toFixed(1)+' ÷ '+total+' ≈ '+pct+'%';
+ document.getElementById('core-score').innerHTML=pct+'<span>%</span>';
+ const bar=document.querySelector('[role="progressbar"]');bar.setAttribute('aria-valuenow',String(pct));bar.firstElementChild.style.width=(earned/total*100)+'%';
+}
+function updateEstimate(){
+ const hours=Number(document.getElementById('daily-hours').value),waiting=document.getElementById('readiness').value==='waiting';
+ const display=(id,min,max)=>{document.getElementById(id).innerHTML=Math.ceil(min/hours)+'–'+Math.ceil(max/hours)+'<small>个投入日</small>';};
+ display('first-days',16,32);display('all-days',40,64);display('finish-days',80,120);
+ const capacity=8*hours,gapMin=Math.max(0,80-capacity),gapMax=Math.max(0,120-capacity);
+ const pressure=gapMin>0?'若仍按总10天、已投入2天，剩余8天仅有'+capacity+'小时，比估算少'+gapMin+'–'+gapMax+'小时。':'若仍剩8天，共有'+capacity+'小时，可覆盖低位估算，高位仍差'+gapMax+'小时；不能因此承诺按期验收。';
+ const note=document.getElementById('schedule-note');note.classList.toggle('pending',waiting);
+ note.textContent=(waiting?'现场型号、接口和样机/MES未确认齐备，暂不能给固定日历交期。数值为条件到位后的纯投入日，外部等待不能按0天处理。':'假设各阶段所需条件已到位：首台不依赖MES；三类需三套设备条件；最终验收还需客户MES与批准规则。')+pressure;
+ document.getElementById('print-scenario').textContent='情景：'+(waiting?'外部条件未确认':'各阶段所需条件已到位')+'；1人+AI，每天'+hours+'有效工时。里程碑累计，不相加。';
+}
+function filterScope(){
+ const filtered=document.getElementById('remaining-only').checked,rows=Array.from(document.querySelectorAll('.scope-table tbody tr'));
+ rows.forEach(r=>{r.hidden=filtered&&r.dataset.gap==='no';});const count=rows.filter(r=>!r.hidden).length;
+ document.getElementById('filter-note').textContent=filtered?'显示'+count+'项仍有功能或生产验证缺口的范围；已自测部分仍需用户验收。':'显示全部'+count+'项；已实现、已测试、已验收是不同状态。';
+}
+const savedPrintState=[];
+function preparePrint(){if(savedPrintState.length)return;document.querySelectorAll('details').forEach(el=>{savedPrintState.push([el,el.open]);el.open=true;});}
+function restorePrint(){savedPrintState.splice(0).forEach(pair=>{pair[0].open=pair[1];});}
+document.getElementById('daily-hours').addEventListener('change',updateEstimate);document.getElementById('readiness').addEventListener('change',updateEstimate);document.getElementById('remaining-only').addEventListener('change',filterScope);document.getElementById('print-report').addEventListener('click',()=>window.print());window.addEventListener('beforeprint',preparePrint);window.addEventListener('afterprint',restorePrint);renderWeights();updateEstimate();
+</script>
+</body>
+</html>

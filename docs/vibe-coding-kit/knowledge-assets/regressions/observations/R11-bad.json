@@ -1,0 +1,26 @@
+{
+  "orders": [
+    [
+      "A",
+      true,
+      0
+    ],
+    [
+      "B",
+      true,
+      2
+    ],
+    [
+      "C",
+      false,
+      0
+    ]
+  ],
+  "remaining": [
+    "A",
+    "C"
+  ],
+  "audited_deleted": [
+    "A"
+  ]
+}

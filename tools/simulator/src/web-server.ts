@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {WebManager,WebError,requireWeb,validId} from './web-manager';
 import {feedOptions,parallelPasses,scannerStates} from './parallel-feed';
 import {ModelError} from './cable-model';
-import {vendorQuery,vendorMetric,vendorPictureRoute,readVendorPicture} from './vendor-http';
+import {vendorQuery,vendorMetric,vendorPictureRoute,readVendorPicture,externalMockImageRoute,renderExternalMockPng,externalVendorGapQuery,vendorEnvelope} from './vendor-http';
 
 const password=process.env.SIM_WEB_PASSWORD||'',token=process.env.DEVICE_TOKEN||'';
 if(password.length<(process.env.SIM_LOCAL_SIMPLE_PASSWORD==='true'?6:16)||!token)throw Error('SIM_WEB_PASSWORD (16+ characters) and DEVICE_TOKEN are required');
@@ -18,7 +18,7 @@ const webRoot=resolve(process.env.SIM_WEB_ROOT||'web');
 const allowedHosts=new Set((process.env.SIM_ALLOWED_HOSTS||'127.0.0.1,localhost').split(','));
 const sessions=new Map<string,{csrf:string;expires:number}>(),attempts=new Map<string,{count:number;expires:number}>();
 const assets:Record<string,[string,string]>={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/random-defects.js':['random-defects.js','text/javascript; charset=utf-8'],'/models.js':['models.js','text/javascript; charset=utf-8'],'/device-status.js':['device-status.js','application/javascript; charset=utf-8'],'/catalog.js':['catalog.js','text/javascript; charset=utf-8'],'/live.js':['live.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/logo.png':['logo.png','image/png']};
-for(const file of ['workbench.js','parallel-feed.js','preset-bundle.js','specifications.js','scanner.js','vendor/JsBarcode.code128.min.js','vendor/zxing.min.js'])assets['/'+file]=[file,'text/javascript; charset=utf-8'];
+for(const file of ['drills.js','workbench.js','parallel-feed.js','preset-bundle.js','specifications.js','scanner.js','vendor/JsBarcode.code128.min.js','vendor/zxing.min.js'])assets['/'+file]=[file,'text/javascript; charset=utf-8'];
 
 function json(res:ServerResponse,status:number,data:unknown){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
 async function body(req:IncomingMessage){
@@ -44,15 +44,45 @@ const server=createServer(async(req,res)=>{
     const host=req.headers.host||'',url=new URL(req.url||'/','http://'+host);
     requireWeb(allowedHosts.has(url.hostname),403,'HOST_DENIED','不允许的访问主机');
     if(req.method==='GET'&&url.pathname==='/health'){json(res,200,{ready:true,service:'huiyan-simulator',auto_capture:false});return;}
-    const picRecordId=vendorPictureRoute(url.pathname);
+    const cleanPathname=url.pathname.length>1?url.pathname.replace(/\/+$/,''):url.pathname;
+    const mockImgKey=externalMockImageRoute(cleanPathname);
+    if(mockImgKey&&req.method==='GET'){
+      const png=renderExternalMockPng(mockImgKey);
+      res.writeHead(200,{'Content-Type':'image/png','Content-Length':String(png.length)});res.end(png);return;
+    }
+    const picRecordId=vendorPictureRoute(cleanPathname);
     if(picRecordId&&req.method==='GET'){
       requireWeb(req.headers.authorization==='Bearer '+process.env.SIM_VENDOR_TOKEN,401,'VENDOR_AUTH_REQUIRED','设备图片拉取鉴权失败');
       const png=readVendorPicture(manager.queue.db,picRecordId);
       requireWeb(Boolean(png),404,'PICTURE_NOT_FOUND','设备抓拍图片不存在');
       res.writeHead(200,{'Content-Type':'image/png','Content-Length':String(png!.length)});res.end(png);return;
     }
-    const metric=vendorMetric(url.pathname);
+    const metric=vendorMetric(cleanPathname);
     if(metric){
+      const isInternalSim=Boolean(req.headers.authorization?.startsWith('Bearer ')||req.headers['x-sim-device-id']);
+      if(!isInternalSim&&cleanPathname==='/sys/copperStrip/getGapRealTimeData'){
+        const xToken=typeof req.headers['x-token']==='string'?req.headers['x-token']:undefined;
+        if(req.method==='GET'){
+          const qObj=Object.fromEntries(url.searchParams.entries());
+          json(res,200,externalVendorGapQuery(manager.queue.db,qObj,'http://'+host,xToken));
+          return;
+        }
+        if(req.method==='POST'){
+          let size=0;const chunks:Buffer[]=[];
+          for await(const part of req){size+=part.length;if(size>32768){json(res,200,vendorEnvelope(400,'请求体超过限制',[],0));return;}chunks.push(Buffer.from(part));}
+          const rawStr=Buffer.concat(chunks).toString('utf8');
+          let parsed:any={};
+          if(rawStr.trim()){
+            try{parsed=JSON.parse(rawStr);}catch(e:any){json(res,200,vendorEnvelope(400,'请求体不是合法 JSON: '+(e?.message||'parse error'),[],0));return;}
+          }
+          if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
+            json(res,200,vendorEnvelope(400,'请求体不是合法 JSON 对象',[],0));
+            return;
+          }
+          json(res,200,externalVendorGapQuery(manager.queue.db,parsed,'http://'+host,xToken));
+          return;
+        }
+      }
       requireWeb(req.method==='POST',405,'METHOD_NOT_ALLOWED','模拟接口约定使用POST；真机方式待确认');
       requireWeb(req.headers.authorization==='Bearer '+process.env.SIM_VENDOR_TOKEN,401,'VENDOR_AUTH_REQUIRED','设备查询鉴权失败');
       const device=req.headers['x-sim-device-id'];requireWeb(typeof device==='string'&&validId(device),400,'DEVICE_REQUIRED','模拟器多设备查询必须明确设备');
@@ -74,6 +104,9 @@ const server=createServer(async(req,res)=>{
     }
     const current=session(req);
     if(req.method==='GET'&&url.pathname==='/api/session'){json(res,200,{csrf:current.csrf,username:'admin',api_url:apiUrl,platform_url:process.env.SIM_PLATFORM_URL||''});return;}
+    if(req.method==='GET'&&url.pathname==='/api/drills/catalog'){json(res,200,manager.workbench.drills.getCatalog());return;}
+    if(req.method==='GET'&&url.pathname==='/api/drills/status'){json(res,200,manager.workbench.drills.getStatus());return;}
+    if(req.method==='GET'&&url.pathname==='/api/drills/vendor-check'){json(res,200,manager.workbench.drills.vendorProtocolSelfCheck());return;}
     if(req.method==='GET'&&url.pathname==='/api/workbench/dispatch-orders'){json(res,200,await manager.workbench.dispatchOverview(Object.fromEntries(url.searchParams)));return;}
     if(req.method==='GET'&&url.pathname==='/api/workbench/state'){json(res,200,await manager.workbench.workbenchState(Object.fromEntries(url.searchParams)));return;}
     const wbSampleMatch=url.pathname.match(/^\/api\/workbench\/samples\/([^/]+)$/);
@@ -110,6 +143,9 @@ const server=createServer(async(req,res)=>{
       requireWeb(req.headers['x-sim-csrf']===current.csrf,403,'CSRF_DENIED','操作校验失败，请刷新页面重新登录');
       const input=await body(req);
       if(url.pathname==='/api/logout'){sessions.delete(cookie(req));res.setHeader('Set-Cookie','sim_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');json(res,200,{logged_out:true});return;}
+      if(url.pathname==='/api/drills/run'){json(res,200,await manager.workbench.drills.runSingle(input));return;}
+      if(url.pathname==='/api/drills/run-suite'){json(res,200,await manager.workbench.drills.runSuite(input));return;}
+      if(url.pathname==='/api/drills/cancel'){json(res,200,manager.workbench.drills.requestCancel());return;}
       if(url.pathname==='/api/workbench/dispatch-orders'){json(res,200,await manager.workbench.saveDispatchOrder(input));return;}
       if(url.pathname==='/api/workbench/dispatch-orders/delete'){json(res,200,await manager.workbench.removeDispatchOrder(input));return;}
       if(url.pathname==='/api/workbench/emit'){json(res,200,await manager.workbench.emitSingle(input));return;}
@@ -144,7 +180,7 @@ const server=createServer(async(req,res)=>{
     if(!known)console.error(JSON.stringify({event:'SIM_WEB_REQUEST_ERROR',time:new Date().toISOString()}));
   }
 });
-server.requestTimeout=15000;server.headersTimeout=10000;
+server.requestTimeout=120000;server.headersTimeout=15000;
 server.listen(port,process.env.SIM_WEB_BIND||'127.0.0.1',()=>console.log(JSON.stringify({event:'SIM_WEB_READY',port,auto_capture:false})));
 let stopping=false;
 for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,async()=>{

@@ -1,0 +1,56 @@
+{
+  "environment": "isolated",
+  "run": "RUN-01",
+  "revision": "v1.0.0",
+  "binding": {
+    "task": "TASK-01",
+    "spool": "SP-01"
+  },
+  "expected": [
+    {
+      "id": "REC-01",
+      "spool": "SP-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "unit": "mm",
+      "result": "超限"
+    }
+  ],
+  "afterFirst": 1,
+  "afterReplay": 2,
+  "readonlyWriteStatus": 403,
+  "history": [
+    {
+      "id": "REC-01",
+      "spool": "SP-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "unit": "mm",
+      "result": "超限"
+    }
+  ],
+  "export": [
+    {
+      "id": "REC-01",
+      "spool": "SP-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "0.010",
+      "unit": "mm",
+      "result": "超限"
+    }
+  ],
+  "archive": [
+    {
+      "id": "REC-01",
+      "spool": "SP-01",
+      "task": "TASK-01",
+      "at": "2026-11-01T10:00:00.000001Z",
+      "value": "-0.010",
+      "unit": "mm",
+      "result": "超限"
+    }
+  ]
+}

@@ -16,7 +16,7 @@
   "deviceId": "HY-JX-01",
   "pollIntervalMs": 10000,
   "heartbeatIntervalMs": 15000,
-  "overlapMs": 10000,
+  "overlapMs": 120000,
   "initialLookbackMs": 3600000,
   "idleFinishMs": 0,
   "limit": 200,

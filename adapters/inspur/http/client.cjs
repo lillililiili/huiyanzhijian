@@ -48,7 +48,7 @@ async function queryAll(config,query,onPage){
     insist(b.data.length<=remaining,'VENDOR_COUNT_INVALID');
     insist(b.data.length===Math.min(query.limit,remaining),'VENDOR_PAGE_INCOMPLETE');
     for(const row of b.data){insist(typeof row.id==='string'&&!seen.has(row.id),'VENDOR_PAGE_DUPLICATE_ID');seen.set(row.id,true);}
-    await onPage(b.data);
+    await onPage(b.data,b);
     if(seen.size===total)return seen.size;
   }
   throw Error('VENDOR_PAGE_LIMIT');

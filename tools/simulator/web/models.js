@@ -7,18 +7,20 @@ const geometryLabels={tape_width_mm:'铜带宽度',overlap_width_mm:'搭盖宽�
 const unitOf=metric=>metric==='WIRE_GAP'?'mm':'%';
 const parametersFor=metric=>({step_m:'0.04',sampling_interval_ms:40,speed_m_min:'60',lower:metric==='SHIELD_OVERLAP_RATE'?'10':'',upper:metric==='WIRE_GAP'?'3':metric==='OVALITY'?'8':''});
 function chooseTab(name){
- const allTabs=['workbench','specs','presets','cable','detector','feed','scanner','settings'];
- if(!allTabs.includes(name))name='workbench';activeTab=name;
+ const allTabs=['drills','workbench','specs','presets','cable','detector','feed','scanner','settings'];
+ if(!allTabs.includes(name))name='drills';activeTab=name;
  for(const tab of allTabs){const el=$(tab+'-module');if(el)el.hidden=tab!==name;}
- const isLegacy=name!=='workbench';
+ const isLegacy=!['drills','workbench'].includes(name);
  const legacyBar=$('legacy-mode-bar'),pageHead=$('legacy-page-heading'),compatDrawer=$('compat-nav-drawer');
  if(legacyBar)legacyBar.hidden=!isLegacy;
  if(pageHead)pageHead.hidden=!isLegacy;
  if(isLegacy&&compatDrawer)compatDrawer.hidden=false;
+ const manualBtn=$('toggle-manual-workbench');
+ if(manualBtn)manualBtn.textContent=name==='workbench'?'← 返回车间意外演练台':'手动高级发数';
  document.querySelectorAll('[data-tab]').forEach(a=>{if(a.dataset.tab===name)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
- const copy={workbench:['检测设备接口模拟','模拟产线检测设备实时接口返回任务单号、标准间隙、实测值与超限抓拍图像，并实时核对平台入库与判定回执。'],scanner:['扫码枪模拟','扫描任务条码，关联设备订单，查看采集与中心接收状态。'],presets:['四项随机预设','一次配置一根线缆的四项结果，预览确认后用于下一次送料。'],specs:['单项配置','按检测项配置规格，预览随机结果，确认后去送料。'],cable:['线缆模拟','管理待检测线缆，预设缺陷，查看检测记录。'],detector:['设备模拟','按检测项管理设备，查看配置和使用记录。'],feed:['送料模拟','选择线缆与设备，控制送料速度与进度。'],settings:['设置','集中修改模拟参数，查看同步与诊断记录。']}[name];
- $('page-title').textContent=copy[0];$('page-description').textContent=copy[1];document.title=copy[0]+' · 慧眼智检模拟器';
- if(name==='workbench'){if(location.hash&&location.hash!=='#workbench')history.replaceState(null,'',location.pathname+location.search);}
+ const copy={drills:['车间意外演练台','直接点选车间突发意外，左边看现场三幕回放，右边看主系统大白话核对结论。'],workbench:['手动高级发数工作台','开发人员专用：手动构造检测设备接口字段、连续发数与平台入库逐条对账。'],scanner:['扫码枪模拟','扫描任务条码，关联设备订单，查看采集与中心接收状态。'],presets:['四项随机预设','一次配置一根线缆的四项结果，预览确认后用于下一次送料。'],specs:['单项配置','按检测项配置规格，预览随机结果，确认后去送料。'],cable:['线缆模拟','管理待检测线缆，预设缺陷，查看检测记录。'],detector:['设备模拟','按检测项管理设备，查看配置和使用记录。'],feed:['送料模拟','选择线缆与设备，控制送料速度与进度。'],settings:['设置','集中修改模拟参数，查看同步与诊断记录。']}[name];
+ $('page-title').textContent=copy[0];$('page-description').textContent=copy[1];document.title='慧眼智检 · '+copy[0];
+ if(name==='drills'){if(location.hash&&location.hash!=='#drills')history.replaceState(null,'',location.pathname+location.search);}
  else if(location.hash!=='#'+name)location.hash=name;
 }
 window.addEventListener('hashchange',()=>chooseTab(location.hash.slice(1)));chooseTab(location.hash.slice(1));

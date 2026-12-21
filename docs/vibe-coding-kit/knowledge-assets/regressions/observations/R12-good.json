@@ -1,0 +1,22 @@
+{
+  "before": {
+    "T1": "A",
+    "T2": "A"
+  },
+  "moved": "T2",
+  "target": "B",
+  "after": {
+    "T1": "A",
+    "T2": "B"
+  },
+  "source_ident_before": [
+    "capture-old",
+    "BND0"
+  ],
+  "source_ident_after": [
+    "capture-old",
+    "BND0"
+  ],
+  "late_visible_spool": "B",
+  "audit_entries": 1
+}

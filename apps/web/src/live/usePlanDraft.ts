@@ -1,5 +1,6 @@
 import {useState} from 'react';
 import {ApiError, type ApiClient, type Person} from './api';
+import {safeRandomUUID} from '../shared/uuid';
 
 type Item = Record<string, unknown>;
 type Draft = {name: string; items: Item[]; labels: Record<string,string>; pendingKey?: string};
@@ -33,7 +34,7 @@ export function usePlanDraft(user: Person) {
   }
   async function save(api: ApiClient) {
     if (!draft.name.trim() || !draft.items.length) throw Error('请填写计划名称并添加执行项');
-    const pending = {...draft,pendingKey:draft.pendingKey || crypto.randomUUID()};
+    const pending = {...draft,pendingKey:draft.pendingKey || safeRandomUUID()};
     // Persist before sending: refreshing after a lost response must reuse this exact request.
     update(pending,true);
     try {

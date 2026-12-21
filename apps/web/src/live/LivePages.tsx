@@ -33,9 +33,10 @@ import "./live.css";
 type Props={workspaceStatus?:"loading"|"ready"|"failed";route:string;params:URLSearchParams;api:ApiClient;commands:Commands;data:Workspace;user:Person;refresh:()=>Promise<void>;prepareForms?:()=>Promise<void>};
 const status=(state:string)=><Badge tone={state==="RUNNING"?"blue":state==="ENDED"?"gray":"amber"}>{taskState[state]||"状态待确认"}</Badge>;
 function TaskDetail({task,data,commands,refresh,user,api,params}: {task:Task;data:Workspace;commands:Commands;refresh:()=>Promise<void>;user:Person;api:ApiClient;params:URLSearchParams}){
-  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[ending,setEnding]=useState(false),[editingInfo,setEditingInfo]=useState(false);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[ending,setEnding]=useState(false),[editingInfo,setEditingInfo]=useState(false),[correctingOrder,setCorrectingOrder]=useState(false),[voiding,setVoiding]=useState(false);
   const write=user.permissions.includes("task:write"); const scanDriven=task.data_environment==="SIMULATED";
   async function start(){setBusy(true);setError("");try{await commands.run(`/tasks/${task.id}:start`,{},String(task.version));await refresh();}catch(e){setError((e as Error).message);await refresh();}finally{setBusy(false);}}
+  async function restoreTask(){setBusy(true);setError("");try{await commands.run(`/tasks/${task.id}:restore`,{},String(task.version));await refresh();}catch(e){setError((e as Error).message);await refresh();}finally{setBusy(false);}}
   const currentSpoolCode=data.spools.find(s=>s.id===task.spool_id)?.spool_code?.trim()||task.current_spool_code?.trim()||task.context_snapshot.spool_code?.trim()||"—";
   const currentOrderCode=data.orders.find(o=>o.id===task.work_order_id)?.external_code?.trim()||task.current_order_code?.trim()||task.context_snapshot.external_code?.trim()||"—";
   const applicableSpecs=data.catalog.product_specification.filter(s=>s.enabled&&data.catalog.specification_applicability.some(a=>a.specification_id===s.id&&a.process_id===task.process_id&&a.metric_code===(task.metric_code==="SHEATH_THICKNESS"?"OVALITY":task.metric_code)));
@@ -48,6 +49,7 @@ function TaskDetail({task,data,commands,refresh,user,api,params}: {task:Task;dat
   const source=useTaskOrderSource(api,task);
   const boundNo=task.odm_line_id?.trim()||task.context_snapshot?.odm_line_id?.trim()||source;
   const canEditInfo=write&&task.state!=="CANCELLED"&&!(wireGapOnly&&boundNo);
+  const canCorrectEndedOdmOrder=write&&wireGapOnly&&Boolean(boundNo)&&task.state==="ENDED";
   const specPending=!wireGapOnly&&Boolean(task.context_snapshot.specification_pending&&task.specification_id===task.context_snapshot.specification?.id);
   const canKeepSpec=!specPending&&applicableSpecs.some(s=>s.id===task.specification_id);
   const fallbackSpecId=applicableSpecs.find(s=>s.id===task.specification_id)?.id||applicableSpecs[0]?.id||task.specification_id;
@@ -60,7 +62,9 @@ function TaskDetail({task,data,commands,refresh,user,api,params}: {task:Task;dat
       </Field>
   );
   const primaryNo=taskOrderLabel({...task,current_spool_code:currentSpoolCode,current_order_code:currentOrderCode},{odm_line_id:source});
-  const meta: [string,ReactNode][]=[["任务单号",<ShortIdCopy value={primaryNo} prefix=""/>]];
+  const meta: [string,ReactNode][]=[["任务单号",<><ShortIdCopy value={primaryNo} prefix=""/>{task.report_excluded&&<> <Badge tone="amber">已作废（不计入报告）</Badge></>}</>]];
+  if(boundNo&&boundNo!==primaryNo) meta.push(["设备原始单号",`${boundNo}（已更正）`]);
+  if(task.report_excluded&&task.report_exclude_reason) meta.push(["作废说明",task.report_exclude_reason]);
   if(specPending) meta.push(["判定状态",<span><Badge tone="warn">规格待确认</Badge> 暂不判定。{write&&task.state!=="CANCELLED"&&"可在“完善任务信息”中指定。"}</span>]);
   meta.push(["工序 / 检测项",`${data.catalog.inspection_process.find(p=>p.id===task.process_id)?.name||task.process_id} · ${names[task.metric_code]}`],["执行设备",deviceDisplayLabel(data, task.device_id)]);
   if(!wireGapOnly)meta.push(["计划长度",task.planned_length_m != null ? `${trimNumber(task.planned_length_m)} m` : "未设定"]);
@@ -74,13 +78,36 @@ function TaskDetail({task,data,commands,refresh,user,api,params}: {task:Task;dat
         </>}
   </>;
   const backParam=params.get("back"),backMonitor=backParam==="monitor"||backParam==="dashboard";
-  return <><PageTitle title="检测任务详情" subtitle="任务单、判定限值、采样与状态" actions={<><HashLink route={backMonitor?"monitor":backParam||"tasks"}>{backMonitor?"返回综合监控":backParam?.startsWith("workorders?")?"返回工单详情":backParam?.startsWith("trace?")?"返回线缆详情":backParam?.startsWith("history?")?"返回历史查询":backParam?.includes("view=plans")?"返回批量计划":backParam?.startsWith("detection?")?"返回检测":"返回任务列表"}</HashLink>{canEditInfo&&<Button disabled={busy} onClick={()=>setEditingInfo(true)}>完善任务信息</Button>}{write&&!scanDriven&&task.state==="CREATED"&&<Button primary disabled={busy} onClick={()=>void start()}>开始检测</Button>}{write&&!scanDriven&&task.state==="RUNNING"&&<Button disabled={busy} onClick={()=>setEnding(true)}>结束检测</Button>}</>}/>
+  return <><PageTitle title="检测任务详情" subtitle="任务单、判定限值、采样与状态" actions={<><HashLink route={backMonitor?"monitor":backParam||"tasks"}>{backMonitor?"返回综合监控":backParam?.startsWith("workorders?")?"返回工单详情":backParam?.startsWith("trace?")?"返回线缆详情":backParam?.startsWith("history?")?"返回历史查询":backParam?.includes("view=plans")?"返回批量计划":backParam?.startsWith("detection?")?"返回检测":"返回任务列表"}</HashLink>{canEditInfo&&<Button disabled={busy} onClick={()=>setEditingInfo(true)}>完善任务信息</Button>}{canCorrectEndedOdmOrder&&<Button disabled={busy} onClick={()=>setCorrectingOrder(true)}>更正单号</Button>}{write&&!scanDriven&&task.state==="CREATED"&&<Button primary disabled={busy} onClick={()=>void start()}>开始检测</Button>}{write&&!scanDriven&&task.state==="RUNNING"&&<Button disabled={busy} onClick={()=>setEnding(true)}>结束检测</Button>}{write&&task.state==="ENDED"&&(task.report_excluded?<Button disabled={busy} onClick={()=>void restoreTask()}>恢复计入</Button>:<Button disabled={busy} onClick={()=>setVoiding(true)}>作废</Button>)}</>}/>
     {error&&<Note><span role="alert">{error}</span></Note>}<Panel core title="任务与生产快照" tools={<div className="row" style={{gap:8}}><HashLink route={`detection?metric=${shortCode(task.metric_code)}&task=${task.id}`}>{task.state==="RUNNING"?"进入实时检测":"进入检测回看"}</HashLink><HashLink route={`history?task_id=${task.id}`}>查询历史记录</HashLink>{status(task.state)}</div>}><div className="detail-grid task-facts">{meta.map(([label,value])=><div className="meta-item" key={label}><span className="muted small">{label}</span><div>{value}</div></div>)}</div><Note>{scanDriven&&["SHIELD_OVERLAP_RATE","WIRE_GAP"].includes(task.metric_code)?"设备输入任务单号后自动开始检测；换单号自动切换任务。":scanDriven?"扫描任务码开始检测；扫下一任务码自动切换；边缘关机即结束。":"开始后需采集端确认绑定。同一设备切换任务单前先结束当前任务。"}</Note>{task.simultaneous_tasks?.length? <Note>同设备同时检测两项 · {task.simultaneous_tasks.map(t=><HashLink key={t.id} route={`task?id=${t.id}`}>{names[t.metric_code]} </HashLink>)} · 统一扫码启停，各自保存结果。</Note>:null}{!wireGapOnly&&<details className="ux-technical"><summary>展开技术排障标识</summary>{technicalDetails}</details>}
     </Panel>
     <TaskActivityPanel api={api} task={task}/><TaskProcess api={api} task={task} primaryNo={primaryNo} technicalDetails={technicalDetails}/>
     {ending&&<Modal title="结束本次检测" open onClose={()=>setEnding(false)} submitLabel="确认结束" onSubmit={async v=>{await commands.run(`/tasks/${task.id}:end`,{reason:String(v.get("reason")).trim()},String(task.version));await refresh();}}><Field label="结束原因"><TextInput name="reason" required maxLength={1000}/></Field><Note>请先停止该设备采样。结束不代表质量合格。</Note></Modal>}
+    {voiding&&<Modal title="标记作废（不计入报告）" open onClose={()=>setVoiding(false)} submitLabel="确认作废" onSubmit={async v=>{const reason=String(v.get("reason")||"").trim();await commands.run(`/tasks/${task.id}:void`,{reason:reason||undefined},String(task.version));setVoiding(false);await refresh();}}><Field label="作废原因（选填）"><TextInput name="reason" maxLength={500} placeholder="例：试机调试 / 整盘重测作废"/></Field><Note>作废后该轮（含同次双测径关联项）不计入后续新生成的质量报告；已归档的历史报告不受影响，原始测量记录与报警保留不删，随时可恢复计入。</Note></Modal>}
+    {canCorrectEndedOdmOrder&&correctingOrder&&<Modal title="更正任务单号" open onClose={()=>setCorrectingOrder(false)} submitLabel="确认更正" onSubmit={async v=>{
+      const nextNo=String(v.get("correct_task_order_no")||"").trim();
+      const reason=String(v.get("reason")||"").trim();
+      if(!nextNo)throw Error("请输入更正后的任务单号");
+      if(!reason)throw Error("请填写更正原因");
+      const preserveSpool=currentSpoolCode!=="—"&&currentSpoolCode!==primaryNo&&currentSpoolCode!==boundNo;
+      await commands.run(`/tasks/${task.id}:production-info`,{
+        work_order_code:nextNo,
+        spool_code:preserveSpool?currentSpoolCode:nextNo,
+        specification_id:task.specification_id,
+        planned_length_m:task.planned_length_m??null,
+        reason,
+        correct_task_order:true,
+      },String(task.version));
+      setCorrectingOrder(false);
+      await refresh();
+    }}>
+      <Field label="更正后任务单号"><TextInput key={primaryNo} name="correct_task_order_no" aria-label="更正后任务单号" value={primaryNo} required maxLength={128}/></Field>
+      {boundNo&&<div className="muted small">设备原始上报单号：{boundNo}（更正后将归入新单号统计与质量报告）</div>}
+      <Field label="更正说明"><TextInput name="reason" aria-label="更正说明" value="现场单号录入纠错" required maxLength={1000}/></Field>
+      <Note>仅更正业务归属单号，不改动已采集的测量数值与设备原始报文。</Note>
+    </Modal>}
     {canEditInfo&&editingInfo&&<Modal title="完善任务信息" open onClose={()=>setEditingInfo(false)} submitLabel="保存修改" onSubmit={async v=>{
-      const number=boundNo||String(v.get("task_order_no")||"").trim();
+      const number=boundNo?primaryNo:String(v.get("task_order_no")||"").trim();
       // 接口按整组字段保存，隐藏计划长度时必须原样传回，避免更正单号清空历史值。
       const length=wireGapOnly ? task.planned_length_m ?? null : String(v.get("planned_length_m")||"").trim()||null;
       const reason=String(v.get("reason")||"").trim();

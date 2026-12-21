@@ -1,0 +1,21 @@
+{
+  "url": "fixture",
+  "isolated": true,
+  "requiredWidths": [
+    390,
+    1366
+  ],
+  "maxControlWidth": 100,
+  "expectedRoute": "#history",
+  "expectedValue": "fail",
+  "expectedRow": "超限记录 01",
+  "selectors": {
+    "toggle": "#toggle",
+    "filter": "#state",
+    "apply": "#apply",
+    "next": "#next",
+    "back": "#back",
+    "control": "#state",
+    "row": "#row"
+  }
+}

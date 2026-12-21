@@ -136,6 +136,8 @@ export const apiCodeNames: Record<string, string> = {
   TASK_STATE_CONFLICT: '当前任务状态不允许此操作',
   TASK_BINDING_INVALID: '设备、规格或工序绑定不相容',
   DEVICE_OCCUPIED: '该设备当前已有运行中任务',
+  ODM_DEFAULT_LINE_UNASSIGNED: '设备未录入任务单号',
+  ODM_TIME_CONFLICT: '采样时间冲突或设备时钟超前',
   METRIC_DISABLED: '当前系统未启用该检测项',
   FEATURE_NOT_IMPLEMENTED: '该功能当前阶段暂未开放',
 };
@@ -162,6 +164,8 @@ export const auditActionNames: Record<string, string> = {
   TASK_START: '启动检测任务',
   TASK_END: '结束检测任务',
   TASK_CANCEL: '取消检测任务',
+  TASK_VOIDED: '标记检测任务作废',
+  TASK_RESTORED: '恢复已作废检测任务',
   TASK_REASSOCIATED: '更正任务关联盘号',
   TASK_PRODUCTION_INFO_UPDATED: '补录任务生产与规格信息',
   ODM_ORDER_AUTO_BOUND: '设备工单自动绑定任务',

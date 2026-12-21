@@ -8,6 +8,7 @@ import {vendorContract,vendorQuery,readVendorPicture} from './vendor-http';
 import {observeCable,fixed,insist,ModelError,type Cable,type Defect,type Metric} from './cable-model';
 import {detect,buildOpmac170A2DObservation,type Detector} from './device-model';
 import {edgeRequest} from './edge-client';
+import {ShopfloorDrillRunner} from './shopfloor-drills';
 
 const adapterRoots=[
  process.env.INSPUR_ADAPTER_ROOT,
@@ -149,6 +150,11 @@ export class WorkbenchManager {
  private bgBusy=false;
  private bgPromise:Promise<void>|null=null;
  private closing=false;
+ private drillExclusiveActive=false;
+ private guardEpochSeq=0;
+ private pendingDrillGuardAllowedIds=new Map<string,{allowedIds:string[];epoch:number}>();
+ private streamStepInFlight=false;
+ public readonly drills:ShopfloorDrillRunner;
  private stream:StreamState={
   run_token:'',
   active:false,
@@ -288,6 +294,23 @@ export class WorkbenchManager {
    `);
   }
 
+  this.queue.db.exec(`
+   CREATE TABLE IF NOT EXISTS sim_drill_guard_state(
+    device_id TEXT PRIMARY KEY,
+    allowed_json TEXT NOT NULL,
+    guard_epoch INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+   );
+  `);
+  const savedGuards=this.queue.db.prepare('SELECT device_id,allowed_json,guard_epoch FROM sim_drill_guard_state').all() as any[];
+  for(const g of savedGuards){
+   let arr:string[]=[];
+   try{const parsed=JSON.parse(g.allowed_json);if(Array.isArray(parsed))arr=parsed.filter((x:any)=>typeof x==='string');}catch{}
+   const ep=Math.max(1,Number(g.guard_epoch||1));
+   this.guardEpochSeq=Math.max(this.guardEpochSeq,ep);
+   this.pendingDrillGuardAllowedIds.set(String(g.device_id),{allowedIds:arr,epoch:ep});
+  }
+
   this.seedDirtyDevicesFromDisk();
 
   if(process.env.SIM_VENDOR_BASE_URL&&process.env.SIM_VENDOR_TOKEN){
@@ -297,6 +320,101 @@ export class WorkbenchManager {
    },2500);
    this.bgTimer.unref();
   }
+  this.drills=new ShopfloorDrillRunner({
+   db:this.queue.db,
+   apiUrl:this.apiUrl,
+   platformUrl:process.env.SIM_PLATFORM_URL||'http://127.0.0.1:4181',
+   deviceToken:this.deviceToken,
+   hasActiveStream:(deviceId:string)=>Boolean(this.stream.active&&this.stream.device_id===deviceId),
+   activeStreamLineId:(deviceId:string)=>this.stream.active&&this.stream.device_id===deviceId?String(this.stream.line_id||''):'',
+   prepareForDrill:async(deviceId:string,allowStopStream=false,confirmedStreamToken:string|null=null)=>{
+    const wasCollectorPaused=this.collectorPaused;
+    this.drillExclusiveActive=true;
+    try{
+     if(this.stream.active&&this.stream.device_id===deviceId){
+      const curTok=String(this.stream.run_token||'');
+      if(!allowStopStream||!confirmedStreamToken||confirmedStreamToken!==curTok){
+       this.drillExclusiveActive=false;
+       return {wasCollectorPaused,streamActiveBlocked:true,streamLine:String(this.stream.line_id||'连续发数'),streamToken:curTok};
+      }
+      this.stopStreamIfMatchesDevice(deviceId,null);
+     }
+     this.collectorPaused=true;
+     for(let i=0;i<60&&(this.stream.in_flight||this.streamStepInFlight);i++)await new Promise(r=>setTimeout(r,50));
+     const inflight=this.pollInFlight.get(deviceId);
+     if(inflight)await inflight.catch(()=>{});
+     if(this.bgPromise)await this.bgPromise.catch(()=>{});
+     return {wasCollectorPaused,streamActiveBlocked:false,streamLine:'',streamToken:''};
+    }catch(err){
+     this.drillExclusiveActive=false;
+     this.collectorPaused=wasCollectorPaused;
+     throw err;
+    }
+   },
+   inspectManualBacklog:(deviceId:string)=>{
+    const rawUnpolled=this.queue.db.prepare(
+     "SELECT record_id,line_id,extra_json FROM sim_workbench_sample WHERE device_id=? AND metric='WIRE_GAP' AND handled_in_collector=0 ORDER BY seq ASC"
+    ).all(deviceId) as any[];
+    const ids:string[]=[];
+    const lines=new Set<string>();
+    const taskIds=new Set<string>();
+    for(const r of rawUnpolled){
+     let isDrill=false;
+     if(r.extra_json){try{isDrill=Boolean(JSON.parse(r.extra_json)?.drill);}catch{}}
+     const lid=String(r.line_id||'').trim();
+     if(!isDrill&&!lid.toUpperCase().startsWith('SIM-DRILL-')){
+      ids.push(`wb:${r.record_id}`);
+      lines.add(lid||'未填单号');
+     }
+    }
+    const col=this.ensureOdmCollector(deviceId,'WIRE_GAP');
+    if(col?.db){
+     const pendOut=col.db.prepare("SELECT id,line_id,payload FROM outbox WHERE state='PENDING'").all() as any[];
+     for(const o of pendOut){
+      const lid=String(o.line_id||'').trim();
+      if(!lid.toUpperCase().startsWith('SIM-DRILL-')){
+       ids.push(`out:${o.id}`);
+       lines.add(lid||'待上传记录');
+       if(o.payload){try{const tid=JSON.parse(o.payload)?.task_id;if(typeof tid==='string'&&tid.trim())taskIds.add(tid.trim());}catch{}}
+      }
+     }
+     const cwRows=col.db.prepare('SELECT id,source_json FROM clock_wait WHERE device_id=?').all(deviceId) as any[];
+     for(const cw of cwRows){
+      let lid='';
+      if(cw.source_json){try{lid=String(JSON.parse(cw.source_json)?.lineId||'').trim();}catch{}}
+      if(!lid.toUpperCase().startsWith('SIM-DRILL-')){
+       ids.push(`cw:${cw.id}`);
+       lines.add(lid||'快钟暂存');
+      }
+     }
+    }
+    return {ids,lines:[...lines],taskIds:[...taskIds]};
+   },
+   beginFormalDrillGuard:(deviceId:string)=>{
+    this.setDrillGuard(deviceId,[]);
+   },
+   restoreAfterDrill:(wasCollectorPaused:boolean,protectGuard?:{deviceId:string;allowedIds:string[]}|null)=>{
+    this.drillExclusiveActive=false;
+    this.collectorPaused=wasCollectorPaused;
+    if(protectGuard){
+     this.setDrillGuard(protectGuard.deviceId,protectGuard.allowedIds);
+     return;
+    }
+    this.clearAllDrillGuards();
+    if(!this.collectorPaused){
+     this.seedDirtyDevicesFromDisk();
+     void this.backgroundReconcile();
+    }
+   },
+   pollDeviceNow:(deviceId:string,opts?:{keepSession?:boolean;allowedRunningTaskIds?:string[]})=>this.pollNow(deviceId,'WIRE_GAP',{fromDrill:true,...opts}),
+   getOdmCollector:(deviceId:string)=>this.ensureOdmCollector(deviceId,'WIRE_GAP'),
+   syncHandled:(deviceId:string)=>{
+    const col=this.ensureOdmCollector(deviceId,'WIRE_GAP');
+    if(col)this.syncHandledFlags(deviceId,'WIRE_GAP',col);
+   },
+   bumpCount:(deviceId:string,delta:number)=>this.bumpDeviceCount(deviceId,'WIRE_GAP',delta),
+   nextWorkbenchSeq:()=>this.nextSeq(),
+  });
  }
 
  private seedDirtyDevicesFromDisk(){
@@ -748,15 +866,20 @@ export class WorkbenchManager {
   const badSkippedIds:string[]=[];
   if(hasSkip){
    const skipRows=targetDb.prepare(
-    "SELECT id FROM skipped_unlabeled WHERE json_valid(source_json) AND TRIM(COALESCE(json_extract(source_json,'$.lineId'),''))!=''"
+    "SELECT id FROM skipped_unlabeled WHERE COALESCE(reason,'')!='DEFAULT_FIXED_LINE_ID' AND json_valid(source_json) AND TRIM(COALESCE(json_extract(source_json,'$.lineId'),''))!=''"
    ).all() as Array<{id:string}>;
    for(const sr of skipRows)badSkippedIds.push(String(sr.id));
    const checkLabeledLocal=this.queue.db.prepare(
-    'SELECT 1 FROM sim_workbench_sample WHERE device_id=? AND record_id=? AND length(TRIM(line_id))>0 LIMIT 1'
+    "SELECT 1 FROM sim_workbench_sample WHERE device_id=? AND record_id=? AND length(TRIM(line_id))>0 AND TRIM(line_id)!='1' LIMIT 1"
    );
-   const allSkips=targetDb.prepare('SELECT id FROM skipped_unlabeled').all() as Array<{id:string}>;
+   const allSkips=targetDb.prepare('SELECT id,reason FROM skipped_unlabeled').all() as Array<{id:string;reason?:string}>;
    for(const sr of allSkips){
-    if(checkLabeledLocal.get(deviceId,String(sr.id)))badSkippedIds.push(String(sr.id));
+    if(sr.reason==='DEFAULT_FIXED_LINE_ID'){
+     if(checkLabeledLocal.get(deviceId,String(sr.id)))badSkippedIds.push(String(sr.id));
+    }else{
+     const anyLabel=this.queue.db.prepare('SELECT 1 FROM sim_workbench_sample WHERE device_id=? AND record_id=? AND length(TRIM(line_id))>0 LIMIT 1').get(deviceId,String(sr.id));
+     if(anyLabel)badSkippedIds.push(String(sr.id));
+    }
    }
   }
 
@@ -786,15 +909,21 @@ export class WorkbenchManager {
     if(hasSkip){
      const txBadSkips=new Set<string>();
      const skipRowsTx=targetDb.prepare(
-      "SELECT id FROM skipped_unlabeled WHERE json_valid(source_json) AND TRIM(COALESCE(json_extract(source_json,'$.lineId'),''))!=''"
+      "SELECT id FROM skipped_unlabeled WHERE COALESCE(reason,'')!='DEFAULT_FIXED_LINE_ID' AND json_valid(source_json) AND TRIM(COALESCE(json_extract(source_json,'$.lineId'),''))!=''"
      ).all() as Array<{id:string}>;
      for(const sr of skipRowsTx)txBadSkips.add(String(sr.id));
-     const checkLabeledTx=this.queue.db.prepare(
+     const checkNonDefTx=this.queue.db.prepare(
+      "SELECT 1 FROM sim_workbench_sample WHERE device_id=? AND record_id=? AND length(TRIM(line_id))>0 AND TRIM(line_id)!='1' LIMIT 1"
+     );
+     const checkAnyLabelTx=this.queue.db.prepare(
       'SELECT 1 FROM sim_workbench_sample WHERE device_id=? AND record_id=? AND length(TRIM(line_id))>0 LIMIT 1'
      );
-     const allSkipsTx=targetDb.prepare('SELECT id FROM skipped_unlabeled').all() as Array<{id:string}>;
+     const allSkipsTx=targetDb.prepare('SELECT id,reason FROM skipped_unlabeled').all() as Array<{id:string;reason?:string}>;
      for(const sr of allSkipsTx){
-      if(checkLabeledTx.get(deviceId,String(sr.id)))txBadSkips.add(String(sr.id));
+      const hit=sr.reason==='DEFAULT_FIXED_LINE_ID'
+       ?checkNonDefTx.get(deviceId,String(sr.id))
+       :checkAnyLabelTx.get(deviceId,String(sr.id));
+      if(hit)txBadSkips.add(String(sr.id));
      }
      if(txBadSkips.size>0){
       const delSkip=targetDb.prepare('DELETE FROM skipped_unlabeled WHERE id=?');
@@ -1551,7 +1680,8 @@ export class WorkbenchManager {
      const pendingOutbox=Number((collector.db.prepare("SELECT count(*) AS n FROM outbox WHERE state='PENDING'").get() as any)?.n||0);
      const pendingImg=this.collectorPendingImgCount(collector);
      if(earliestUnpolled!==null||pendingOutbox>0||pendingImg>0){
-      await this.pollNow(deviceId,metric).catch(()=>{});
+      const guardEntry=this.pendingDrillGuardAllowedIds.get(deviceId);
+      await this.pollNow(deviceId,metric,guardEntry!==undefined?{allowedRunningTaskIds:guardEntry.allowedIds}:{}).catch(()=>{});
      }
      if(this.closing||this.collectorPaused)break;
      // Run syncCenterEvaluations FIRST (which may trigger ensureOdmCollector & finish a deferred legacy migration),
@@ -1578,12 +1708,24 @@ export class WorkbenchManager {
   return run;
  }
 
- async pollNow(deviceId='HY-JX-01',metric='WIRE_GAP',options:{requireAuth?:boolean}={}){
+ async pollNow(deviceId='HY-JX-01',metric='WIRE_GAP',options:{requireAuth?:boolean;fromDrill?:boolean;keepSession?:boolean;allowedRunningTaskIds?:string[]}={}){
   if(this.closing)return {polled:false,reason:'SHUTTING_DOWN'};
+  if(this.drillExclusiveActive&&!options.fromDrill)return {polled:false,reason:'DRILL_ACTIVE'};
   insist(typeof deviceId==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId),'设备编号格式无效');
+  const preAuthGuardEpoch=this.guardEpochSeq;
   if(options.requireAuth){
    await this.assertDeviceAuthorized(deviceId);
+   if(this.drillExclusiveActive&&!options.fromDrill)return {polled:false,reason:'DRILL_ACTIVE'};
+   const curGuard=this.pendingDrillGuardAllowedIds.get(deviceId);
+   if(curGuard&&curGuard.epoch>preAuthGuardEpoch){
+    options={...options,allowedRunningTaskIds:curGuard.allowedIds};
+   }else{
+    this.clearDrillGuard(deviceId,preAuthGuardEpoch);
+   }
+  }else if(!options.fromDrill&&options.allowedRunningTaskIds===undefined&&this.pendingDrillGuardAllowedIds.has(deviceId)){
+   options={...options,allowedRunningTaskIds:this.pendingDrillGuardAllowedIds.get(deviceId)!.allowedIds};
   }
+  if(this.drillExclusiveActive&&!options.fromDrill)return {polled:false,reason:'DRILL_ACTIVE'};
   if(![GAP,OVERLAP].includes(metric)){
    const resolved=this.resolveMetricForDevice(deviceId);
    metric=resolved||GAP;
@@ -1625,7 +1767,7 @@ export class WorkbenchManager {
   const task=(async()=>{
    try{
     // Re-check /ingestion/profile on each poll tick so revoked devices fail closed immediately even in background polls.
-    collector.profileChecked=false;
+    if(!options.keepSession)collector.profileChecked=false;
     const pollEndMs=Date.now()+1000;
     const earliestUnpolled=this.syncHandledFlags(deviceId,metric,collector);
     if(earliestUnpolled!==null){
@@ -1645,7 +1787,10 @@ export class WorkbenchManager {
      limit:collector.config.limit||200,
      ...(metric==='WIRE_GAP'?{dataType:'GAP'}:{}),
     };
-    const summary=await collector.pollOnce(pollEndMs,{backgroundImages:false});
+    const summary=await collector.pollOnce(pollEndMs,{
+     backgroundImages:false,
+     ...(Array.isArray(options.allowedRunningTaskIds)?{allowedRunningTaskIds:options.allowedRunningTaskIds}:{}),
+    });
     const polledAt=new Date().toISOString();
     this.lastActualPollHttp.set(deviceId,{
      polled_at:polledAt,
@@ -1677,10 +1822,38 @@ export class WorkbenchManager {
   return task;
  }
 
+ private setDrillGuard(deviceId:string,allowedIds:string[]){
+  const clean=[...new Set(allowedIds.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))];
+  const epoch=++this.guardEpochSeq;
+  this.pendingDrillGuardAllowedIds.set(deviceId,{allowedIds:clean,epoch});
+  this.queue.db.prepare(
+   `INSERT INTO sim_drill_guard_state(device_id,allowed_json,guard_epoch,updated_at) VALUES(?,?,?,?)
+    ON CONFLICT(device_id) DO UPDATE SET allowed_json=EXCLUDED.allowed_json,guard_epoch=EXCLUDED.guard_epoch,updated_at=EXCLUDED.updated_at`
+  ).run(deviceId,JSON.stringify(clean),epoch,new Date().toISOString());
+ }
+
+ private clearDrillGuard(deviceId:string,maxEpoch?:number){
+  const cur=this.pendingDrillGuardAllowedIds.get(deviceId);
+  if(cur&&maxEpoch!==undefined&&cur.epoch>maxEpoch)return;
+  this.pendingDrillGuardAllowedIds.delete(deviceId);
+  if(maxEpoch!==undefined){
+   this.queue.db.prepare('DELETE FROM sim_drill_guard_state WHERE device_id=? AND guard_epoch<=?').run(deviceId,maxEpoch);
+  }else{
+   this.queue.db.prepare('DELETE FROM sim_drill_guard_state WHERE device_id=?').run(deviceId);
+  }
+ }
+
+ private clearAllDrillGuards(){
+  this.pendingDrillGuardAllowedIds.clear();
+  this.queue.db.prepare('DELETE FROM sim_drill_guard_state').run();
+ }
+
  setCollectorControl(b:any){
-  insist(b&&typeof b.paused==='boolean','请明确设置轮询暂停或开启状态');
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再调整采集轮询开关');
+  insist(b&&typeof b==='object'&&!Array.isArray(b)&&typeof b.paused==='boolean','请明确设置轮询暂停或开启状态');
   this.collectorPaused=b.paused;
   if(!this.collectorPaused){
+   this.clearAllDrillGuards();
    this.seedDirtyDevicesFromDisk();
    void this.backgroundReconcile();
   }
@@ -2347,12 +2520,14 @@ export class WorkbenchManager {
  }
 
  async emitSingle(b:any){
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再手动发数');
   insist(b&&typeof b==='object'&&!Array.isArray(b),'请求参数格式错误');
   const metric=(b.metric||'WIRE_GAP') as Metric;
   insist(['WIRE_GAP','SHIELD_OVERLAP_RATE','OVALITY'].includes(metric),'不支持的检测项目');
   const defaultDevice=metric==='WIRE_GAP'?'HY-JX-01':metric==='SHIELD_OVERLAP_RATE'?'HY-DG-01':'HY-BY-01';
   const deviceId=typeof b.device_id==='string'&&b.device_id.trim()?b.device_id.trim():defaultDevice;
   await this.assertDeviceAuthorized(deviceId);
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再手动发数');
   this.assertStorageCapacity(1);
 
   const lineId=typeof b.line_id==='string'?b.line_id.trim():'';
@@ -2434,11 +2609,13 @@ export class WorkbenchManager {
  }
 
  async emitPhysicsBatch(b:any){
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再批量发数');
   insist(b&&typeof b==='object'&&!Array.isArray(b),'请求参数格式错误');
   const metric=(b.metric||'WIRE_GAP') as 'WIRE_GAP'|'SHIELD_OVERLAP_RATE';
   insist(['WIRE_GAP','SHIELD_OVERLAP_RATE'].includes(metric),'物理缺陷区段批量接口池模拟当前支持铜丝间隙与搭盖率（双测径请用单步或兼容送料）');
   const deviceId=typeof b.device_id==='string'&&b.device_id.trim()?b.device_id.trim():(metric==='WIRE_GAP'?'HY-JX-01':'HY-DG-01');
   await this.assertDeviceAuthorized(deviceId);
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再批量发数');
 
   const lineId=typeof b.line_id==='string'?b.line_id.trim():'';
   insist(lineId.length<=128&&!/[\x00-\x1f\x7f]/.test(lineId),'任务单号格式无效');
@@ -2585,6 +2762,7 @@ export class WorkbenchManager {
    this.stopStreamIfMatchesDevice(deviceId,null);
    return this.streamStatusForDevice(deviceId,metric);
   }
+  insist(!this.drillExclusiveActive,'正在执行车间意外自动演练，请等待演练结束后再开启连续发数');
   const lineId=metric==='OVALITY'?'':(typeof b.line_id==='string'?b.line_id.trim():'');
   const intervalMs=Math.max(400,Math.min(15000,Number(b.interval_ms||1500)));
   const processWidthMm=b.process_width_mm===null?null:Math.max(0.01,Math.min(1000,Number(b.process_width_mm??3.0)));
@@ -2620,8 +2798,9 @@ export class WorkbenchManager {
   this.stream=nextStream;
 
   const stepOne=async()=>{
-   if(this.closing||this.stream!==nextStream||this.stream.run_token!==runToken||!nextStream.active||nextStream.in_flight)return;
+   if(this.closing||this.drillExclusiveActive||this.stream!==nextStream||this.stream.run_token!==runToken||!nextStream.active||nextStream.in_flight)return;
    nextStream.in_flight=true;
+   this.streamStepInFlight=true;
    const isOver=Math.random()*100<nextStream.defect_rate_pct;
    const curSeat=Number(nextStream.seat_m.toFixed(4));
    // Exact physical displacement: v (m/min) * dt (ms) / 60000 (no artificial 0.5m minimum floor).
@@ -2653,6 +2832,7 @@ export class WorkbenchManager {
     }
    }finally{
     nextStream.in_flight=false;
+    this.streamStepInFlight=false;
    }
   };
   await stepOne();

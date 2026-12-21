@@ -1,0 +1,43 @@
+{
+  "url": "fixture",
+  "isolated": true,
+  "requiredWidths": [
+    390,
+    1366
+  ],
+  "maxControlWidth": 100,
+  "expectedRoute": "#history",
+  "expectedValue": "fail",
+  "expectedRow": "超限记录 01",
+  "selectors": {
+    "toggle": "#toggle",
+    "filter": "#state",
+    "apply": "#apply",
+    "next": "#next",
+    "back": "#back",
+    "control": "#state",
+    "row": "#row"
+  },
+  "views": [
+    {
+      "width": 390,
+      "controlWidth": 553,
+      "scrollWidth": 390,
+      "value": "fail",
+      "route": "#history",
+      "result": "超限记录 01",
+      "errors": [],
+      "screenshot": "viewport-390.png"
+    },
+    {
+      "width": 1366,
+      "controlWidth": 88,
+      "scrollWidth": 1366,
+      "value": "fail",
+      "route": "#alarms",
+      "result": "超限记录 01",
+      "errors": [],
+      "screenshot": "viewport-1366.png"
+    }
+  ]
+}

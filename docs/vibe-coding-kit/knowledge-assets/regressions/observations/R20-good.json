@@ -1,0 +1,32 @@
+{
+  "prior": [
+    [
+      "r1",
+      "PASS"
+    ],
+    [
+      "r2",
+      "FAIL"
+    ]
+  ],
+  "frozen_counts": {
+    "PASS": 1,
+    "FAIL": 1
+  },
+  "archived_digest": "teaching-s1",
+  "added": [
+    [
+      "r3",
+      "FAIL"
+    ]
+  ],
+  "current_counts": {
+    "PASS": 1,
+    "FAIL": 2
+  },
+  "reopened_counts": {
+    "PASS": 1,
+    "FAIL": 1
+  },
+  "reopened_digest": "teaching-s1"
+}

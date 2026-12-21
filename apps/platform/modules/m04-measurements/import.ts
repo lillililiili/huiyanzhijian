@@ -8,7 +8,7 @@ import Decimal from 'decimal.js';
 import { pool, transaction } from '../../infrastructure/db';
 import { ApiError, requireValue } from '../../infrastructure/errors';
 import type { Actor, Context } from '../m00-identity/api';
-import { allow } from '../m00-identity/api';
+import { IdentityApi, allow } from '../m00-identity/api';
 import type { AlarmService } from '../m05-alarms/service';
 
 export interface ImportRowInput {
@@ -22,7 +22,9 @@ export interface ImportRowInput {
 export interface ValidatedImportRow {
   index: number;
   position_m: number;
+  position_m_str?: string;
   value: number;
+  value_str?: string;
   sample_time: string;
   unit: string;
   metric_code: string;
@@ -44,6 +46,7 @@ export interface SubmitImportDto {
 }
 
 export class MeasurementImportService {
+  constructor(private readonly identity: IdentityApi = new IdentityApi()) {}
   /**
    * P12 数据导入与人工补录：行级解析与校验（时间格式合法性、米数递增性、物理数值范围）
    */
@@ -66,6 +69,12 @@ export class MeasurementImportService {
 
     const task = taskRes.rows[0];
     requireValue(task.metric_code!=='SHEATH_THICKNESS','SHEATH_SHARED_ACQUISITION','护套厚度由同步采集原始数据计算，不能独立补录',422);
+    requireValue(
+      !(task.rule_snapshot?.parameters?.source === 'DEVICE_PROCESS_WIDTH' && !task.recipe_version_id),
+      'MANUAL_IMPORT_RULE_REQUIRED',
+      '当前任务按设备实时上报标准间隙动态判定，不支持人工补录覆盖动态标准',
+      422
+    );
     const metricCode = task.metric_code as 'SHIELD_OVERLAP_RATE' | 'WIRE_GAP' | 'OVALITY';
     const defaultUnit = metricCode === 'WIRE_GAP' ? 'mm' : '%';
 
@@ -84,7 +93,7 @@ export class MeasurementImportService {
 
     // 3. 执行逐行校验
     const validatedRows: ValidatedImportRow[] = [];
-    let prevPosition: number | null = null;
+    let prevPosition: Decimal | null = null;
     let validCount = 0;
     let invalidCount = 0;
 
@@ -93,33 +102,43 @@ export class MeasurementImportService {
       const errors: string[] = [];
       const index = i + 1;
 
-      // 米数校验
-      const posNum = Number(raw.position_m);
-      if (isNaN(posNum) || posNum < 0) {
-        errors.push(`第 ${index} 行米数必须为大于等于 0 的合法数字`);
-      } else {
-        if (prevPosition !== null && posNum < prevPosition) {
-          errors.push(`第 ${index} 行米数倒序：当前米数 ${posNum}m 小于前一行米数 ${prevPosition}m`);
-        }
-        prevPosition = posNum;
+      // 单位一致性校验（禁止 cm/m 未换算直通 mm/% 判定）
+      const unitText = raw.unit === null || raw.unit === undefined ? '' : String(raw.unit).trim();
+      if (unitText !== '' && unitText !== defaultUnit) {
+        errors.push(`第 ${index} 行单位必须为 ${defaultUnit}（当前为 ${unitText}），不支持跨单位自动换算`);
       }
 
-      // 数值与物理量程范围校验
-      const valNum = Number(raw.value);
-      if (isNaN(valNum)) {
-        errors.push(`第 ${index} 行测量值必须为有效数值`);
+      // 米数校验（十进制精确字符串，禁止空串/null被转为 0，禁止超 10 位小数精度截断）
+      const rawPosText = raw.position_m === null || raw.position_m === undefined ? '' : String(raw.position_m).trim();
+      let posDec: Decimal | null = null;
+      if (!/^\d{1,14}(\.\d{1,10})?$/.test(rawPosText)) {
+        errors.push(`第 ${index} 行米数必须为大于等于 0 的合法十进制数字（最多 10 位小数）`);
       } else {
+        posDec = new Decimal(rawPosText);
+        if (prevPosition !== null && posDec.lt(prevPosition)) {
+          errors.push(`第 ${index} 行米数倒序：当前米数 ${posDec.toString()}m 小于前一行米数 ${prevPosition.toString()}m`);
+        }
+        prevPosition = posDec;
+      }
+
+      // 数值与物理量程范围校验（十进制精确字符串，禁止 Number() 浮点舍入绕过阈值）
+      const rawValText = raw.value === null || raw.value === undefined ? '' : String(raw.value).trim();
+      let valDec: Decimal | null = null;
+      if (!/^-?\d{1,14}(\.\d{1,10})?$/.test(rawValText)) {
+        errors.push(`第 ${index} 行测量值必须为合法十进制数值（最多 10 位小数）`);
+      } else {
+        valDec = new Decimal(rawValText);
         if (metricCode === 'SHIELD_OVERLAP_RATE') {
-          if (valNum < 0 || valNum > 100) {
-            errors.push(`金属屏蔽搭盖率超出物理合理范围 [0.0%, 100.0%]，当前值为 ${valNum}%`);
+          if (valDec.lt(0) || valDec.gt(100)) {
+            errors.push(`金属屏蔽搭盖率超出物理合理范围 [0.0%, 100.0%]，当前值为 ${valDec.toString()}%`);
           }
         } else if (metricCode === 'WIRE_GAP') {
-          if (valNum < 0 || valNum > 50) {
-            errors.push(`铜丝屏蔽间隙超出物理合理范围 [0.0mm, 50.0mm]，当前值为 ${valNum}mm`);
+          if (valDec.lt(0) || valDec.gt(50)) {
+            errors.push(`铜丝屏蔽间隙超出物理合理范围 [0.0mm, 50.0mm]，当前值为 ${valDec.toString()}mm`);
           }
         } else if (metricCode === 'OVALITY') {
-          if (valNum < 0 || valNum > 100) {
-            errors.push(`电缆不圆度超出物理合理范围 [0.0%, 100.0%]，当前值为 ${valNum}%`);
+          if (valDec.lt(0) || valDec.gt(100)) {
+            errors.push(`电缆不圆度超出物理合理范围 [0.0%, 100.0%]，当前值为 ${valDec.toString()}%`);
           }
         }
       }
@@ -143,10 +162,12 @@ export class MeasurementImportService {
 
       validatedRows.push({
         index,
-        position_m: isNaN(posNum) ? 0 : posNum,
-        value: isNaN(valNum) ? 0 : valNum,
+        position_m: posDec ? posDec.toNumber() : 0,
+        position_m_str: posDec ? posDec.toString() : '0',
+        value: valDec ? valDec.toNumber() : 0,
+        value_str: valDec ? valDec.toString() : '0',
         sample_time: sampleTimeStr,
-        unit: raw.unit || defaultUnit,
+        unit: defaultUnit,
         metric_code: metricCode,
         valid: isValid,
         errors,
@@ -196,10 +217,16 @@ export class MeasurementImportService {
       );
       const task = taskRes.rows[0];
     requireValue(task.metric_code!=='SHEATH_THICKNESS','SHEATH_SHARED_ACQUISITION','护套厚度由同步采集原始数据计算，不能独立补录',422);
+      requireValue(
+        !(task.rule_snapshot?.parameters?.source === 'DEVICE_PROCESS_WIDTH' && !task.recipe_version_id),
+        'MANUAL_IMPORT_RULE_REQUIRED',
+        '当前任务按设备实时上报标准间隙动态判定，不支持人工补录覆盖动态标准',
+        422
+      );
 
-      // 读取配方比较规则快照
-      let ruleSnapshot: any = { approval_state: 'APPROVED', method_id: 'auto' };
-      if (task.recipe_version_id) {
+      // 读取任务冻结比较规则快照（优先使用创建任务时冻结的 task.rule_snapshot，禁止写死 3mm/10%/8% 覆盖实际限值）
+      let ruleSnapshot: any = task.rule_snapshot;
+      if ((!ruleSnapshot || !ruleSnapshot.comparison) && task.recipe_version_id) {
         const recipeRes = await tx.query(
           `SELECT rule_snapshot FROM m03.recipe_version WHERE id = $1`,
           [task.recipe_version_id]
@@ -208,6 +235,13 @@ export class MeasurementImportService {
           ruleSnapshot = recipeRes.rows[0].rule_snapshot;
         }
       }
+      const cmp = ruleSnapshot?.comparison;
+      requireValue(
+        cmp && typeof cmp === 'object' && (cmp.lower != null || cmp.upper != null),
+        'MANUAL_IMPORT_RULE_REQUIRED',
+        '当前任务未绑定固定判定上下限（或按设备实时上报标准间隙动态判定），不支持无标准人工补录测量明细',
+        422
+      );
 
       // 获取当前最大 capture_sequence
       const seqRes = await tx.query(
@@ -229,16 +263,23 @@ export class MeasurementImportService {
         const recordId = randomUUID();
         const sourceKey = `IMP-${task.id.slice(0, 8)}-${currentSeq}`;
 
-        // 规则判定：搭盖率 >= 10.0%, 间隙 <= 3.0mm, 不圆度 <= 8.0%
-        let qualityResult: 'PASS' | 'FAIL' = 'PASS';
-        const val = row.value;
-        if (metricCode === 'SHIELD_OVERLAP_RATE') {
-          qualityResult = val >= 10.0 ? 'PASS' : 'FAIL';
-        } else if (metricCode === 'WIRE_GAP') {
-          qualityResult = val <= 3.0 ? 'PASS' : 'FAIL';
-        } else if (metricCode === 'OVALITY') {
-          qualityResult = val <= 8.0 ? 'PASS' : 'FAIL';
+        // 按任务冻结限值进行十进制全精度判定
+        const posExact = row.position_m_str ?? String(row.position_m);
+        const valExact = row.value_str ?? String(row.value);
+        const valDec = new Decimal(valExact);
+        const op = String(cmp.operator || '');
+        const loDec = cmp.lower != null ? new Decimal(String(cmp.lower)) : null;
+        const hiDec = cmp.upper != null ? new Decimal(String(cmp.upper)) : null;
+        let pass = true;
+        if (op === 'GE' && loDec) pass = valDec.gte(loDec);
+        else if (op === 'GT' && loDec) pass = valDec.gt(loDec);
+        else if ((op === 'LE' || op === 'LTE') && hiDec) pass = valDec.lte(hiDec);
+        else if (op === 'LT' && hiDec) pass = valDec.lt(hiDec);
+        else {
+          if (loDec && valDec.lt(loDec)) pass = false;
+          if (hiDec && valDec.gt(hiDec)) pass = false;
         }
+        const qualityResult: 'PASS' | 'FAIL' = pass ? 'PASS' : 'FAIL';
         if (qualityResult === 'FAIL') {
           failCount++;
         }
@@ -247,10 +288,16 @@ export class MeasurementImportService {
           record_id: sourceKey,
           device_id: task.device_id,
           task_id: task.id,
-          position_m: row.position_m,
-          value: row.value,
+          position_m: posExact,
+          position_quality: 'KNOWN',
+          data_status: 'VALID',
+          data_environment: task.data_environment || 'SIMULATED',
+          capture_sequence: String(currentSeq),
+          recipe_version_id: task.recipe_version_id || null,
+          value: valExact,
           unit: row.unit,
           sample_time: row.sample_time,
+          values: [{ metric_code: metricCode, value: valExact, unit: row.unit, data_status: 'VALID', reason_code: null }],
           imported_by: ctx.actor.id,
           reason: dto.reason || '人工补录',
         };
@@ -277,7 +324,7 @@ export class MeasurementImportService {
             currentSeq,
             task.id,
             row.sample_time,
-            row.position_m,
+            posExact,
             task.data_environment || 'SIMULATED',
             JSON.stringify(storedRaw),
             payloadHash,
@@ -289,7 +336,7 @@ export class MeasurementImportService {
           `INSERT INTO m04.measurement_value(
             record_id, metric_code, value, unit, data_status, source_quality_result, window_definition, sample_storage
           ) VALUES($1, $2, $3, $4, 'VALID', $5, '{"kind":"POINT"}', $6)`,
-          [recordId, metricCode, external?null:row.value, row.unit, qualityResult, external?'INFLUXDB':'POSTGRESQL']
+          [recordId, metricCode, external?null:valExact, row.unit, qualityResult, external?'INFLUXDB':'POSTGRESQL']
         );
 
         // 插入 m04.measurement_evaluation
@@ -306,7 +353,7 @@ export class MeasurementImportService {
           [recordId]
         );
 
-        await storeProjection(tx,recordId,metricCode,rawPayload,row.value);
+        await storeProjection(tx,recordId,metricCode,rawPayload,valExact);
         if(companion)await storeSheathResult(tx,recordId,companion);
         insertedCount++;
       }
@@ -323,19 +370,7 @@ export class MeasurementImportService {
         fail_count: failCount,
       };
 
-      await tx.query(
-        `INSERT INTO m00.audit_event(id, factory_id, actor_type, actor_id, action, resource_type, resource_id, request_id, result, details)
-         VALUES($1, $2, $3, $4, 'MANUAL_IMPORT_SUBMITTED', 'MEASUREMENT_IMPORT', $5, $6, 'SUCCESS', $7)`,
-        [
-          randomUUID(),
-          ctx.actor.factory,
-          ctx.actor.kind,
-          ctx.actor.id,
-          task.id,
-          ctx.requestId,
-          JSON.stringify(auditDetails),
-        ]
-      );
+      await this.identity.audit(ctx, 'MANUAL_IMPORT_SUBMITTED', 'MEASUREMENT_IMPORT', task.id, auditDetails, tx);
 
       return {
         success: true,

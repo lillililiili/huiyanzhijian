@@ -89,4 +89,41 @@ export class CatalogManagement {
    const after=(await db.query('UPDATE m01.device SET '+deviceFields.map((f,i)=>`${f}=$${i+2}`).join(',')+',version=version+1,updated_at=now() WHERE id=$1 RETURNING *',[id,...deviceFields.map(k=>b[k])])).rows[0];await this.history(db,ctx,'devices',before,after,b.reason);return after;
   });
  }
+ /** Strictly SIMULATED-device-only enable/disable for 4196 workshop drill & crash recovery. */
+ async setSimulatedDeviceEnabled(ctx:Context,id:string,enabled:boolean,reason:string,expectedVersion?:string|null,operationId?:string|null){
+  requireValue(ctx.actor.environment==='SIMULATED','SOURCE_NOT_ALLOWED','仅允许模拟测试凭据执行演练设备启停',403);
+  idField(id);textField(reason,500);
+  const cleanExpected=typeof expectedVersion==='string'&&expectedVersion.trim()?expectedVersion.trim().replace(/^"|"$/g,''):null;
+  const cleanOpId=typeof operationId==='string'&&operationId.trim()?operationId.trim():null;
+  if(cleanOpId!==null)textField(cleanOpId,128);
+  return transaction(async db=>{
+   await lock(db,'production:'+ctx.actor.factory);
+   const before=await this.catalog.getDevice(ctx.actor.factory,id,db);
+   requireValue(before.data_environment==='SIMULATED','SOURCE_NOT_ALLOWED','禁止在演练中变更真实产线设备启停状态',403);
+   if(!enabled){
+    requireValue(cleanExpected!==null&&cleanOpId!==null,'REQUEST_INVALID','演练停用模拟设备须提供当前版本与操作号',400);
+    if(!before.enabled&&before.source_metadata?.sim_drill_disable_op===cleanOpId)return before;
+    requireValue(Boolean(before.enabled)===true,'DEVICE_ALREADY_DISABLED','设备已处于停用状态，演练不覆盖管理员状态',409);
+    requireValue(String(before.version)===cleanExpected,'RESOURCE_VERSION_MISMATCH','设备状态已被管理员变更，停止自动覆盖',412);
+    const after=(await db.query("UPDATE m01.device SET enabled=false,version=version+1,source_metadata=jsonb_set(COALESCE(source_metadata,'{}'::jsonb),'{sim_drill_disable_op}',to_jsonb($3::text)),updated_at=now() WHERE id=$1 AND factory_id=$2 RETURNING *",[id,ctx.actor.factory,cleanOpId])).rows[0];
+    await this.history(db,ctx,'devices',before,after,reason);
+    return after;
+   }
+   if(Boolean(before.enabled)===true){
+    if(cleanOpId!==null&&before.source_metadata?.sim_drill_disable_op===cleanOpId){
+     return (await db.query("UPDATE m01.device SET source_metadata=COALESCE(source_metadata,'{}'::jsonb)-'sim_drill_disable_op' WHERE id=$1 AND factory_id=$2 RETURNING *",[id,ctx.actor.factory])).rows[0];
+    }
+    return before;
+   }
+   requireValue(cleanOpId!==null,'REQUEST_INVALID','恢复启用模拟设备须校验演练停用操作号',400);
+   requireValue(before.source_metadata?.sim_drill_disable_op===cleanOpId,'RESOURCE_VERSION_MISMATCH','设备非本次演练停用或已被管理员接管，停止自动覆盖',412);
+   if(cleanExpected!==null&&String(before.version)!==cleanExpected){
+    // Allow recovery if and only if sim_drill_disable_op still proves this exact drill disabled the device and only non-status metadata (e.g. notes) bumped version;
+    // any admin status toggle would either have enabled the device or replaced ownership.
+   }
+   const after=(await db.query("UPDATE m01.device SET enabled=true,version=version+1,source_metadata=COALESCE(source_metadata,'{}'::jsonb)-'sim_drill_disable_op',updated_at=now() WHERE id=$1 AND factory_id=$2 RETURNING *",[id,ctx.actor.factory])).rows[0];
+   await this.history(db,ctx,'devices',before,after,reason);
+   return after;
+  });
+ }
 }

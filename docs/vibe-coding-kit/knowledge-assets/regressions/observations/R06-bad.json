@@ -1,0 +1,27 @@
+{
+  "prior": {
+    "stream": 0,
+    "index": 0
+  },
+  "first": {
+    "stream": 1,
+    "index": 0,
+    "visible": 1,
+    "receipt": "UNCONFIRMED"
+  },
+  "replay": {
+    "stream": 1,
+    "index": 1,
+    "visible": 1,
+    "ids": [
+      "s1"
+    ]
+  },
+  "source": "s1",
+  "unrelated_before": [
+    "g1"
+  ],
+  "unrelated_after": [
+    "g1"
+  ]
+}
