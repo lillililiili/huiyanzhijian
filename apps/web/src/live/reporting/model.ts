@@ -118,3 +118,84 @@ export function missingScope(s:ScopeInput):boolean{return s.kind==='WORK_ORDER'?
 export const LINE_ID_MAX=128;
 /** TASKNO03：任务单报里填的任务单号超长。输入框不再悄悄截断，由页面提示并停用查询。 */
 export function lineIdTooLong(s:Pick<ScopeInput,'kind'|'line_id'>):boolean{return s.kind==='TASK_ORDER'&&(s.line_id||'').trim().length>LINE_ID_MAX;}
+
+const pad2=(n:number)=>String(n).padStart(2,'0');
+const parseYmd=(ymd:string):Date|null=>{
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(ymd))return null;
+ const d=new Date(ymd+'T00:00:00Z');
+ if(!Number.isFinite(+d)||d.toISOString().slice(0,10)!==ymd)return null;
+ return d;
+};
+const formatYmd=(d:Date)=>d.toISOString().slice(0,10);
+
+/** YYYY-MM-DD -> ISO-8601 week string (YYYY-Www, Monday–Sunday). */
+export function dateToIsoWeek(ymd:string):string{
+ const d=parseYmd(ymd);if(!d)return '';
+ const thursday=new Date(d);
+ const dayNum=(d.getUTCDay()+6)%7; // Monday=0 .. Sunday=6
+ thursday.setUTCDate(thursday.getUTCDate()-dayNum+3);
+ const weekYear=thursday.getUTCFullYear();
+ const jan4=new Date(Date.UTC(weekYear,0,4));
+ const jan4Day=(jan4.getUTCDay()+6)%7;
+ const week1Monday=new Date(jan4);
+ week1Monday.setUTCDate(jan4.getUTCDate()-jan4Day);
+ const monday=new Date(d);
+ monday.setUTCDate(d.getUTCDate()-dayNum);
+ const week=Math.round((+monday-+week1Monday)/604800000)+1;
+ return `${weekYear}-W${pad2(week)}`;
+}
+
+/** ISO-8601 week string (YYYY-Www) -> Monday YYYY-MM-DD. */
+export function isoWeekToMonday(weekStr:string):string{
+ const m=weekStr.match(/^(\d{4})-W(\d{2})$/);if(!m)return '';
+ const year=Number(m[1]),week=Number(m[2]);
+ if(year<2000||year>2100||week<1||week>53)return '';
+ const jan4=new Date(Date.UTC(year,0,4));
+ const jan4Day=(jan4.getUTCDay()+6)%7;
+ const monday=new Date(jan4);
+ monday.setUTCDate(jan4.getUTCDate()-jan4Day+(week-1)*7);
+ if(dateToIsoWeek(formatYmd(monday))!==`${year}-W${pad2(week)}`)return '';
+ return formatYmd(monday);
+}
+
+export function isoWeekRangeLabel(ymd:string):string{
+ const d=parseYmd(ymd);if(!d)return '按所在周，周一至周日';
+ const monday=new Date(d);
+ monday.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));
+ const sunday=new Date(monday);
+ sunday.setUTCDate(monday.getUTCDate()+6);
+ return `${formatYmd(monday)} 至 ${formatYmd(sunday)}（周一至周日）`;
+}
+
+export function dateToMonth(ymd:string):string{
+ return /^\d{4}-\d{2}-\d{2}$/.test(ymd)?ymd.slice(0,7):'';
+}
+
+export function monthToAnchor(ym:string):string{
+ const m=ym.match(/^(\d{4})-(\d{2})$/);if(!m)return '';
+ const y=Number(m[1]),mo=Number(m[2]);
+ if(y<2000||y>2100||mo<1||mo>12)return '';
+ return `${m[1]}-${m[2]}-01`;
+}
+
+export function dateToQuarter(ymd:string):{year:number;quarter:1|2|3|4}{
+ const d=parseYmd(ymd);
+ const year=d?d.getUTCFullYear():new Date().getUTCFullYear();
+ const quarter=((d?Math.floor(d.getUTCMonth()/3):Math.floor(new Date().getUTCMonth()/3))+1) as 1|2|3|4;
+ return {year,quarter};
+}
+
+export function quarterToAnchor(year:number,quarter:number):string{
+ if(!Number.isInteger(year)||year<2000||year>2100||quarter<1||quarter>4)return '';
+ return `${year}-${pad2((quarter-1)*3+1)}-01`;
+}
+
+export function yearOptions(anchorYmd:string,taskYears:number[]=[]):number[]{
+ const cur=Number(new Date(Date.now()+28800000).toISOString().slice(0,4));
+ const anchorYear=parseYmd(anchorYmd)?.getUTCFullYear();
+ const set=new Set<number>();
+ for(let y=cur;y>=cur-9;y--)if(y>=2000&&y<=2100)set.add(y);
+ if(anchorYear&&anchorYear>=2000&&anchorYear<=2100)set.add(anchorYear);
+ for(const y of taskYears)if(Number.isInteger(y)&&y>=2000&&y<=2100)set.add(y);
+ return [...set].sort((a,b)=>b-a);
+}

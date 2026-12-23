@@ -11,11 +11,31 @@
 .rp-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;max-width:960px}
 .rp-fields.rp-filter-row{display:flex;flex-wrap:wrap;align-items:flex-start;gap:14px 20px;max-width:none}
 .rp-filter-row label{gap:8px;line-height:18px;flex:0 1 auto}
-.rp-filter-row input[type=date]{width:210px;max-width:100%}
+.rp-filter-row input[type=date],.rp-filter-row input[type=week],.rp-filter-row input[type=month]{width:210px;max-width:100%}
 .rp-filter-row input[type=text]{width:244px;max-width:100%}
 .rp-filter-row select{width:270px;max-width:100%}
+.rp-filter-row select.rp-year-select{width:164px}
+.rp-period-group{display:flex;align-items:center;gap:8px}
+.rp-filter-row .rp-period-group select.rp-quarter-year{width:116px}
+.rp-filter-row .rp-period-group select.rp-quarter-select{width:144px}
+.rp-combobox{position:relative;width:268px;max-width:100%}
+.rp-filter-row .rp-combobox input[type=text]{width:100%;padding-right:34px}
+.rp-combo-toggle{position:absolute;top:1px;right:1px;width:32px;height:35px;border:0;border-radius:0 5px 5px 0;background:transparent;color:#6882a2;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.rp-combo-toggle:hover:not(:disabled){color:#1453a3;background:#f0f5fc}
+.rp-combo-chevron{width:12px;height:12px;transition:transform .16s ease}
+.rp-combo-chevron.open{transform:rotate(180deg)}
+.rp-combo-menu{position:absolute;top:calc(100% + 6px);left:0;right:0;min-width:100%;background:#fff;border:1px solid #cfdef0;border-radius:8px;box-shadow:0 10px 24px rgba(18,52,81,.14);max-height:240px;overflow-y:auto;z-index:30;padding:4px}
+.rp-combo-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;border:0;background:transparent;border-radius:6px;padding:8px 10px;font:inherit;font-size:13px;color:#173b60;text-align:left;cursor:pointer}
+.rp-combo-item:hover,.rp-combo-item.active{background:#eef5ff;color:#1453a3}
+.rp-combo-item-code{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rp-combo-item-meta{font-size:12px;color:#7b90a8;white-space:nowrap;flex-shrink:0}
+.rp-combo-item.active .rp-combo-item-meta{color:#3c6fae}
+.rp-combo-hit{background:#dcebff;color:#0e4d9d;font-weight:600;border-radius:2px;padding:0 1px}
+.rp-combo-empty{padding:10px 12px;font-size:12px;color:#7b90a8;line-height:1.5}
 .rp-query-slot{display:flex;align-items:center;padding-top:26px}
-.rp-fields label{display:flex;flex-direction:column;gap:9px;font-size:13px;color:#6580a3}
+.rp-fields label,.rp-field-block{display:flex;flex-direction:column;gap:9px;font-size:13px;color:#6580a3}
+.rp-filter-row .rp-field-block{gap:8px;line-height:18px;flex:0 1 auto}
+.rp-field-label{font-size:13px;color:#6580a3}
 .rp input:not([type=checkbox]),.rp select{height:37px;min-height:37px;border:1px solid #cfdef0;border-radius:6px;background:#fbfcff;padding:6px 12px;color:#25486c;font:inherit;min-width:0}
 .rp input:focus,.rp select:focus{outline:2px solid #9cc6f7}
 .rp small{color:#8296ae;font-size:12px}
@@ -65,7 +85,7 @@
 .rp-identity{border-top:1px solid #e4ecf6;padding-top:20px}
 .rp button:disabled{opacity:.5;cursor:default}
 @media(max-width:1000px){.rp-kpis{grid-template-columns:repeat(2,1fr)}.rp-fields,.rp-charts{grid-template-columns:1fr}.rp-tabs button{padding:10px 16px}.rp-preview{padding:12px}}
-@media(max-width:700px){.rp-fields.rp-filter-row{flex-direction:column;align-items:stretch}.rp-filter-row input[type=date],.rp-filter-row input[type=text],.rp-filter-row select{width:100%}.rp-query-slot{padding-top:0}}
+@media(max-width:700px){.rp-fields.rp-filter-row{flex-direction:column;align-items:stretch}.rp-filter-row input[type=date],.rp-filter-row input[type=week],.rp-filter-row input[type=month],.rp-filter-row input[type=text],.rp-filter-row select,.rp-filter-row select.rp-year-select,.rp-combobox{width:100%}.rp-period-group{width:100%}.rp-filter-row .rp-period-group select.rp-quarter-year,.rp-filter-row .rp-period-group select.rp-quarter-select{flex:1;width:auto}.rp-query-slot{padding-top:0}}
 @media print{.rp-preview .rp-actions,.rp-preview>small{display:none}}
 .rp-confirm{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0;padding:10px 14px;border-radius:8px;background:#fff6e6;border:1px solid #f0d199;color:#7a4b00;font-size:13px}
 .rp-confirm span{flex:1 1 240px}

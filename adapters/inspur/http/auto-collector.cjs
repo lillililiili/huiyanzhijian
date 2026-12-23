@@ -5,7 +5,7 @@
 const DEFAULT_IDLE_FINISH_MS=600000;
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
-const {queryAll,unsafeRowSource}=require('./client.cjs');
+const {queryAll,queryPage,unsafeRowSource}=require('./client.cjs');
 const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist,coerceFiniteNumber,extractGapProcessWidthMm,extractVendorFrameKey}=require('./contract.cjs');
 const {syncRecordEvidence,isRecordRuleFailure}=require('./image-sync.cjs');
 
@@ -202,8 +202,8 @@ class AutoCollector {
   const lineId=typeof row.lineId==='string'?row.lineId.trim():'';
   if(lineId.length>128||/[\x00-\x1f\x7f]/.test(lineId))return 'VENDOR_LINE_INVALID';
   if(c.metric==='WIRE_GAP'&&row.dataType!==query.dataType)return 'VENDOR_TYPE_MISMATCH';
-  // Unlabeled warm-up rows are only recorded in skipped_unlabeled, they are never mapped.
-  if(!lineId)return null;
+  // Unlabeled warm-up rows are only skipped when ingestUnlabeled is not enabled.
+  if(!lineId&&!c.ingestUnlabeled)return null;
   let mapped;
   try{
    // The platform only takes timestamps with a four-digit year; a year beyond 9999 is written "+033658-…".
@@ -425,6 +425,73 @@ class AutoCollector {
   const old=this.ownedBinding(this.db.prepare('SELECT binding_json FROM binding_history WHERE device_id=? AND line_id=? AND binding_id=?')
    .get(this.config.deviceId,lineId,record.binding_id)?.binding_json);
   return matches(old)?old:null;
+ }
+
+ async enqueueUnlabeledGroup(group){
+  const c=this.config;
+  const candidateIds=group.entries.map(e=>stableId(c.deviceId,e.row.id));
+  let remoteExisting=new Map();
+  let sessionId=this.getMeta('unlabeled_session_id');
+  if(!sessionId){
+   remoteExisting=await this.findAlreadyStoredSourceIds(candidateIds);
+   const safeDev=String(c.deviceId).replace(/[^A-Za-z0-9._:-]/g,'-');
+   sessionId=remoteExisting.size>0?'odm-unlabeled-'+randomUUID().slice(0,12):'odm-unlabeled-'+safeDev;
+  }
+  let added=0;
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   if(!this.getMeta('unlabeled_session_id'))this.setMeta('unlabeled_session_id',sessionId);
+   sessionId=this.getMeta('unlabeled_session_id');
+   const localMaxRow=this.db.prepare(
+    "SELECT COALESCE(MAX(CAST(json_extract(payload,'$.capture_sequence') AS INTEGER)),0) AS m FROM outbox WHERE json_valid(payload) AND json_extract(payload,'$.device_id')=? AND json_extract(payload,'$.capture_session_id')=?"
+   ).get(c.deviceId,sessionId);
+   let seq=Math.max(Number(this.getMeta('unlabeled_next_seq')||'1'),Number(localMaxRow?.m||0)+1);
+   for(const entry of group.entries){
+    const deterministicId=stableId(c.deviceId,entry.row.id);
+    const alreadyRemote=remoteExisting.get(deterministicId);
+    if(alreadyRemote){
+     this.db.prepare(
+      'INSERT INTO outbox(id,line_id,sample_ms,source_json,payload,state,receipt) VALUES(?,?,?,?,?,?,?)'
+     ).run(
+      entry.row.id,
+      entry.row.lineId||'',
+      entry.sampleMs,
+      entry.rawText,
+      JSON.stringify({device_id:c.deviceId,record_id:deterministicId,sample_time:new Date(entry.sampleMs).toISOString()}),
+      alreadyRemote.initial_status||'QUARANTINED',
+      JSON.stringify(alreadyRemote)
+     );
+     this.db.prepare('DELETE FROM skipped_unlabeled WHERE id=?').run(entry.row.id);
+     this.db.prepare('DELETE FROM clock_wait WHERE device_id=? AND id=? AND source_json=?').run(c.deviceId,entry.row.id,entry.rawText);
+     continue;
+    }
+    const context={
+     lineId:entry.row.lineId,
+     metric:c.metric,
+     device_id:c.deviceId,
+     capture_session_id:sessionId,
+     capture_sequence:String(seq++),
+     task_id:null,
+     binding_id:null,
+     binding_version:null,
+     recipe_version_id:null,
+     method_id:null,
+    };
+    const measurement=mapRecord(entry.row,context,c);
+    this.db.prepare(
+     "INSERT INTO outbox(id,line_id,sample_ms,source_json,payload,state) VALUES(?,?,?,?,?,'PENDING')"
+    ).run(entry.row.id,entry.row.lineId||'',entry.sampleMs,entry.rawText,JSON.stringify(measurement));
+    this.db.prepare('DELETE FROM skipped_unlabeled WHERE id=?').run(entry.row.id);
+    this.db.prepare('DELETE FROM clock_wait WHERE device_id=? AND id=? AND source_json=?').run(c.deviceId,entry.row.id,entry.rawText);
+    added++;
+   }
+   this.setMeta('unlabeled_next_seq',seq);
+   this.db.exec('COMMIT');
+  }catch(e){
+   this.db.exec('ROLLBACK');
+   throw e;
+  }
+  return added;
  }
 
  async resolveLineBinding(lineId,firstSampleMs,lastSampleMs,processWidthMm=null,allowedRunningTaskIds=undefined){
@@ -711,6 +778,32 @@ class AutoCollector {
    ...(c.metric==='WIRE_GAP'?{dataType:'GAP'}:{}),
   };
 
+  // Differential full-history reconciliation: periodically probe total source count from c.startTime
+  // and widen this poll window only when the source holds records missing from the local queue.
+  const reconcileEvery=Number(c.reconcileIntervalMs||0);
+  let didReconcile=false;
+  let effectiveStartTime=window.startTime;
+  if(c.startTime&&reconcileEvery>0&&this.getMeta('watermark_ms')!==null){
+   const lastRec=Number(this.getMeta('last_reconcile_ms')||'0');
+   if(nowMs-lastRec>=reconcileEvery){
+    try{
+     const probe=await queryPage(
+      {...c,autoDiscover:true,rowChecksByCaller:true,headers:this.vendorHeaders()},
+      {...query,startTime:c.startTime,limit:1,page:1}
+     );
+     const localOutbox=Number(this.db.prepare(
+      "SELECT count(*) AS n FROM outbox WHERE json_valid(payload) AND (json_extract(payload,'$.device_id')=? OR json_type(payload,'$.device_id') IS NULL)"
+     ).get(c.deviceId).n||0);
+     const localAside=Number(this.db.prepare('SELECT count(*) AS n FROM set_aside_rows').get().n||0);
+     if(probe.count>localOutbox+localAside){
+      query.startTime=c.startTime;
+      effectiveStartTime=c.startTime;
+     }
+     didReconcile=true;
+    }catch{}
+   }
+  }
+
   const fetchedRows=[];
   let latestVendorTimestampMs=null;
   let effectiveWindowEndMs=window.endMs;
@@ -725,6 +818,7 @@ class AutoCollector {
     }
    });
   };
+  const wasReady=this.instrumentState==='READY';
   try{
    try{
     await runVendorFetch(query);
@@ -740,8 +834,9 @@ class AutoCollector {
    }
    this.instrumentState='READY';
   }catch(e){
+   const changed=this.instrumentState!=='DISCONNECTED';
    this.instrumentState='DISCONNECTED';
-   await this.sendHeartbeat().catch(()=>{});
+   if(changed)await this.sendHeartbeat().catch(()=>{});
    throw e;
   }
   let vendorClockSkewMs=null;
@@ -754,7 +849,7 @@ class AutoCollector {
    }
   }
 
-  if(Date.now()-this.lastHeartbeatAt>=10000){
+  if(!wasReady||Date.now()-this.lastHeartbeatAt>=10000){
    await this.sendHeartbeat().catch(()=>{});
   }
 
@@ -851,6 +946,11 @@ class AutoCollector {
     if(oldSk&&!isAllowedSkippedPatch(oldSk,row,existingSkipped.reason)){putAside(row,'VENDOR_SOURCE_CONTENT_CONFLICT');continue;}
    }
    if(!lineId){
+    if(c.ingestUnlabeled){
+     const ms=sampleMillis(row,c);
+     incoming.push({row:{...row,lineId:''},rawText,sampleMs:ms});
+     continue;
+    }
     if(existingSkipped&&existingSkipped.reason==='EMPTY_LINE_ID'){
      duplicateWindowRows++;
      continue;
@@ -930,6 +1030,11 @@ class AutoCollector {
 
   while(groups.length){
    const group=groups.pop();
+   if(c.ingestUnlabeled&&group.lineId===''){
+    enqueued+=await this.enqueueUnlabeledGroup(group);
+    if(groups.length)await this.drainBeforeSwitch();
+    continue;
+   }
    const firstMs=group.entries[0].sampleMs,lastMs=group.entries.at(-1).sampleMs;
    let groupProcessWidthMm=null;
    if(c.metric==='WIRE_GAP'){
@@ -943,6 +1048,11 @@ class AutoCollector {
     binding=await this.resolveLineBinding(group.lineId,firstMs,lastMs,groupProcessWidthMm,liveAllowedRunning);
    }catch(e){
     if(e?.status===422&&e?.code==='ODM_DEFAULT_LINE_UNASSIGNED'){
+     if(c.ingestUnlabeled){
+      enqueued+=await this.enqueueUnlabeledGroup(group);
+      if(groups.length)await this.drainBeforeSwitch();
+      continue;
+     }
      skippedUnlabeled+=this.holdSkippedGroup(group,'DEFAULT_FIXED_LINE_ID');
      continue;
     }
@@ -1074,6 +1184,7 @@ class AutoCollector {
    const previous=this.getMeta('watermark_ms');
    if(previous===null||safeEndMs>Number(previous))this.setMeta('watermark_ms',safeEndMs);
    if(pendingNextSlowSkewMs!==null)this.setMeta('vendor_slow_skew_ms',pendingNextSlowSkewMs);
+   if(didReconcile)this.setMeta('last_reconcile_ms',nowMs);
    this.db.prepare("DELETE FROM meta WHERE k='pending_window_start_ms'").run();
    this.db.exec('COMMIT');
   }catch(e){this.db.exec('ROLLBACK');throw e;}
@@ -1107,7 +1218,7 @@ class AutoCollector {
   }
 
   return {
-   window:{startTime:window.startTime,endTime:window.endTime},
+   window:{startTime:effectiveStartTime,endTime:window.endTime},
    fetched:fetchedCount,
    enqueued,
    timeConflicts,
@@ -1180,7 +1291,7 @@ class AutoCollector {
 
  async drain(options={}){
   for(;;){
-   const candidates=this.db.prepare("SELECT * FROM outbox WHERE state='PENDING' ORDER BY rowid LIMIT 50").all();
+   const candidates=this.db.prepare("SELECT * FROM outbox WHERE state='PENDING' ORDER BY rowid LIMIT 200").all();
    if(!candidates.length)break;
    const records=[],pending=[],batch={schema_version:'1.0',batch_id:randomUUID(),sent_at:new Date().toISOString(),records};
    let bytes=Buffer.byteLength(JSON.stringify(batch),'utf8');
@@ -1438,7 +1549,7 @@ class AutoCollector {
   };
 
   this.heartbeatTimer=setInterval(()=>{
-   if(!this.stopped&&!this.heartbeatInFlight){
+   if(!this.stopped&&!this.heartbeatInFlight&&this.instrumentState==='READY'){
     this.heartbeatInFlight=true;
     this.sendHeartbeat().catch(()=>{}).finally(()=>{this.heartbeatInFlight=false;});
    }

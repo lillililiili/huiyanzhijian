@@ -1,0 +1,151 @@
+name: huiyanzhijian
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  database:
+    image: postgis/postgis:16-3.5
+    pull_policy: never
+    restart: unless-stopped
+    shm_size: 256m
+    environment:
+      POSTGRES_USER: hy_migrator
+      POSTGRES_PASSWORD: ${B1_MIGRATION_PASSWORD:?Run init-server.sh first}
+      POSTGRES_DB: huiyan_b1
+      B1_RUNTIME_PASSWORD: ${B1_RUNTIME_PASSWORD:?Run init-server.sh first}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./infra/databases/postgresql/init/b1-init.sh:/docker-entrypoint-initdb.d/10-b1.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hy_migrator -d huiyan_b1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *default-logging
+
+  ovality-timeseries:
+    image: influxdb:2.9.1
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - ./runtime/ts01/influx-init.env
+    volumes:
+      - ./data/influxdb/data:/var/lib/influxdb2
+      - ./data/influxdb/config:/etc/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping", "--host", "http://127.0.0.1:8086"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+
+  backend:
+    image: huiyanzhijian-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DATABASE_URL: postgres://hy_runtime:${B1_RUNTIME_PASSWORD}@database:5432/huiyan_b1
+      CURSOR_SECRET: ${B1_CURSOR_SECRET}
+      PORT: "4192"
+      BIND_HOST: 0.0.0.0
+      CONTRACT_ROOT: /app/contracts
+      OVALITY_EDGE_TOKEN: ${OVALITY_EDGE_TOKEN:-}
+      OVALITY_INFLUX_URL: http://ovality-timeseries:8086
+      OVALITY_INFLUX_ORG: huiyan-center
+      OVALITY_INFLUX_BUCKET: ovality-samples
+      OVALITY_INFLUX_TOKEN_FILE: /run/huiyan-timeseries/runtime.token
+      EDGE_SYNC_TARGETS_FILE: /run/huiyan-edge-sync/targets.json
+      EVIDENCE_STORAGE_DIR: /var/lib/huiyan/evidence
+      TRUSTED_PROXY: private
+      MEASUREMENT_RETENTION_DAYS: ${MEASUREMENT_RETENTION_DAYS:-365}
+      MEASUREMENT_ARCHIVE_DIR: /var/lib/huiyan/archive
+    volumes:
+      - ./runtime/edge-sync:/run/huiyan-edge-sync:ro
+      - ./runtime/ts01/secrets:/run/huiyan-timeseries:ro
+      - ./data/evidence:/var/lib/huiyan/evidence
+      - ./data/archive:/var/lib/huiyan/archive
+    ports:
+      - "4192:4192"
+    depends_on:
+      database:
+        condition: service_healthy
+      ovality-timeseries:
+        condition: service_healthy
+    command: ["node", "dist/composition/supervisor.js"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4192/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    logging: *default-logging
+
+  web:
+    image: huiyanzhijian-web:latest
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: http://backend:4192
+    ports:
+      - "4181:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  admin-web:
+    image: huiyanzhijian-admin-web:latest
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: http://backend:4192
+    ports:
+      - "4182:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+  collector:
+    image: huiyanzhijian-backend:latest
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - ./runtime/inspur/collector.env
+    volumes:
+      - ./adapters/inspur/http:/app/m08:ro
+      - ./runtime/inspur/hy-jx-real-01.json:/run/inspur/hy-jx-real-01.json:ro
+      - ./data/collector:/data/collector
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["node", "/app/m08/auto-collector.cjs", "/run/inspur/hy-jx-real-01.json"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /data/collector/hy-jx-real-01.sqlite"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging

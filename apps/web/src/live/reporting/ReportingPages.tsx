@@ -4,9 +4,9 @@ import {Button} from '../../ui/Button';
 import {AnalyticsChart} from '../AnalyticsCharts';
 import {ReportLiveView as LegacyReport} from '../ReportsLivePage';
 import type {ApiClient,Person,Workspace} from '../api';
-import {isWireGapOnlyMode} from '../../shared/metricScope';
+import {isMetricEnabled,isWireGapOnlyMode} from '../../shared/metricScope';
 import {safeRandomUUID} from '../../shared/uuid';
-import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope,lineIdTooLong,LINE_ID_MAX} from './model';
+import {type Snapshot,type ScopeInput,type Kind,kinds,metrics,metricShortLabels,activeReportMetrics,methodDisplayLabel,num,rate,matrix,reportTaskCountLabel,workbenchKinds,time,conclusion,unit,missingScope,lineIdTooLong,LINE_ID_MAX,dateToIsoWeek,isoWeekToMonday,isoWeekRangeLabel,dateToMonth,monthToAnchor,dateToQuarter,quarterToAnchor,yearOptions} from './model';
 import {planPages,renderPage,loadReportAssets,exportReport} from './render';
 import './reporting.css';
 
@@ -28,10 +28,176 @@ function initial(params?:URLSearchParams):ScopeInput{
   };
 }
 
-function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;busy:boolean}){
+type TaskOrderOption={value:string;count:number;running:boolean;latestAt:string};
+
+function highlightMatch(text:string,query:string){
+  const q=query.trim();
+  if(!q)return text;
+  const idx=text.toLowerCase().indexOf(q.toLowerCase());
+  if(idx<0)return text;
+  return (
+    <>
+      {text.slice(0,idx)}
+      <mark className="rp-combo-hit">{text.slice(idx,idx+q.length)}</mark>
+      {text.slice(idx+q.length)}
+    </>
+  );
+}
+
+function TaskOrderCombobox({
+  value,
+  options,
+  disabled,
+  invalid,
+  onChange,
+  onSubmit,
+}:{
+  value:string;
+  options:TaskOrderOption[];
+  disabled:boolean;
+  invalid:boolean;
+  onChange:(v:string)=>void;
+  onSubmit:()=>void;
+}){
+  const [open,setOpen]=useState(false);
+  const [activeIdx,setActiveIdx]=useState(-1);
+  const wrapRef=useRef<HTMLDivElement>(null);
+  const inputRef=useRef<HTMLInputElement>(null);
+
+  const filtered=useMemo(()=>{
+    const q=value.trim().toLowerCase();
+    if(!q)return options;
+    const prefix:TaskOrderOption[]=[];
+    const contains:TaskOrderOption[]=[];
+    for(const opt of options){
+      const idx=opt.value.toLowerCase().indexOf(q);
+      if(idx===0)prefix.push(opt);
+      else if(idx>0)contains.push(opt);
+    }
+    return [...prefix,...contains];
+  },[options,value]);
+
+  useEffect(()=>{
+    if(!open)return;
+    const onDocClick=(e:MouseEvent)=>{
+      if(wrapRef.current&&!wrapRef.current.contains(e.target as Node)){
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown',onDocClick);
+    return()=>document.removeEventListener('mousedown',onDocClick);
+  },[open]);
+
+  useEffect(()=>{
+    setActiveIdx(filtered.length?0:-1);
+  },[value,open,filtered.length]);
+
+  const choose=(val:string)=>{
+    onChange(val);
+    setOpen(false);
+    inputRef.current?.focus();
+  };
+
+  return (
+    <div className="rp-combobox" ref={wrapRef}>
+      <input
+        id="rp-line-id-input"
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-label="任务单号"
+        aria-expanded={open}
+        aria-autocomplete="list"
+        aria-controls="rp-task-order-listbox"
+        aria-activedescendant={open&&activeIdx>=0&&filtered[activeIdx]?`rp-to-opt-${activeIdx}`:undefined}
+        aria-invalid={invalid||undefined}
+        autoComplete="off"
+        value={value}
+        disabled={disabled}
+        placeholder="请输入或选择任务单号"
+        onFocus={()=>setOpen(true)}
+        onChange={e=>{onChange(e.target.value);setOpen(true);}}
+        onKeyDown={e=>{
+          if(e.key==='ArrowDown'){
+            e.preventDefault();
+            if(!open){setOpen(true);return;}
+            if(filtered.length)setActiveIdx(i=>(i+1)%filtered.length);
+          }else if(e.key==='ArrowUp'){
+            e.preventDefault();
+            if(!open){setOpen(true);return;}
+            if(filtered.length)setActiveIdx(i=>(i<=0?filtered.length-1:i-1));
+          }else if(e.key==='Escape'){
+            setOpen(false);
+          }else if(e.key==='Enter'){
+            if(open&&activeIdx>=0&&filtered[activeIdx]){
+              e.preventDefault();
+              choose(filtered[activeIdx].value);
+            }else if(!invalid&&value.trim()){
+              e.preventDefault();
+              setOpen(false);
+              onSubmit();
+            }
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="rp-combo-toggle"
+        aria-label={open?'收起任务单号列表':'展开任务单号列表'}
+        tabIndex={-1}
+        disabled={disabled}
+        onMouseDown={e=>e.preventDefault()}
+        onClick={()=>{
+          setOpen(prev=>!prev);
+          inputRef.current?.focus();
+        }}
+      >
+        <svg className={`rp-combo-chevron${open?' open':''}`} viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+        </svg>
+      </button>
+      {open&&!disabled&&(
+        <div className="rp-combo-menu" id="rp-task-order-listbox" role="listbox" aria-label="任务单号候选项">
+          {filtered.length>0?filtered.map((opt,idx)=>(
+            <button
+              key={opt.value}
+              id={`rp-to-opt-${idx}`}
+              type="button"
+              role="option"
+              aria-selected={opt.value===value.trim()}
+              className={`rp-combo-item${idx===activeIdx?' active':''}`}
+              onMouseEnter={()=>setActiveIdx(idx)}
+              onMouseDown={e=>e.preventDefault()}
+              onClick={()=>choose(opt.value)}
+            >
+              <span className="rp-combo-item-code">{highlightMatch(opt.value,value)}</span>
+              <span className="rp-combo-item-meta">{opt.count} 次检测{opt.running?' · 运行中':''}</span>
+            </button>
+          )):(
+            <div className="rp-combo-empty">
+              {options.length?'无匹配已有单号，可直接按输入单号查询':'暂无已有任务单号，可直接输入'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const QUARTER_LABELS:[1|2|3|4,string][]=[
+  [1,'第 1 季度（1–3 月）'],
+  [2,'第 2 季度（4–6 月）'],
+  [3,'第 3 季度（7–9 月）'],
+  [4,'第 4 季度（10–12 月）'],
+];
+
+function Controls({value,onChange,onQuery,busy,orderOptions,years}:{value:ScopeInput;onChange:(s:ScopeInput)=>void;onQuery:()=>void;busy:boolean;orderOptions:TaskOrderOption[];years:number[]}){
   const set=(patch:Partial<ScopeInput>)=>onChange({...value,...patch});
   const missingOrder=missingScope(value);
   const taskOrder=value.kind==='TASK_ORDER',tooLong=lineIdTooLong(value);
+  const qInfo=dateToQuarter(value.anchor);
+  const monthVal=dateToMonth(value.anchor);
+  const monthHint=monthVal?`按所在自然月（${Number(monthVal.slice(0,4))}年${Number(monthVal.slice(5,7))}月）`:'按所在自然月';
   return (
     <div className="rp-controls">
       <div className="rp-tabs" role="group" aria-label="报告类型">
@@ -41,15 +207,57 @@ function Controls({value,onChange,onQuery,busy}:{value:ScopeInput;onChange:(s:Sc
       </div>
       <div className="rp-fields rp-filter-row">
         {taskOrder&&(
-          <label>任务单号
-            <input type="text" aria-label="任务单号" value={value.line_id||''} aria-invalid={tooLong||undefined} disabled={busy} placeholder="请输入现场任务单号" onChange={e=>set({line_id:e.target.value})}/>
+          <div className="rp-field-block">
+            <label htmlFor="rp-line-id-input">任务单号</label>
+            <TaskOrderCombobox
+              value={value.line_id||''}
+              options={orderOptions}
+              disabled={busy}
+              invalid={tooLong}
+              onChange={next=>set({line_id:next})}
+              onSubmit={onQuery}
+            />
             {tooLong?<small className="rp-bad" role="alert">任务单号最多 {LINE_ID_MAX} 个字，现在 {(value.line_id||'').trim().length} 个，请核对。</small>:<small>汇总该单号在各设备的检测</small>}
-          </label>
+          </div>
         )}
-        {!taskOrder&&(
+        {value.kind==='DAILY'&&(
           <label>统计日期
             <input type="date" aria-label="统计日期" value={value.anchor} disabled={busy} onChange={e=>set({anchor:e.target.value})}/>
-            <small>{value.kind==='WEEKLY'?'按所在周，周一至周日':value.kind==='MONTHLY'?'按所在自然月':value.kind==='QUARTERLY'?'按所在自然季度':value.kind==='YEARLY'?'按所在自然年':'按当日 00:00—24:00'}</small>
+            <small>按当日 00:00—24:00</small>
+          </label>
+        )}
+        {value.kind==='WEEKLY'&&(
+          <label>统计周次
+            <input type="week" aria-label="统计周次" value={dateToIsoWeek(value.anchor)} disabled={busy} onChange={e=>{const m=isoWeekToMonday(e.target.value);if(m)set({anchor:m});}}/>
+            <small>{isoWeekRangeLabel(value.anchor)}</small>
+          </label>
+        )}
+        {value.kind==='MONTHLY'&&(
+          <label>统计月份
+            <input type="month" aria-label="统计月份" value={monthVal} disabled={busy} onChange={e=>{const m=monthToAnchor(e.target.value);if(m)set({anchor:m});}}/>
+            <small>{monthHint}</small>
+          </label>
+        )}
+        {value.kind==='QUARTERLY'&&(
+          <div className="rp-field-block">
+            <span className="rp-field-label">统计季度</span>
+            <div className="rp-period-group">
+              <select className="rp-quarter-year" aria-label="统计年份" value={String(qInfo.year)} disabled={busy} onChange={e=>{const a=quarterToAnchor(Number(e.target.value),qInfo.quarter);if(a)set({anchor:a});}}>
+                {years.map(y=><option key={y} value={String(y)}>{y} 年</option>)}
+              </select>
+              <select className="rp-quarter-select" aria-label="统计季度" value={String(qInfo.quarter)} disabled={busy} onChange={e=>{const a=quarterToAnchor(qInfo.year,Number(e.target.value));if(a)set({anchor:a});}}>
+                {QUARTER_LABELS.map(([q,lbl])=><option key={q} value={String(q)}>{lbl}</option>)}
+              </select>
+            </div>
+            <small>按所在自然季度（{qInfo.year} 年第 {qInfo.quarter} 季度）</small>
+          </div>
+        )}
+        {value.kind==='YEARLY'&&(
+          <label>统计年份
+            <select className="rp-year-select" aria-label="统计年份" value={String(qInfo.year)} disabled={busy} onChange={e=>set({anchor:`${e.target.value}-01-01`})}>
+              {years.map(y=><option key={y} value={String(y)}>{y} 年</option>)}
+            </select>
+            <small>{qInfo.year} 年全年（01-01 至 12-31）</small>
           </label>
         )}
         <div className="rp-query-slot">
@@ -184,7 +392,7 @@ function Preview({snapshot,scopeVersion}:{snapshot:Snapshot;scopeVersion?:number
   );
 }
 
-export function ReportingReports({api,user,params}:Props){
+export function ReportingReports({api,user,data,params}:Props){
   const active=activeReportMetrics(),activeCodes=Object.keys(active);
   const write=!user||user.permissions.includes('reports:write');
   const urlTab=params?.get('tab')==='archived'?'archived':'workbench';
@@ -193,6 +401,36 @@ export function ReportingReports({api,user,params}:Props){
 
   const [viewMode,setViewMode]=useState<'web'|'paper'>(()=>params?.get('mode')==='paper'?'paper':'web');
   const [input,setInput]=useState(()=>initial(params));
+  const orderOptions=useMemo<TaskOrderOption[]>(()=>{
+    const orderById=new Map((data?.orders||[]).map(o=>[o.id,o.external_code]));
+    const byNo=new Map<string,TaskOrderOption>();
+    for(const t of data?.tasks||[]){
+      if(!isMetricEnabled(t.metric_code))continue;
+      const no=(t.effective_task_order_no?.trim()||t.odm_line_id?.trim()||t.context_snapshot?.odm_line_id?.trim()||orderById.get(t.work_order_id)?.trim()||'');
+      if(!no)continue;
+      const at=t.started_at||t.created_at||'';
+      const cur=byNo.get(no);
+      if(!cur){
+        byNo.set(no,{value:no,count:1,running:t.state==='RUNNING',latestAt:at});
+      }else{
+        cur.count+=1;
+        cur.running=cur.running||t.state==='RUNNING';
+        if(at>cur.latestAt)cur.latestAt=at;
+      }
+    }
+    return [...byNo.values()].sort((a,b)=>b.latestAt.localeCompare(a.latestAt)||a.value.localeCompare(b.value,'zh-CN'));
+  },[data?.tasks,data?.orders]);
+  const taskYears=useMemo(()=>{
+    const ys:number[]=[];
+    for(const t of data?.tasks||[]){
+      if(!isMetricEnabled(t.metric_code))continue;
+      const s=t.started_at||t.created_at||'';
+      const m=String(s).match(/^(\d{4})-/);
+      if(m)ys.push(Number(m[1]));
+    }
+    return ys;
+  },[data?.tasks]);
+  const years=useMemo(()=>yearOptions(input.anchor,taskYears),[input.anchor,taskYears]);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
   const [scopeVersion,setScopeVersion]=useState(0);
   const [busy,setBusy]=useState(false);
@@ -323,7 +561,7 @@ export function ReportingReports({api,user,params}:Props){
 
       {activeTab==='workbench'?(
         <>
-          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy}/>
+          <Controls value={input} onChange={onScopeChange} onQuery={()=>void query()} busy={busy} orderOptions={orderOptions} years={years}/>
           {(noLineId||(missingScope(input)&&!snapshot))&&(
             <p className="rp-notice">请填写任务单号。</p>
           )}

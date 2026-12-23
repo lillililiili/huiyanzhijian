@@ -10,7 +10,8 @@
 .live-page-content .panel-body > p + p { margin-top:10px; }
 .live-page-content .panel-body > .row { gap:12px 20px; }
 .live-page-content .core-panel-table > p { padding:12px 0; color:var(--muted); line-height:1.7; }
-.live-page-content .table-wrap td:last-child a { display:inline-block; white-space:nowrap; }
+.live-page-content .table-wrap td:last-child a:not(.btn) { display:inline-block; white-space:nowrap; }
+.live-page-content .table-wrap td:last-child a.btn { display:inline-flex; align-items:center; justify-content:center; line-height:1; white-space:nowrap; }
 .execution-summary { display:flex; flex-direction:column; gap:16px; }
 .execution-overview { display:flex; align-items:center; justify-content:space-between; gap:12px 24px; flex-wrap:wrap; padding-bottom:16px; border-bottom:1px solid var(--line); }
 .execution-counts { display:flex; gap:20px; flex-wrap:wrap; color:var(--muted); }
@@ -43,7 +44,7 @@
 .b3r4-status-table th:last-child { width:176px; }
 .live-page-content .b3r4-status-table :is(th,td) { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
 .live-page-content .b3r4-status-table td:last-child :is(.btn,a) { flex-shrink:0; white-space:nowrap; overflow-wrap:normal; }
-.live-page-content .b3r4-status-table td:last-child .btn.primary { height:29px; padding:0 11px; }
+.live-page-content .b3r4-status-table td:last-child .btn.primary { height:29px; padding:0 11px; display:inline-flex; align-items:center; justify-content:center; line-height:1; }
 .b3r4-status-table .b3r4-activity { min-width:0; }
 .b3r4-status-table td > div,.b3r4-status-table .b3r4-activity > div + div { margin-top:5px; }
 .process-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
