@@ -2,7 +2,7 @@ import type { ApiClient, Measurement, Page, SampleSummary } from './api';
 import {sortBySampleTime} from './sampleTime';
 
 type SampleFields=Pick<Measurement['raw_payload'],'sample_time'|'data_status'> & {position_m?:string|null;raw?:{data?:{frame_key?:string|null;motion_state?:string|null;position_event?:string|null;meter_state?:string|null}}};
-type TrendFields=Pick<Measurement,'id'|'ingest_order'|'unit'|'value'|'received_at'|'receipt_status'|'quality_result'|'evaluation_reason'>;
+type TrendFields=Pick<Measurement,'id'|'ingest_order'|'unit'|'value'|'frame_avg_value'|'received_at'|'receipt_status'|'quality_result'|'evaluation_reason'>;
 type TrendWireExtras={position_m?:string|null;frame_key?:string|null;motion_state?:string|null;position_event?:string|null;meter_state?:string|null};
 type TrendPoint=TrendFields & {trendOnly:true;raw_payload:SampleFields};
 export type TrendSample=Measurement|TrendPoint;

@@ -37,6 +37,41 @@ export function extractMeasurementProcessWidth(rawPayload: unknown): string | nu
   return compact === '—' ? null : compact;
 }
 
+export function extractMeasurementAvgGapWidth(recordOrRawPayload: unknown): string | null {
+  const obj = recordOrRawPayload as { frame_avg_value?: unknown; raw_payload?: unknown; raw?: { data?: Record<string, unknown> } } | null | undefined;
+  if (!obj || typeof obj !== 'object') return null;
+  const direct = obj.frame_avg_value;
+  if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+    const s = String(direct).trim();
+    if (/^\d+(\.\d+)?$/.test(s)) {
+      const c = compactDecimal(s);
+      if (c !== '—') return c;
+    }
+  }
+  const rawPayload = (obj.raw_payload ?? obj) as { raw?: { data?: Record<string, unknown> } } | undefined;
+  const rawData = rawPayload?.raw?.data;
+  if (!rawData || typeof rawData !== 'object') return null;
+  let candidate: unknown = rawData.avg_gap_width;
+  if ((candidate === undefined || candidate === null || candidate === '') && typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('avgGapWidth')) {
+    try {
+      const parsed = JSON.parse(rawData.vendor_record_json) as Record<string, unknown>;
+      const rawAvg = parsed?.avgGapWidth;
+      if (rawAvg !== null && rawAvg !== undefined && rawAvg !== '') {
+        if (rawData.gap_unit === 'UNKNOWN') return null;
+        const shift = rawData.gap_unit === 'cm' ? 1 : rawData.gap_unit === 'm' ? 3 : 0;
+        candidate = shiftPositiveDecimal(String(rawAvg), shift);
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (candidate === null || candidate === undefined || candidate === '') return null;
+  const text = String(candidate).trim();
+  if (!/^\d+(\.\d+)?$/.test(text)) return null;
+  const compact = compactDecimal(text);
+  return compact === '—' ? null : compact;
+}
+
 export function extractMeasurementCoreSpeed(rawPayload: unknown): string | null {
   const rawData = (rawPayload as { raw?: { data?: Record<string, unknown> } } | null | undefined)?.raw?.data;
   if (!rawData || typeof rawData !== 'object') return null;

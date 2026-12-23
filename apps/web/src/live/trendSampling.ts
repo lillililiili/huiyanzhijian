@@ -61,10 +61,43 @@ export function sampleTrend<T extends TrendSample>(
   return result;
 }
 
+export type ZoomRange = {start: number; end: number};
+
+export function computeZoomedMean<T extends TrendSample>(
+  rows: T[], range: ZoomRange = {start: 0, end: 100}
+): { mean: number | null; count: number; isZoomed: boolean; fromTime: string | null; toTime: string | null } {
+  const start = Math.max(0, Math.min(100, range.start));
+  const end = Math.max(start, Math.min(100, range.end));
+  const isZoomed = start > 0.01 || end < 99.99;
+  if (!rows.length) return { mean: null, count: 0, isZoomed, fromTime: null, toTime: null };
+  const first = plotTime(rows[0].raw_payload.sample_time);
+  const last = plotTime(rows[rows.length - 1].raw_payload.sample_time);
+  const span = last - first;
+  const left = first + span * start / 100;
+  const right = first + span * end / 100;
+  let sum = 0;
+  let count = 0;
+  let fromTime: string | null = null;
+  let toTime: string | null = null;
+  for (const r of rows) {
+    const t = plotTime(r.raw_payload.sample_time);
+    if (isZoomed && (t < left || t > right)) continue;
+    if (fromTime === null) fromTime = r.raw_payload.sample_time;
+    toTime = r.raw_payload.sample_time;
+    if (r.raw_payload.data_status !== 'VALID' || r.value === null) continue;
+    const n = Number(r.value);
+    if (!Number.isFinite(n)) continue;
+    sum += n;
+    count++;
+  }
+  return { mean: count > 0 ? sum / count : null, count, isZoomed, fromTime, toTime };
+}
+
 type Zoom = {start?: number; end?: number};
 
 export function bindDetectionTrend<T extends TrendSample>(
-  chart: ECharts, rows: T[], unit: string, rule: Rule | undefined, onSelect: (row: T) => void
+  chart: ECharts, rows: T[], unit: string, rule: Rule | undefined, onSelect: (row: T) => void,
+  onZoomRangeChange?: (range: ZoomRange) => void
 ) {
   // The overview, both axes and the snapshot always reflect every original sample.
   const breaks = trendBreaks(rows);
@@ -75,6 +108,12 @@ export function bindDetectionTrend<T extends TrendSample>(
   let zoom = currentZoom();
   let displayed = rows;
   let plotted = full.plotted;
+  const emitZoom = () => {
+    if (!onZoomRangeChange) return;
+    const start = typeof zoom?.start === 'number' && Number.isFinite(zoom.start) ? zoom.start : 0;
+    const end = typeof zoom?.end === 'number' && Number.isFinite(zoom.end) ? zoom.end : 100;
+    onZoomRangeChange({ start, end });
+  };
   function render(initial: boolean) {
     const next = sampleTrend(rows,pixels,zoom?.start,zoom?.end,breaks);
     if (!initial && next === displayed) return;
@@ -90,6 +129,7 @@ export function bindDetectionTrend<T extends TrendSample>(
     const e = event as Zoom & {batch?: Zoom[]};
     const range = e.batch?.[0] ?? e;
     zoom = range.start === undefined || range.end === undefined ? currentZoom() : range;
+    emitZoom();
     render(false);
   }
   function onResize() {
@@ -104,6 +144,7 @@ export function bindDetectionTrend<T extends TrendSample>(
     if (point) onSelect(point);
   }
   render(true);
+  emitZoom();
   chart.on('updated',onResize);
   chart.on('datazoom',onZoom);
   chart.on('click',select);

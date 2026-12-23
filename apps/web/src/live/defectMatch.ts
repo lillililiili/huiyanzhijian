@@ -1,4 +1,5 @@
 import type {Measurement,Rule,Task} from './api';
+import {extractMeasurementAvgGapWidth} from './detectionDisplay';
 
 // A null center assignment is explicit. Only older responses omit this field.
 export function measurementTaskId(record:Measurement){
@@ -41,7 +42,8 @@ export function matchDefect(record:Measurement,task?:Task):{name?:string;directi
  if(record.quality_result!=='FAIL'||record.raw_payload.data_status!=='VALID'||record.receipt_status!=='STORED')return {reason:'仅超限记录有图。'};
  const asset=metricIllustrations[record.metric_code];if(!asset)return {reason:'此检测项无图。'};
  if(record.unit!==asset.unit)return {reason:'单位不一致，无图。'};
- const direction=ruleDirection(record.value,task.rule_snapshot);
+ const judgedVal=record.metric_code==='WIRE_GAP'?(extractMeasurementAvgGapWidth(record)??record.value):record.value;
+ const direction=ruleDirection(judgedVal,task.rule_snapshot);
  if(!direction)return {reason:'无法确定超限方向，无图。'};
  if(direction!==asset.direction)return {direction,name:({SHIELD_OVERLAP_RATE:'搭盖率',WIRE_GAP:'铜丝间隙',OVALITY:'不圆度'}[record.metric_code]||record.metric_code)+(direction==='LOW'?'偏低':'偏高'),reason:'按超限方向绘图。'};
  return {name:asset.name,direction,reason:'按检测项和任务规则匹配'};

@@ -61,7 +61,7 @@ export async function readWireGapTrend(actor:Actor,params:Record<string,string>,
   r.raw_payload->'raw'->'data'->>'motion_state' AS motion_state,
   r.raw_payload->'raw'->'data'->>'position_event' AS position_event,
   r.raw_payload->'raw'->'data'->>'meter_state' AS meter_state,
-  p.numeric_value::text AS value,p.record_id IS NULL AS missing_projection,
+  p.numeric_value::text AS value,p.frame_avg_value::text AS frame_avg_value,p.record_id IS NULL AS missing_projection,
   v.unit,e.quality_result,e.reason_code AS evaluation_reason
   FROM m04.measurement_record r
   JOIN m04.measurement_value v ON v.record_id=r.id AND v.metric_code='WIRE_GAP'

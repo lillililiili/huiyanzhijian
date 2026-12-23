@@ -6,8 +6,73 @@ const DEFAULT_IDLE_FINISH_MS=600000;
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {DatabaseSync}=require('node:sqlite');
 const {queryAll,queryPage,unsafeRowSource}=require('./client.cjs');
-const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist,coerceFiniteNumber,extractGapProcessWidthMm,extractVendorFrameKey}=require('./contract.cjs');
-const {syncRecordEvidence,isRecordRuleFailure}=require('./image-sync.cjs');
+const {validateConfig,mapRecord,schemas,dateText,dateMillis,stableId,insist,coerceFiniteNumber,decimalLexeme,extractGapProcessWidthMm,extractGapAvgWidthMm,extractVendorFrameKey}=require('./contract.cjs');
+const {syncRecordEvidence,isRecordRuleFailure,extractBuildPicPath,resolveVendorImageUrl}=require('./image-sync.cjs');
+
+function averageExactDecimals(values){
+ if(!values.length)return null;
+ let scale=0;
+ const parsed=[];
+ for(const s of values){
+  const m=String(s).trim().match(/^(\d+)(?:\.(\d+))?$/);
+  if(!m)continue;
+  const frac=m[2]||'';
+  if(frac.length>scale)scale=frac.length;
+  parsed.push([m[1],frac]);
+ }
+ if(!parsed.length)return null;
+ let sum=0n;
+ for(const [ip,fp] of parsed)sum+=BigInt(ip+fp.padEnd(scale,'0'));
+ const count=BigInt(parsed.length);
+ const outScale=6;
+ let scaled;
+ if(outScale>=scale){
+  const mul=10n**BigInt(outScale-scale);
+  scaled=(sum*mul*2n+count)/(2n*count);
+ }else{
+  const div=10n**BigInt(scale-outScale);
+  const denom=count*div;
+  scaled=(sum*2n+denom)/(2n*denom);
+ }
+ const str=scaled.toString().padStart(outScale+1,'0');
+ const intPart=str.slice(0,str.length-outScale);
+ const fracPart=str.slice(str.length-outScale).replace(/0+$/,'');
+ return fracPart?`${intPart}.${fracPart}`:intPart;
+}
+function computeFrameAvgGapMap(entries,lineId,config){
+ const out=new Map();
+ if(config.metric!=='WIRE_GAP'||config.gapUnit==='UNKNOWN')return out;
+ const shift=config.gapUnit==='cm'?1:config.gapUnit==='m'?3:0;
+ const explicit=new Map();
+ const groups=new Map();
+ for(const entry of entries){
+  const row=entry.row;
+  const timeIso=new Date(entry.sampleMs).toISOString();
+  const fk=extractVendorFrameKey(row,lineId,timeIso);
+  const avg=extractGapAvgWidthMm(row,config.gapUnit);
+  if(avg!==null&&!explicit.has(fk))explicit.set(fk,avg);
+  const rawW=coerceFiniteNumber(row?.buildWidth);
+  if(rawW!==null&&rawW>=0){
+   try{
+    const w=decimalLexeme(row.buildWidth,shift);
+    let list=groups.get(fk);
+    if(!list){list=[];groups.set(fk,list);}
+    list.push(w);
+   }catch{}
+  }
+ }
+ for(const [fk,list] of groups.entries()){
+  if(explicit.has(fk))out.set(fk,explicit.get(fk));
+  else{
+   const avg=averageExactDecimals(list);
+   if(avg!==null)out.set(fk,avg);
+  }
+ }
+ for(const [fk,avg] of explicit.entries()){
+  if(!out.has(fk))out.set(fk,avg);
+ }
+ return out;
+}
 
 const MAX_INGEST_BODY_BYTES=1048576;
 const IMAGE_404_BACKOFF_MS=[5000,15000,45000,120000,300000];
@@ -167,7 +232,8 @@ class AutoCollector {
   }
   try{this.db.exec('ALTER TABLE session_meter_state ADD COLUMN last_sample_ms INTEGER');}catch{}
   try{this.db.exec('ALTER TABLE session_meter_state ADD COLUMN last_row_id TEXT');}catch{}
-  this.profileChecked=false;this.imageSupported=config.syncImages===true;this.runningImageSync=null;this.heartbeatInFlight=false;this.db.exec('CREATE TABLE IF NOT EXISTS evidence_sync(id TEXT PRIMARY KEY,state TEXT NOT NULL,detail TEXT,next_retry_ms INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,http_404_attempts INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);');try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN next_retry_ms INTEGER NOT NULL DEFAULT 0');}catch{}try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');}catch{}try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN http_404_attempts INTEGER NOT NULL DEFAULT 0');}catch{}
+  this.db.exec('CREATE INDEX IF NOT EXISTS outbox_state_idx ON outbox(state);');
+  this.profileChecked=false;this.imageSupported=config.syncImages===true;this.runningImageSync=null;this.imageSyncRescan=false;this.heartbeatInFlight=false;this.db.exec('CREATE TABLE IF NOT EXISTS evidence_sync(id TEXT PRIMARY KEY,state TEXT NOT NULL,detail TEXT,next_retry_ms INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,http_404_attempts INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL);');try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN next_retry_ms INTEGER NOT NULL DEFAULT 0');}catch{}try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');}catch{}try{this.db.exec('ALTER TABLE evidence_sync ADD COLUMN http_404_attempts INTEGER NOT NULL DEFAULT 0');}catch{}
   this.lastHeartbeatAt=0;
   this.instrumentState='UNKNOWN';
   this.timer=null;
@@ -446,6 +512,7 @@ class AutoCollector {
     "SELECT COALESCE(MAX(CAST(json_extract(payload,'$.capture_sequence') AS INTEGER)),0) AS m FROM outbox WHERE json_valid(payload) AND json_extract(payload,'$.device_id')=? AND json_extract(payload,'$.capture_session_id')=?"
    ).get(c.deviceId,sessionId);
    let seq=Math.max(Number(this.getMeta('unlabeled_next_seq')||'1'),Number(localMaxRow?.m||0)+1);
+   const unlabeledFrameAvg=computeFrameAvgGapMap(group.entries,'',c);
    for(const entry of group.entries){
     const deterministicId=stableId(c.deviceId,entry.row.id);
     const alreadyRemote=remoteExisting.get(deterministicId);
@@ -476,6 +543,7 @@ class AutoCollector {
      binding_version:null,
      recipe_version_id:null,
      method_id:null,
+     avg_gap_width_mm:unlabeledFrameAvg.get(extractVendorFrameKey(entry.row,'',new Date(entry.sampleMs).toISOString()))??null,
     };
     const measurement=mapRecord(entry.row,context,c);
     this.db.prepare(
@@ -1110,6 +1178,7 @@ class AutoCollector {
     let seq=Math.max(nextSequence,bindSeqNow,Number(localMaxRow?.m||0)+1);
     const entriesToMap=group.entries.filter(e=>!remoteExisting.has(stableId(c.deviceId,e.row.id)));
     const meterAnnotations=this.annotateSessionMeterState(binding.capture_session_id,group.lineId,entriesToMap);
+    const frameAvgMap=computeFrameAvgGapMap(entriesToMap,group.lineId,c);
     for(const entry of group.entries){
      const deterministicId=stableId(c.deviceId,entry.row.id);
      const alreadyRemote=remoteExisting.get(deterministicId);
@@ -1150,6 +1219,7 @@ class AutoCollector {
       meter_unconnected:meterMeta.meter_unconnected===true,
       motion_state:meterMeta.motion_state??null,
       position_event:meterMeta.position_event??null,
+      avg_gap_width_mm:frameAvgMap.get(meterMeta.frame_key||extractVendorFrameKey(entry.row,group.lineId,new Date(entry.sampleMs).toISOString()))??null,
      };
      const measurement=mapRecord(entry.row,context,{...c,environment:binding.data_environment||c.environment});
      this.db.prepare(
@@ -1291,7 +1361,7 @@ class AutoCollector {
 
  async drain(options={}){
   for(;;){
-   const candidates=this.db.prepare("SELECT * FROM outbox WHERE state='PENDING' ORDER BY rowid LIMIT 200").all();
+   const candidates=this.db.prepare("SELECT * FROM outbox WHERE state='PENDING' ORDER BY rowid LIMIT 80").all();
    if(!candidates.length)break;
    const records=[],pending=[],batch={schema_version:'1.0',batch_id:randomUUID(),sent_at:new Date().toISOString(),records};
    let bytes=Buffer.byteLength(JSON.stringify(batch),'utf8');
@@ -1312,6 +1382,7 @@ class AutoCollector {
     insist(item.input_index===i&&item.source_id===records[i].record_id&&['STORED','QUARANTINED','DUPLICATE','REJECTED'].includes(item.receipt_status),'PLATFORM_RECEIPT_IDENTITY_INVALID');
    }
    let retry=false;
+   let batchStored=false;
    this.db.exec('BEGIN IMMEDIATE');
    try{
     for(let i=0;i<pending.length;i++){
@@ -1323,12 +1394,16 @@ class AutoCollector {
        :item.receipt_status;
      insist(['PENDING','STORED','QUARANTINED','REJECTED'].includes(state),'PLATFORM_RECEIPT_STATE_INVALID');
      retry||=state==='PENDING';
+     if(state==='STORED')batchStored=true;
      this.db.prepare('UPDATE outbox SET state=?,receipt=? WHERE id=?').run(state,JSON.stringify(item),pending[i].id);
     }
     this.db.exec('COMMIT');
    }catch(e){
     this.db.exec('ROLLBACK');
     throw e;
+   }
+   if(batchStored&&options.backgroundImages&&!options.deferImages){
+    this.scheduleBackgroundImageSync();
    }
    if(retry)break;
   }
@@ -1337,8 +1412,19 @@ class AutoCollector {
  }
 
  scheduleBackgroundImageSync(){
-  if(this.stopped||this.runningImageSync||this.config.syncImages===false||!this.imageSupported)return;
-  this.runningImageSync=this.syncPendingImages({maxBatches:1}).catch(()=>{}).finally(()=>{this.runningImageSync=null;});
+  if(this.stopped||this.config.syncImages===false||!this.imageSupported)return;
+  if(this.runningImageSync){
+   this.imageSyncRescan=true;
+   return;
+  }
+  const rawConc=Number(this.config.imageSyncConcurrency??4);
+  const concurrency=Number.isFinite(rawConc)?Math.max(1,Math.min(8,Math.floor(rawConc))):4;
+  this.runningImageSync=(async()=>{
+   do{
+    this.imageSyncRescan=false;
+    await this.syncPendingImages({order:'desc',scanBatchSize:500,concurrency});
+   }while(!this.stopped&&this.imageSyncRescan);
+  })().catch(()=>{}).finally(()=>{this.runningImageSync=null;});
  }
 
  async fetchCenterEvaluationsForImages(sourceIds){
@@ -1384,55 +1470,154 @@ class AutoCollector {
   if(!token)return;
   let headers={};
   try{headers=this.vendorHeaders();}catch{return;}
-  const nowMs=Date.now();
+  const isDesc=options.order==='desc';
   const maxBatches=options.maxBatches||Infinity;
   const isBounded=Number.isFinite(maxBatches);
   const maxOwnedItems=isBounded?Math.max(1,Math.floor(maxBatches*50)):Infinity;
-  const startCursor=isBounded?Number(this.bgImageCursorRowId||0):0;
+  const rawScan=Number(options.scanBatchSize||500);
+  const scanBatchSize=Math.max(1,Math.min(isBounded?maxOwnedItems:500,Number.isFinite(rawScan)?Math.floor(rawScan):500));
+  const rawConc=Number(options.concurrency??1);
+  const requestedConc=Number.isFinite(rawConc)?Math.max(1,Math.min(8,Math.floor(rawConc))):1;
+  const effectiveConcurrency=typeof this.onBeforePlatformRequest==='function'?1:requestedConc;
+  const resetCursor=isDesc?Number.MAX_SAFE_INTEGER:0;
+  const startCursor=isBounded?(Number(this.bgImageCursorRowId||0)||resetCursor):resetCursor;
   let cursorRowId=startCursor;
-  let upperRowIdBound=Infinity;
-  let wrapped=!isBounded||startCursor===0;
+  let upperRowIdBound=isDesc?-Infinity:Infinity;
+  let wrapped=!isBounded||startCursor===resetCursor;
   let ownedProcessed=0;
   let lastProcessedRowId=0;
+  const imageCache=new Map();
+
+  const cmpOp=isDesc?'<':'>';
+  const boundOp=isDesc?'>=':'<=';
+  const orderDir=isDesc?'DESC':'ASC';
+  const stmtWithBound=this.db.prepare(
+   `SELECT o.rowid AS _rowid,o.id,o.line_id,o.sample_ms,o.source_json,o.payload,lb.binding_json,COALESCE(e.attempts,0) AS attempts,COALESCE(e.http_404_attempts,0) AS http_404_attempts FROM outbox o LEFT JOIN evidence_sync e ON e.id=o.id LEFT JOIN line_binding lb ON lb.line_id=o.line_id WHERE o.rowid${cmpOp}? AND o.rowid${boundOp}? AND o.state='STORED' AND (e.state IS NULL OR e.state='PENDING' OR (e.state='RETRYABLE' AND e.next_retry_ms<=?)) AND json_valid(o.payload) AND (json_extract(o.payload,'$.device_id')=? OR json_type(o.payload,'$.device_id') IS NULL) ORDER BY o.rowid ${orderDir} LIMIT ?`
+  );
+  const stmtNoBound=this.db.prepare(
+   `SELECT o.rowid AS _rowid,o.id,o.line_id,o.sample_ms,o.source_json,o.payload,lb.binding_json,COALESCE(e.attempts,0) AS attempts,COALESCE(e.http_404_attempts,0) AS http_404_attempts FROM outbox o LEFT JOIN evidence_sync e ON e.id=o.id LEFT JOIN line_binding lb ON lb.line_id=o.line_id WHERE o.rowid${cmpOp}? AND o.state='STORED' AND (e.state IS NULL OR e.state='PENDING' OR (e.state='RETRYABLE' AND e.next_retry_ms<=?)) AND json_valid(o.payload) AND (json_extract(o.payload,'$.device_id')=? OR json_type(o.payload,'$.device_id') IS NULL) ORDER BY o.rowid ${orderDir} LIMIT ?`
+  );
+  const selOutboxSource=this.db.prepare('SELECT source_json FROM outbox WHERE id=?');
+  const upsertSync=this.db.prepare(
+   'INSERT INTO evidence_sync(id,state,detail,next_retry_ms,attempts,http_404_attempts,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=EXCLUDED.next_retry_ms,attempts=EXCLUDED.attempts,http_404_attempts=EXCLUDED.http_404_attempts,updated_at=EXCLUDED.updated_at'
+  );
+  const writeSyncFailure=(row,err)=>{
+   const curOb=selOutboxSource.get(row.id);
+   if(!curOb||curOb.source_json!==row.source_json)return;
+   const attempts=Number(row.attempts||0)+1;
+   const is404=Boolean(err&&(err.status===404||String(err.message||'').includes('HTTP_404')));
+   const http404Attempts=is404?Number(row.http_404_attempts||0)+1:Number(row.http_404_attempts||0);
+   const max404=this.config.maxImage404Attempts??5;
+   const canRetry=Boolean(err&&err.retryable!==false&&(!is404||http404Attempts<max404));
+   const state=canRetry?'RETRYABLE':'FAILED';
+   const delay=is404?IMAGE_404_BACKOFF_MS[Math.min(http404Attempts-1,IMAGE_404_BACKOFF_MS.length-1)]:30000;
+   const nextRetry=state==='RETRYABLE'?Date.now()+delay:0;
+   upsertSync.run(row.id,state,String(err?.message||'IMAGE_SYNC_ERROR').slice(0,200),nextRetry,attempts,http404Attempts,new Date().toISOString());
+  };
+  const flushImmediateSkips=skips=>{
+   if(!skips.length)return;
+   const ts=new Date().toISOString();
+   this.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const item of skips){
+     const curOb=selOutboxSource.get(item.row.id);
+     if(!curOb||curOb.source_json!==item.row.source_json)continue;
+     upsertSync.run(item.row.id,item.state,item.detail,0,0,0,ts);
+    }
+    this.db.exec('COMMIT');
+   }catch(e){
+    this.db.exec('ROLLBACK');
+    throw e;
+   }
+  };
+  const flushRetryWrites=items=>{
+   if(!items.length)return;
+   this.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const item of items){
+     writeSyncFailure(item.row,item.err);
+    }
+    this.db.exec('COMMIT');
+   }catch(e){
+    this.db.exec('ROLLBACK');
+    throw e;
+   }
+  };
 
   while(!this.stopped&&ownedProcessed<maxOwnedItems){
+   const nowMs=Date.now();
    const rows=Number.isFinite(upperRowIdBound)
-    ?this.db.prepare(
-      "SELECT o.rowid AS _rowid,o.id,o.line_id,o.sample_ms,o.source_json,o.payload,lb.binding_json,COALESCE(e.attempts,0) AS attempts,COALESCE(e.http_404_attempts,0) AS http_404_attempts FROM outbox o LEFT JOIN evidence_sync e ON e.id=o.id LEFT JOIN line_binding lb ON lb.line_id=o.line_id WHERE o.rowid>? AND o.rowid<=? AND o.state='STORED' AND (e.state IS NULL OR e.state='PENDING' OR (e.state='RETRYABLE' AND e.next_retry_ms<=?)) AND json_valid(o.payload) AND (json_extract(o.payload,'$.device_id')=? OR json_type(o.payload,'$.device_id') IS NULL) ORDER BY o.rowid ASC LIMIT 50"
-     ).all(cursorRowId,upperRowIdBound,nowMs,this.config.deviceId)
-    :this.db.prepare(
-      "SELECT o.rowid AS _rowid,o.id,o.line_id,o.sample_ms,o.source_json,o.payload,lb.binding_json,COALESCE(e.attempts,0) AS attempts,COALESCE(e.http_404_attempts,0) AS http_404_attempts FROM outbox o LEFT JOIN evidence_sync e ON e.id=o.id LEFT JOIN line_binding lb ON lb.line_id=o.line_id WHERE o.rowid>? AND o.state='STORED' AND (e.state IS NULL OR e.state='PENDING' OR (e.state='RETRYABLE' AND e.next_retry_ms<=?)) AND json_valid(o.payload) AND (json_extract(o.payload,'$.device_id')=? OR json_type(o.payload,'$.device_id') IS NULL) ORDER BY o.rowid ASC LIMIT 50"
-     ).all(cursorRowId,nowMs,this.config.deviceId);
+    ?stmtWithBound.all(cursorRowId,upperRowIdBound,nowMs,this.config.deviceId,scanBatchSize)
+    :stmtNoBound.all(cursorRowId,nowMs,this.config.deviceId,scanBatchSize);
    if(!rows.length){
     if(!wrapped){
      wrapped=true;
-     cursorRowId=0;
+     cursorRowId=resetCursor;
      upperRowIdBound=startCursor;
      continue;
     }
     break;
    }
-   cursorRowId=Number(rows[rows.length-1]._rowid||cursorRowId);
-   const needCenterEvalIds=[];
-   const preparedRows=[];
+   cursorRowId=Number(rows[rows.length-1]._rowid??cursorRowId);
+   const immediateSkips=[];
+   const retryWrites=[];
+   const needCenterEval=[];
+   const uploadQueue=[];
+   let preparedCount=0;
+
    for(const row of rows){
-    if(ownedProcessed+preparedRows.length>=maxOwnedItems)break;
+    if(ownedProcessed+preparedCount>=maxOwnedItems)break;
     let parsedPayload=null;
     try{parsedPayload=JSON.parse(row.payload);}catch{}
     if(!parsedPayload?.record_id||!this.isOwnedOutboxRow(row.id,parsedPayload))continue;
+    preparedCount++;
+    ownedProcessed++;
+    lastProcessedRowId=Number(row._rowid||lastProcessedRowId);
     const ownedBind=this.bindingForRecord(row.line_id,parsedPayload,row.binding_json);
     const hasLocalRule=Boolean(ownedBind&&'rule_snapshot' in ownedBind);
-    preparedRows.push({row,parsedPayload,ownedBind,hasLocalRule});
-    if(!hasLocalRule){
+    let vendorRow;
+    try{
+     vendorRow=JSON.parse(row.source_json);
+    }catch(parseErr){
+     parseErr.retryable=false;
+     retryWrites.push({row,err:parseErr});
+     continue;
+    }
+    if(hasLocalRule){
+     const ruleSnapshot=ownedBind.rule_snapshot;
+     const evalCheck=isRecordRuleFailure(parsedPayload,ruleSnapshot);
+     if(!evalCheck.isFail){
+      immediateSkips.push({row,state:'SKIPPED',detail:evalCheck.reason});
+      continue;
+     }
+     const rawPicPath=extractBuildPicPath(vendorRow,parsedPayload);
+     const resolved=resolveVendorImageUrl(this.config.baseUrl,rawPicPath,{imageBaseUrl:this.config.imageBaseUrl,allowedImageHosts:this.config.allowedImageHosts});
+     if(!resolved.url){
+      immediateSkips.push({row,state:'SKIPPED',detail:resolved.skipReason});
+      continue;
+     }
+     uploadQueue.push({row,parsedPayload,vendorRow,ruleSnapshot});
+    }else{
      const basic=isRecordRuleFailure(parsedPayload,undefined);
-     if(basic.isFail)needCenterEvalIds.push(String(parsedPayload.record_id));
+     if(!basic.isFail){
+      immediateSkips.push({row,state:'SKIPPED',detail:basic.reason});
+      continue;
+     }
+     const rawPicPath=extractBuildPicPath(vendorRow,parsedPayload);
+     const resolved=resolveVendorImageUrl(this.config.baseUrl,rawPicPath,{imageBaseUrl:this.config.imageBaseUrl,allowedImageHosts:this.config.allowedImageHosts});
+     if(!resolved.url){
+      immediateSkips.push({row,state:'SKIPPED',detail:resolved.skipReason});
+      continue;
+     }
+     needCenterEval.push({row,parsedPayload,vendorRow});
     }
    }
-   if(!preparedRows.length){
-    if(rows.length<50){
+
+   if(!preparedCount){
+    if(rows.length<scanBatchSize){
      if(!wrapped){
       wrapped=true;
-      cursorRowId=0;
+      cursorRowId=resetCursor;
       upperRowIdBound=startCursor;
       continue;
      }
@@ -1440,82 +1625,105 @@ class AutoCollector {
     }
     continue;
    }
-   let centerEvalMap=null;
-   let centerEvalError=null;
-   if(needCenterEvalIds.length>0){
-    try{
-     centerEvalMap=await this.fetchCenterEvaluationsForImages(needCenterEvalIds);
-    }catch(err){
-     if(err&&err.abortBatch===true)throw err;
-     centerEvalError=err;
+
+   if(needCenterEval.length>0){
+    const centerEvalMap=new Map();
+    let centerEvalError=null;
+    const ids=needCenterEval.map(x=>String(x.parsedPayload.record_id));
+    for(let off=0;off<ids.length;off+=200){
+     try{
+      const part=await this.fetchCenterEvaluationsForImages(ids.slice(off,off+200));
+      for(const [k,v] of part.entries())centerEvalMap.set(k,v);
+     }catch(err){
+      if(err&&err.abortBatch===true)throw err;
+      centerEvalError=err;
+      break;
+     }
     }
-   }
-   for(const {row,parsedPayload,ownedBind,hasLocalRule} of preparedRows){
-    if(this.stopped)break;
-    ownedProcessed++;
-    lastProcessedRowId=Number(row._rowid||lastProcessedRowId);
-    if(typeof this.onBeforePlatformRequest==='function')await this.onBeforePlatformRequest('/evidence');
-    try{
-     const writeSyncState=(st,det,nextR,att,att404)=>{
-      const curOb=this.db.prepare('SELECT source_json FROM outbox WHERE id=?').get(row.id);
-      if(!curOb||curOb.source_json!==row.source_json)return;
-      this.db.prepare('INSERT INTO evidence_sync(id,state,detail,next_retry_ms,attempts,http_404_attempts,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=EXCLUDED.next_retry_ms,attempts=EXCLUDED.attempts,http_404_attempts=EXCLUDED.http_404_attempts,updated_at=EXCLUDED.updated_at').run(row.id,st,det,nextR,att,att404,new Date().toISOString());
-     };
-     let ruleSnapshot;
-     if(hasLocalRule){
-      ruleSnapshot=ownedBind.rule_snapshot;
-     }else{
-      const basic=isRecordRuleFailure(parsedPayload,undefined);
-      if(!basic.isFail){
-       writeSyncState('SKIPPED',basic.reason,0,0,0);
-       continue;
-      }
-      if(centerEvalError)throw centerEvalError;
-      const evItem=centerEvalMap?centerEvalMap.get(String(parsedPayload.record_id)):null;
-      if(!evItem||!evItem.found){
+    for(const item of needCenterEval){
+     const evItem=centerEvalMap.get(String(item.parsedPayload.record_id));
+     if(!evItem||!evItem.found){
+      if(centerEvalError){
+       retryWrites.push({row:item.row,err:centerEvalError});
+      }else{
        const waitErr=new Error('MISSING_LINE_BINDING_EVALUATION_PENDING');
        waitErr.retryable=true;
-       throw waitErr;
+       retryWrites.push({row:item.row,err:waitErr});
       }
-      if(evItem.quality_result==='PASS'){
-       writeSyncState('SKIPPED','CENTER_PASS_RECORD_SKIPPED',0,0,0);
-       continue;
-      }
-      if(evItem.quality_result!=='FAIL'){
-       writeSyncState('SKIPPED','CENTER_NOT_EVALUATED_SKIPPED',0,0,0);
-       continue;
-      }
-      ruleSnapshot=undefined;
+      continue;
      }
-     const res=await syncRecordEvidence({baseUrl:this.config.baseUrl,platformUrl:this.config.platformUrl,platformToken:token,deviceId:this.config.deviceId,environment:parsedPayload.data_environment||this.config.environment,vendorHeaders:headers,imageHeaders:this.config.imageHeaders||{},record:parsedPayload,vendorRow:JSON.parse(row.source_json),ruleSnapshot,timeoutMs:Math.min(this.config.platformTimeoutMs||6000,6000),imageBaseUrl:this.config.imageBaseUrl,allowedImageHosts:this.config.allowedImageHosts,beforePlatformUpload:typeof this.onBeforePlatformRequest==='function'?()=>this.onBeforePlatformRequest('/evidence'):null});
-     const curOb=this.db.prepare('SELECT source_json FROM outbox WHERE id=?').get(row.id);
-     if(curOb&&curOb.source_json===row.source_json){
-      this.db.prepare('INSERT INTO evidence_sync(id,state,detail,next_retry_ms,attempts,http_404_attempts,updated_at) VALUES(?,?,?,0,0,0,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=0,attempts=0,http_404_attempts=0,updated_at=EXCLUDED.updated_at').run(row.id,res.status,res.reason||res.evidence_id||null,new Date().toISOString());
+     if(evItem.quality_result==='PASS'){
+      immediateSkips.push({row:item.row,state:'SKIPPED',detail:'CENTER_PASS_RECORD_SKIPPED'});
+      continue;
      }
-    }catch(e){
-     if(e&&e.abortBatch===true)throw e;
-     const curOb=this.db.prepare('SELECT source_json FROM outbox WHERE id=?').get(row.id);
-     if(!curOb||curOb.source_json!==row.source_json)continue;
-     const attempts=Number(row.attempts||0)+1;
-     const is404=Boolean(e&&(e.status===404||String(e.message||'').includes('HTTP_404')));
-     const http404Attempts=is404?Number(row.http_404_attempts||0)+1:Number(row.http_404_attempts||0);
-     const max404=this.config.maxImage404Attempts??5;
-     const canRetry=Boolean(e&&e.retryable!==false&&(!is404||http404Attempts<max404));
-     const state=canRetry?'RETRYABLE':'FAILED';
-     const delay=is404?IMAGE_404_BACKOFF_MS[Math.min(http404Attempts-1,IMAGE_404_BACKOFF_MS.length-1)]:30000;
-     const nextRetry=state==='RETRYABLE'?Date.now()+delay:0;
-     this.db.prepare('INSERT INTO evidence_sync(id,state,detail,next_retry_ms,attempts,http_404_attempts,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,detail=EXCLUDED.detail,next_retry_ms=EXCLUDED.next_retry_ms,attempts=EXCLUDED.attempts,http_404_attempts=EXCLUDED.http_404_attempts,updated_at=EXCLUDED.updated_at').run(row.id,state,String(e?.message||'IMAGE_SYNC_ERROR').slice(0,200),nextRetry,attempts,http404Attempts,new Date().toISOString());
+     if(evItem.quality_result!=='FAIL'){
+      immediateSkips.push({row:item.row,state:'SKIPPED',detail:'CENTER_NOT_EVALUATED_SKIPPED'});
+      continue;
+     }
+     uploadQueue.push({row:item.row,parsedPayload:item.parsedPayload,vendorRow:item.vendorRow,ruleSnapshot:undefined});
     }
    }
-   if(rows.length<50&&ownedProcessed<maxOwnedItems){
+
+   flushImmediateSkips(immediateSkips);
+   flushRetryWrites(retryWrites);
+
+   if(uploadQueue.length>0&&!this.stopped){
+    let nextIdx=0;
+    let abortErr=null;
+    const workerCount=Math.min(effectiveConcurrency,uploadQueue.length);
+    const runWorker=async()=>{
+     while(!this.stopped&&!abortErr){
+      const i=nextIdx++;
+      if(i>=uploadQueue.length)break;
+      const {row,parsedPayload,vendorRow,ruleSnapshot}=uploadQueue[i];
+      if(typeof this.onBeforePlatformRequest==='function')await this.onBeforePlatformRequest('/evidence');
+      try{
+       const res=await syncRecordEvidence({
+        baseUrl:this.config.baseUrl,
+        platformUrl:this.config.platformUrl,
+        platformToken:token,
+        deviceId:this.config.deviceId,
+        environment:parsedPayload.data_environment||this.config.environment,
+        vendorHeaders:headers,
+        imageHeaders:this.config.imageHeaders||{},
+        record:parsedPayload,
+        vendorRow,
+        ruleSnapshot,
+        timeoutMs:Math.min(this.config.platformTimeoutMs||6000,6000),
+        imageBaseUrl:this.config.imageBaseUrl,
+        allowedImageHosts:this.config.allowedImageHosts,
+        beforePlatformUpload:typeof this.onBeforePlatformRequest==='function'?()=>this.onBeforePlatformRequest('/evidence'):null,
+        imageCache,
+       });
+       const curOb=selOutboxSource.get(row.id);
+       if(curOb&&curOb.source_json===row.source_json){
+        upsertSync.run(row.id,res.status,res.reason||res.evidence_id||null,0,0,0,new Date().toISOString());
+       }
+      }catch(e){
+       if(e&&e.abortBatch===true){
+        abortErr=e;
+        break;
+       }
+       writeSyncFailure(row,e);
+      }
+     }
+    };
+    const workers=[];
+    for(let w=0;w<workerCount;w++)workers.push(runWorker());
+    await Promise.all(workers);
+    if(abortErr)throw abortErr;
+   }
+
+   if(rows.length<scanBatchSize&&ownedProcessed<maxOwnedItems){
     if(!wrapped){
      wrapped=true;
-     cursorRowId=0;
+     cursorRowId=resetCursor;
      upperRowIdBound=startCursor;
      continue;
     }
     break;
    }
+   await new Promise(r=>setImmediate(r));
   }
   if(isBounded){
    this.bgImageCursorRowId=lastProcessedRowId;

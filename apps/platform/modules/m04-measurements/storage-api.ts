@@ -26,6 +26,7 @@ export async function hydrateCalculatedValues(factory:string,rows:any[],db:Pick<
  const byId=new Map(result.rows.map(p=>[p.record_id,p]));
  for(const row of rows){const p=byId.get(row.id||row.record_id);if(!p)throw new ApiError(503,'PROJECTION_NOT_READY','计算结果未就绪，请联系管理员');
   row.value=p.numeric_value===null?null:new Decimal(p.numeric_value).toFixed(10);
+  if(p.frame_avg_value!==undefined)row.frame_avg_value=p.frame_avg_value===null?null:new Decimal(p.frame_avg_value).toFixed(6).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
   if(p.sheath_result)row.sheath_result=p.sheath_result;
  }
  return rows;

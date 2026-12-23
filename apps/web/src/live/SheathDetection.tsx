@@ -1,7 +1,7 @@
 import {TaskActivityPanel} from './ActivityStatus';
 import {RecordFilterSwitch} from './RecordFilterSwitch';
 import {startVisiblePolling} from '../shared/refreshPolicy';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {type ApiClient,type Task,type Measurement,taskOrderLabel,measurementJudgment,labelTime,reasonDisplayLabel} from './api';
 import {methodDisplayLabel} from './reporting/model';
 import {precisionHoverTitle} from '../shared/numericFormat';
@@ -9,6 +9,7 @@ import {readTaskTrend} from './taskTrend';
 import {sheathAvailable,sheathStatus,sheathChartRows} from './sheathDisplay';
 import {compactDecimal,detectionLimit,formatMeasuredValue} from './detectionDisplay';
 import {LiveTrend} from './Measurements';
+import {computeZoomedMean,type ZoomRange} from './trendSampling';
 import {SheathResult} from './SheathResult';
 import {ShortIdCopy} from './ShortIdCopy';
 import {Panel} from '../ui/Panel';
@@ -24,11 +25,13 @@ import './detection-review.css';
 export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
  const [rows,setRows]=useState<Measurement[]>([]),[loaded,setLoaded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[asOf,setAsOf]=useState<string>();
  const [follow,setFollow]=useState(task.state==='RUNNING'),[revision,setRevision]=useState(0),[filter,setFilter]=useState(''),[page,setPage]=useState(0),[size,setSize]=useState(25),[chosen,setChosen]=useState<Measurement|null>(null);
+ const [zoomRange,setZoomRange]=useState<ZoomRange>({start:0,end:100});
+ const handleZoomRange=useCallback((r:ZoomRange)=>setZoomRange(prev=>Math.abs(prev.start-r.start)<0.001&&Math.abs(prev.end-r.end)<0.001?prev:r),[]);
  useEffect(()=>setFollow(task.state==='RUNNING'),[task.state]);
  const following=useRef(follow);following.current=follow;
  useEffect(()=>{
   const controller=new AbortController();let active=true,inFlight=false,cache:Measurement[]=[];
-  setRows([]);setLoaded(false);setError('');setAsOf(undefined);setPage(0);setChosen(null);
+  setRows([]);setLoaded(false);setError('');setAsOf(undefined);setPage(0);setChosen(null);setZoomRange({start:0,end:100});
   async function load(){
    if(inFlight)return;inFlight=true;setBusy(true);
    try{const result=await readTaskTrend(api,task.id,cache,controller.signal);if(active){cache=result.rows;setRows(cache);setLoaded(true);setAsOf(result.asOf);setError('');}}
@@ -39,6 +42,7 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
   return()=>{active=false;controller.abort();if(timer)timer();};
  },[api,task.id,task.state,revision]);
  const chartRows=useMemo(()=>sheathChartRows(rows),[rows]);
+ const zoomStats=useMemo(()=>computeZoomedMean(chartRows,zoomRange),[chartRows,zoomRange]);
  const valid=rows.filter(sheathAvailable),latest=valid.at(-1);
  const min=valid.reduce<Measurement|undefined>((a,r)=>!a||Number(r.sheath_result!.value)<Number(a.sheath_result!.value)?r:a,undefined);
  const max=valid.reduce<Measurement|undefined>((a,r)=>!a||Number(r.sheath_result!.value)>Number(a.sheath_result!.value)?r:a,undefined);
@@ -82,16 +86,25 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
    <section className="review-main-grid">
     <Panel core className="review-trend-panel" title={task.state==='RUNNING'?'护套厚度实时趋势':'护套厚度趋势回看'} tools={<><span className="review-scope-tag">{loaded?`完整任务趋势 · ${rows.length}条`:'完整趋势载入中'}</span>{task.state==='RUNNING'&&<Button onClick={()=>setFollow(v=>!v)}>{follow?'暂停自动刷新':'继续自动刷新'}</Button>}<Button disabled={busy} onClick={()=>setRevision(v=>v+1)}>刷新</Button></>}>
      <div className="review-range"><span>有效厚度范围</span><strong>{value(min)} <span>—</span> {value(max)} <small>mm</small></strong><span className="review-range-scope">本任务完整记录</span></div>
-     <LiveTrend rows={chartRows} unit="mm" onSelect={r=>setChosen(rows.find(original=>original.id===r.id)||null)} rule={task.rule_snapshot.method_id?.startsWith('sheath-')?task.rule_snapshot:undefined} showFailures/>
+     <LiveTrend rows={chartRows} unit="mm" onSelect={r=>setChosen(rows.find(original=>original.id===r.id)||null)} rule={task.rule_snapshot.method_id?.startsWith('sheath-')?task.rule_snapshot:undefined} onZoomRangeChange={handleZoomRange}/>
      {rows.length>0&&<p className="review-footnote" aria-label="完整趋势采样范围">{labelTime(rows[0].raw_payload.sample_time)} → {labelTime(rows[rows.length-1].raw_payload.sample_time)}</p>}
      <p className="review-footnote">从首条到末条采样；未配对、校验失败和隔离记录留空，不补零。{asOf&&<>快照：{labelTime(asOf)}</>}</p>
     </Panel>
+    <div className="review-side-stack">
     <Panel core className="review-judgment-panel" title="配对概况" tools={<span className="review-scope-tag">本任务完整记录</span>}>
      <div className="review-results" aria-label="护套配对统计">{[['有效配对',valid.length,'pass'],['不可用记录',rows.length-valid.length,'fail'],['未携带配对',rows.filter(r=>!r.sheath_result||r.sheath_result.status==='NOT_PROVIDED').length,'not_evaluated']].map(([name,count,tone])=><div className={`review-result-row review-result-${tone}`} key={name}><span><i/>{name}</span><strong>{loaded?count:'—'}<small> 条</small></strong></div>)}</div>
      <p className="review-footnote">配对通过不等于质量合格。</p>
      <div className="review-latest-failure"><span className="review-section-label">护套质量判定</span><p>{task.rule_snapshot.comparison?detectionLimit(task.rule_snapshot,'mm'):"该历史任务未配置护套标准"}</p>{!!task.rule_snapshot.parameters?.nominal_thickness_mm&&<p>标准值 {compactDecimal(String(task.rule_snapshot.parameters.nominal_thickness_mm))} mm × 95%</p>}<p>符合 {rows.filter(r=>r.quality_result==='PASS').length} 条 · 超限 {rows.filter(r=>r.quality_result==='FAIL').length} 条</p><p>厚度 = A 均径 − B 均径。</p></div>
      {latest&&<div className="review-latest-failure"><span className="review-section-label">最近配对依据</span><p>出口 A：{pairText(latest,'aMean')} mm</p><p>入口 B：{pairText(latest,'bMean')} mm</p><p>时间补偿：{pairText(latest,'delayMs')} ms</p><Button onClick={()=>setChosen(latest)}>查看配对详情</Button></div>}
     </Panel>
+    <Panel core className="review-zoom-avg-panel" title="当前平均值" tools={<span className="review-scope-tag">{zoomStats.isZoomed?'当前缩放范围':'全局范围'}</span>}>
+     <div className="review-zoom-avg-value" data-testid="trend-zoom-mean">
+      <strong>{loaded&&zoomStats.mean!==null?formatMeasuredValue(zoomStats.mean.toFixed(6),2):'—'}</strong>
+      <span>mm</span>
+     </div>
+     <p className="review-footnote">{loaded?`有效配对 ${zoomStats.count} 条`:'正在读取…'}</p>
+    </Panel>
+    </div>
    </section>
   </div>
   <Panel core table className="detection-record-panel" title="护套厚度记录" tools={<>

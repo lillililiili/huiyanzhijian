@@ -4,9 +4,9 @@ import {RecordFilterSwitch} from './RecordFilterSwitch';
 import {startVisiblePolling} from '../shared/refreshPolicy';
 import {SheathResult} from './SheathResult';
 import {DefectExamples, DefectExampleViewer} from './DefectExamples';
-import {compactDecimal, detectionLimit, extractMeasurementCoreSpeed, extractMeasurementProcessWidth, formatMeasuredValue} from './detectionDisplay';
+import {compactDecimal, detectionLimit, extractMeasurementAvgGapWidth, extractMeasurementCoreSpeed, extractMeasurementProcessWidth, formatMeasuredValue} from './detectionDisplay';
 import {formatDisplayUnit, minDecimalsForUnit, precisionHoverTitle} from '../shared/numericFormat';
-import {bindDetectionTrend} from './trendSampling';
+import {bindDetectionTrend, computeZoomedMean, type ZoomRange} from './trendSampling';
 import {readTaskTrend,readTrendDetail,type TrendSample,type TrendSummary} from './taskTrend';
 import {compareSampleTime} from './sampleTime';
 import './detection-review.css';
@@ -31,9 +31,11 @@ import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
 import { compareDecimal, measurementContext, measurementTaskId } from "./defectMatch";
 import { enabledShortCodes, isAllMetricsEnabled, isDeviceMetricEnabled, isMetricEnabled, isWireGapOnlyMode } from "../shared/metricScope";
 
-export function LiveTrend<T extends TrendSample>({ rows, unit, onSelect, rule, showFailures = true }: { rows: T[]; unit: string; onSelect: (r: T) => void; rule?: Rule; showFailures?: boolean }) {
+export function LiveTrend<T extends TrendSample>({ rows, unit, onSelect, rule, onZoomRangeChange }: { rows: T[]; unit: string; onSelect: (r: T) => void; rule?: Rule; onZoomRangeChange?: (range: ZoomRange) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const instance = useRef<echarts.ECharts | null>(null);
+  const zoomCb = useRef(onZoomRangeChange);
+  zoomCb.current = onZoomRangeChange;
   useEffect(() => {
     if (!host.current) return;
     const chart = echarts.init(host.current); instance.current = chart;
@@ -52,9 +54,9 @@ export function LiveTrend<T extends TrendSample>({ rows, unit, onSelect, rule, s
   },[]);
   useEffect(()=>{
     const chart=instance.current;if(!chart)return;
-    return bindDetectionTrend(chart,rows,unit,rule,onSelect);
+    return bindDetectionTrend(chart,rows,unit,rule,onSelect,r=>zoomCb.current?.(r));
   },[rows,unit,onSelect,rule?.comparison?.operator,rule?.comparison?.lower,rule?.comparison?.upper]);
-  return <div className="review-chart"><div className="review-chart-toolbar"><span className="review-scope-tag">采样时间</span><div className="review-chart-legend"><span>检测值</span>{showFailures&&<span className="is-fail">超限点</span>}</div><button type="button" className="review-chart-reset" onClick={()=>instance.current?.dispatchAction({type:'dataZoom',start:0,end:100})}>恢复全局</button></div><div ref={host} className="chart-host" style={{height:350}} role="img" aria-label="点击数据点查看记录"/><p className="review-zoom-hint">全局范围 <span>拖动滑块查看局部</span></p></div>;
+  return <div className="review-chart"><div className="review-chart-toolbar"><span className="review-scope-tag">采样时间</span><div className="review-chart-legend"><span>检测值</span></div><button type="button" className="review-chart-reset" onClick={()=>{instance.current?.dispatchAction({type:'dataZoom',start:0,end:100});zoomCb.current?.({start:0,end:100});}}>恢复全局</button></div><div ref={host} className="chart-host" style={{height:350}} role="img" aria-label="点击数据点查看记录"/><p className="review-zoom-hint">全局范围 <span>拖动滑块查看局部</span></p></div>;
 }
 
 function isReading(value: unknown) {
@@ -151,6 +153,8 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const [chartRows,setChartRows]=useState<TrendSample[]>([]),[chartError,setChartError]=useState(""),[chartLoaded,setChartLoaded]=useState(false);
   const [chartProgress,setChartProgress]=useState(''),[chartBusy,setChartBusy]=useState(false);
   const [trendSummary,setTrendSummary]=useState<TrendSummary>();
+  const [zoomRange,setZoomRange]=useState<ZoomRange>({start:0,end:100});
+  const handleZoomRange=useCallback((r:ZoomRange)=>setZoomRange(prev=>Math.abs(prev.start-r.start)<0.001&&Math.abs(prev.end-r.end)<0.001?prev:r),[]);
   const refreshChart=useRef<()=>Promise<void>>();
   const detailRequest=useRef<AbortController>();
   const [detailMessage,setDetailMessage]=useState('');
@@ -268,6 +272,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const page=pages[index],rows=page?.items||[];
   useEffect(()=>{
     setTrendSummary(undefined);
+    setZoomRange({start:0,end:100});
     if(!live||!task){setChartRows([]);setChartError("");setChartLoaded(false);return;}
     const controller=new AbortController();let active=true,inFlight=false,all:TrendSample[]=[];
     let watermark:string|undefined;
@@ -350,6 +355,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const summaryRows:TrendSample[]=live&&task?chartRows:rows;
   const summaryScope=live&&task?"本任务完整记录":"当前查询范围";
   const stats=live&&task&&trendSummary?.task_id===task.id?trendSummary:undefined;
+  const zoomStats=useMemo(()=>computeZoomedMean(chartRows,zoomRange),[chartRows,zoomRange]);
   const {samplingCounts,qualityCounts,minimum,maximum,newestMeasured,recentFailure,stationaryRows,meterResetCount}=useMemo(()=>{
     const samplingCounts={valid:0,invalid:0,missing:0,quarantined:0};
     const qualityCounts={PASS:stats?.passed??0,FAIL:stats?.failed??0,NOT_EVALUATED:stats?.unevaluated??0};
@@ -427,6 +433,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
   const chosenSpoolChanged=Boolean(chosen&&((chosenOriginalSpool&&chosenCurrentSpool&&chosenOriginalSpool!==chosenCurrentSpool)||(chosenAssocVersion&&String(chosenAssocVersion)!=="1")));
   const chosenExtraReason=chosen?.evaluation_reason&&chosen.evaluation_reason!=="WITHIN_TOLERANCE"?reasonLabel(chosen.evaluation_reason):"";
   const chosenDeviceLimit=chosen?.metric_code==="WIRE_GAP"?extractMeasurementProcessWidth(chosen.raw_payload):null;
+  const chosenAvgGap=chosen?.metric_code==="WIRE_GAP"?extractMeasurementAvgGapWidth(chosen):null;
   const rawChosenLimit=chosenDeviceLimit?`≤ ${chosenDeviceLimit} ${formatDisplayUnit(chosen?.unit||"mm")}`:(chosen&&chosenTask?.rule_snapshot?.comparison?detectionLimit(chosenTask.rule_snapshot,chosen.unit):"");
   const chosenFrozenLimit=rawChosenLimit&&rawChosenLimit!=="—"?rawChosenLimit:"";
   const chosenSpeed=chosen?extractMeasurementCoreSpeed(chosen.raw_payload):null;
@@ -523,10 +530,11 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
           <div className="review-range"><span>有效值范围</span><strong>{!statsReady?(initialTrendFailed?'读取失败':'读取中…'):minimum!==null&&maximum!==null?<>{formatMeasuredValue(minimum,minDecimalsForUnit(metricUnit))} <span>—</span> {formatMeasuredValue(maximum,minDecimalsForUnit(metricUnit))} <small>{formatDisplayUnit(metricUnit)}</small></>:<span className="muted" style={{fontWeight:400,fontSize:13}}>暂无有效采样</span>}</strong><span className="review-range-scope">{summaryScope}</span></div>
           {chartError&&<Note>完整趋势更新失败：{chartError}。{chartLoaded?'显示上次结果。':'尚未取得完整趋势。'}<Button disabled={chartBusy} onClick={()=>void refreshChart.current?.()}>重新加载完整趋势</Button></Note>}
           {detailMessage&&<Note><span role="status">{detailMessage}</span></Note>}
-          {chartLoaded&&(chartRows.length===0?<Note>暂无采样。</Note>:<LiveTrend rows={chartRows} unit={metricUnit} onSelect={selectRecord} rule={task?.rule_snapshot}/>)}
+          {chartLoaded&&(chartRows.length===0?<Note>暂无采样。</Note>:<LiveTrend rows={chartRows} unit={metricUnit} onSelect={selectRecord} rule={task?.rule_snapshot} onZoomRangeChange={handleZoomRange}/>)}
           {chartRows.length>0&&<p className="review-footnote" aria-label="完整趋势采样范围">{labelTime(chartRows[0].raw_payload.sample_time)} → {labelTime(chartRows[chartRows.length-1].raw_payload.sample_time)}</p>}
           <p className="review-footnote">从首条采样至末条采样，新增数据自动扩展时间范围；列表筛选不影响趋势。{chartAsOf&&<> 快照：{labelTime(chartAsOf)}</>}</p>
         </Panel>
+        <div className="review-side-stack">
         <Panel core className="review-judgment-panel" title="判定概况" tools={<span className="review-scope-tag">{summaryScope}</span>}>
           <div className="review-results" aria-label="服务端判定统计">{[['PASS','符合当前规则'],['FAIL','超限']].map(([key,label])=><div className={`review-result-row review-result-${key.toLowerCase()}`} key={key}><span><i/>{label}</span><strong>{statsReady?qualityCounts[key as keyof typeof qualityCounts]:'—'}<small> 条</small></strong></div>)}</div>
           <p className="review-footnote">{statsReady?'无效、缺测或无规则的记录会注明原因。':error||chartError?'记录读取失败，请刷新重试。':'正在读取完整检测记录…'}</p>
@@ -537,6 +545,14 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
           </div>
           <div className="review-sampling-line"><span>有效 <b>{stats?.valid??(overviewReady?samplingCounts.valid:'—')}</b></span><span>无效 <b>{overviewReady?samplingCounts.invalid:'—'}</b></span><span>缺测 <b>{overviewReady?samplingCounts.missing:'—'}</b></span><span>隔离 <b>{stats?.quarantined??(overviewReady?samplingCounts.quarantined:'—')}</b></span></div>
         </Panel>
+        <Panel core className="review-zoom-avg-panel" title="当前平均值" tools={<span className="review-scope-tag">{zoomStats.isZoomed?'当前缩放范围':'全局范围'}</span>}>
+          <div className="review-zoom-avg-value" data-testid="trend-zoom-mean">
+            <strong>{chartLoaded&&zoomStats.mean!==null?formatMeasuredValue(zoomStats.mean.toFixed(6),minDecimalsForUnit(metricUnit)):'—'}</strong>
+            <span>{formatDisplayUnit(metricUnit)}</span>
+          </div>
+          <p className="review-footnote">{chartLoaded?`有效采样 ${zoomStats.count} 条${zoomStats.fromTime&&zoomStats.toTime?` · ${labelTime(zoomStats.fromTime).slice(11,19)} → ${labelTime(zoomStats.toTime).slice(11,19)}`:''}`:initialTrendFailed?'趋势读取失败':'正在读取…'}</p>
+        </Panel>
+        </div>
       </section>
       <details className="review-data-help"><summary>统计说明</summary><p>总条数为平台已接收条数；判定和极值按{summaryScope}统计。未判定不算符合。原始精度见记录详情。规则：{task?ruleText(task.rule_snapshot):''}。采样时间是检测时间，接收时间是入库时间。</p></details>
     </div>}
@@ -600,6 +616,6 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
         ])}
       />
     </Drawer>
-    <Drawer title="原始测量记录" open={!!chosen} onClose={()=>setChosen(null)}>{chosen&&<><div className="measurement-drawer-head"><div className="measurement-drawer-title"><strong title={chosen.value != null ? precisionHoverTitle(chosen.value, formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit)), chosen.unit) : undefined}>{chosen.value != null ? `${formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit))} ${formatDisplayUnit(chosen.unit)}` : "—"}</strong><span className="muted">· {labelTime(chosen.raw_payload.sample_time)}</span></div>{!live && chosenOrder?.taskId && <HashLink route={`task?id=${chosenOrder.taskId}&back=${encodeURIComponent(backRoute)}`}>任务单 {chosenOrder.primaryNo}</HashLink>}</div><div className="measurement-drawer-meta">{live&&<div className="meta-item"><span className="muted small">判定结论</span><div><Badge tone={chosen.quality_result==="FAIL"?"red":chosen.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(chosen)||chosen.quality_result}</Badge></div></div>}<div className="meta-item"><span className="muted small">米数位置</span><div>{chosen.raw_payload.position_m != null ? `${compactDecimal(chosen.raw_payload.position_m)} m` : "未上报"}</div></div>{showChosenSpeed&&<div className="meta-item"><span className="muted small">当时线速度</span><div>{chosenSpeed !== null ? `${chosenSpeed} m/min` : "未上报"}</div></div>}<div className="meta-item"><span className="muted small">接收时间</span><div>{labelTime(chosen.received_at)}</div></div><div className="meta-item"><span className="muted small">{!live&&chosen.position_eligibility?"接收与位置资格":"接收状态"}</span><div>{chosen.receipt_status==="STORED"?"已存储":chosen.receipt_status==="QUARANTINED"?"隔离":chosen.receipt_status}{!live&&chosen.position_eligibility?` · ${chosen.position_eligibility==="UNVERIFIED"?"位置未验证":chosen.position_eligibility}`:""}</div></div>{chosenFrozenLimit&&<div className="meta-item"><span className="muted small">{chosenDeviceLimit?"设备标准间隙":"任务冻结限值"}</span><div>{chosenFrozenLimit}</div></div>}{chosenExtraReason&&<div className="meta-item"><span className="muted small">判定原因</span><div>{chosenExtraReason}</div></div>}{live&&chosenCurrentSpool&&chosenCurrentSpool!==primaryOrderNo&&<div className="meta-item"><span className="muted small">当前线缆盘号</span><div>{chosenCurrentSpool}</div></div>}{chosenSpoolChanged&&<div className="meta-item"><span className="muted small">创建时盘号</span><div>{chosenOriginalSpool && chosenOriginalSpool === (live ? primaryOrderNo : chosenOrder?.primaryNo) ? "同任务单" : chosenOriginalSpool || "—"}{chosenAssocVersion?` · 关联版本 ${chosenAssocVersion}`:""}</div></div>}<div className="meta-item"><span className="muted small">记录编号</span><div><ShortIdCopy value={chosen.id}/></div></div></div>{chosen.metric_code === "OVALITY" && <SheathResult result={chosen.sheath_result}/>} {ovality?.summary}{chosen.quality_result==="FAIL"&&<DefectExamples api={api} record={chosen} task={chosenTask} compact key={chosen.id} failed={1} context={`记录 ${shortIdText(chosen.id)} · ${labelTime(chosen.raw_payload.sample_time)}`}/>}<details className="ux-technical" key={`raw-${chosen.id}`}><summary>技术详情（原始报文）</summary>{ovality?.technical}{chosen.value!=null&&<p className="muted small">原始存储精度：<code>{chosen.value} {chosen.unit}</code></p>}<pre className="b2-json">{JSON.stringify(chosen.raw_payload,null,2)}</pre></details></>}</Drawer>
+    <Drawer title="原始测量记录" open={!!chosen} onClose={()=>setChosen(null)}>{chosen&&<><div className="measurement-drawer-head"><div className="measurement-drawer-title"><strong title={chosen.value != null ? precisionHoverTitle(chosen.value, formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit)), chosen.unit) : undefined}>{chosen.value != null ? `${formatMeasuredValue(chosen.value, minDecimalsForUnit(chosen.unit))} ${formatDisplayUnit(chosen.unit)}` : "—"}</strong><span className="muted">· {labelTime(chosen.raw_payload.sample_time)}</span></div>{!live && chosenOrder?.taskId && <HashLink route={`task?id=${chosenOrder.taskId}&back=${encodeURIComponent(backRoute)}`}>任务单 {chosenOrder.primaryNo}</HashLink>}</div><div className="measurement-drawer-meta">{live&&<div className="meta-item"><span className="muted small">判定结论</span><div><Badge tone={chosen.quality_result==="FAIL"?"red":chosen.quality_result==="PASS"?"green":"gray"}>{measurementJudgment(chosen)||chosen.quality_result}</Badge></div></div>}<div className="meta-item"><span className="muted small">米数位置</span><div>{chosen.raw_payload.position_m != null ? `${compactDecimal(chosen.raw_payload.position_m)} m` : "未上报"}</div></div>{showChosenSpeed&&<div className="meta-item"><span className="muted small">当时线速度</span><div>{chosenSpeed !== null ? `${chosenSpeed} m/min` : "未上报"}</div></div>}<div className="meta-item"><span className="muted small">接收时间</span><div>{labelTime(chosen.received_at)}</div></div><div className="meta-item"><span className="muted small">{!live&&chosen.position_eligibility?"接收与位置资格":"接收状态"}</span><div>{chosen.receipt_status==="STORED"?"已存储":chosen.receipt_status==="QUARANTINED"?"隔离":chosen.receipt_status}{!live&&chosen.position_eligibility?` · ${chosen.position_eligibility==="UNVERIFIED"?"位置未验证":chosen.position_eligibility}`:""}</div></div>{chosenFrozenLimit&&<div className="meta-item"><span className="muted small">{chosenDeviceLimit?"设备标准间隙":"任务冻结限值"}</span><div>{chosenFrozenLimit}</div></div>}{chosenAvgGap&&<div className="meta-item"><span className="muted small">单帧均值</span><div>{formatMeasuredValue(chosenAvgGap,minDecimalsForUnit(chosen.unit))} {formatDisplayUnit(chosen.unit)}</div></div>}{chosenExtraReason&&<div className="meta-item"><span className="muted small">判定原因</span><div>{chosenExtraReason}</div></div>}{live&&chosenCurrentSpool&&chosenCurrentSpool!==primaryOrderNo&&<div className="meta-item"><span className="muted small">当前线缆盘号</span><div>{chosenCurrentSpool}</div></div>}{chosenSpoolChanged&&<div className="meta-item"><span className="muted small">创建时盘号</span><div>{chosenOriginalSpool && chosenOriginalSpool === (live ? primaryOrderNo : chosenOrder?.primaryNo) ? "同任务单" : chosenOriginalSpool || "—"}{chosenAssocVersion?` · 关联版本 ${chosenAssocVersion}`:""}</div></div>}<div className="meta-item"><span className="muted small">记录编号</span><div><ShortIdCopy value={chosen.id}/></div></div></div>{chosen.metric_code === "OVALITY" && <SheathResult result={chosen.sheath_result}/>} {ovality?.summary}{chosen.quality_result==="FAIL"&&<DefectExamples api={api} record={chosen} task={chosenTask} compact key={chosen.id} failed={1} context={`记录 ${shortIdText(chosen.id)} · ${labelTime(chosen.raw_payload.sample_time)}`}/>}<details className="ux-technical" key={`raw-${chosen.id}`}><summary>技术详情（原始报文）</summary>{ovality?.technical}{chosen.value!=null&&<p className="muted small">原始存储精度：<code>{chosen.value} {chosen.unit}</code></p>}<pre className="b2-json">{JSON.stringify(chosen.raw_payload,null,2)}</pre></details></>}</Drawer>
   </>;
 }

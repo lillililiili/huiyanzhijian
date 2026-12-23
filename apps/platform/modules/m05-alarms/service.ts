@@ -116,6 +116,10 @@ function snapshotRecords(row: any): string[] {
   return Array.isArray(snap.records) ? snap.records.map(String) : [];
 }
 
+function alarmPointValue(metricCode: string, pt: any) {
+  return metricCode === 'WIRE_GAP' && pt?.frame_avg_value != null ? pt.frame_avg_value : pt?.value;
+}
+
 /** 用一组超限点重新计算区段、峰值与时间（用于结案后新开的报警）。 */
 function clusterFromPoints(base: Cluster, points: any[]): Cluster {
   let startPos: Decimal | null = null;
@@ -125,7 +129,8 @@ function clusterFromPoints(base: Cluster, points: any[]): Cluster {
   let first: Date | null = null;
   let last: Date | null = null;
   for (const pt of points) {
-    const value = new Decimal(String(pt.value));
+    const rawMetricVal = alarmPointValue(base.metricCode, pt);
+    const value = new Decimal(String(rawMetricVal));
     const pos = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
     const at = new Date(pt.sample_time);
     if (pos !== null) {
@@ -798,7 +803,7 @@ export class AlarmService {
         const p0 = pts[0];
         let startPos: Decimal | null = null;
         let endPos: Decimal | null = null;
-        let peakValue = new Decimal(String(p0.value));
+        let peakValue = new Decimal(String(alarmPointValue(p0.metric_code, p0)));
         let peakRecordId: string | null = String(p0.id);
         let firstSampleTime = new Date(p0.sample_time);
         let lastSampleTime = firstSampleTime;
@@ -807,7 +812,7 @@ export class AlarmService {
         for (const pt of pts) {
           const rid = String(pt.id);
           records.push(rid);
-          const valDec = new Decimal(String(pt.value));
+          const valDec = new Decimal(String(alarmPointValue(pt.metric_code, pt)));
           const posDec = pt.position_m !== null && pt.position_m !== undefined ? new Decimal(String(pt.position_m)) : null;
           const ptTime = new Date(pt.sample_time);
           if (ptTime < firstSampleTime) firstSampleTime = ptTime;
@@ -1231,7 +1236,8 @@ export class AlarmService {
       : (pointById
           ? (prevRecords.find((rid) => {
               const pt = pointById.get(rid);
-              return pt && pt.value !== null && pt.value !== undefined && new Decimal(String(pt.value)).eq(curPeakDec);
+              const pv = pt ? alarmPointValue(cl.metricCode, pt) : null;
+              return pv !== null && pv !== undefined && new Decimal(String(pv)).eq(curPeakDec);
             }) || null)
           : null);
     const nextPeakRecordId = clBeatsCurPeak

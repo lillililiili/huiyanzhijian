@@ -32,6 +32,10 @@
 .review-kpi-failure.has-failures .review-kpi-value>strong{color:#c34454}
 .detection-overview .review-kpi-rule .review-kpi-value>strong{font-size:clamp(20px,1.7vw,27px)}
 .detection-overview .review-main-grid{display:grid;grid-template-columns:minmax(0,2.5fr) minmax(280px,1fr);gap:16px;align-items:start;margin:0}
+.review-side-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
+.review-zoom-avg-value{display:flex;align-items:baseline;gap:6px;min-height:36px}
+.review-zoom-avg-value>strong{font-size:clamp(24px,2vw,30px);line-height:1.2;font-weight:650;font-variant-numeric:tabular-nums;color:#163c68}
+.review-zoom-avg-value>span{font-size:13px;color:#778aa2;white-space:nowrap}
 .detection-overview .panel{min-width:0;margin:0;border-radius:10px;overflow:hidden}
 .detection-overview .panel-head{padding:15px 18px;gap:8px;min-height:54px}
 .detection-overview .panel-head h2{font-size:14px;letter-spacing:.2px}

@@ -14,7 +14,7 @@ import {validate} from '../../infrastructure/schema';
 import {IdentityApi,allow,deviceScope,type Actor,type Context} from '../m00-identity/api';
 import {CatalogApi} from '../m01-catalog/api';
 import {TaskApi} from '../m02-tasks/api';
-import {RuleApi,units,unapproved,buildWireGapDeviceRuleSnapshot,normalizeWireGapProcessWidthMm} from '../m03-rules/api';
+import {RuleApi,units,unapproved,buildWireGapDeviceRuleSnapshot,normalizeWireGapProcessWidthMm,normalizeWireGapNonNegativeMm} from '../m03-rules/api';
 import {currentMetricScope} from '../../infrastructure/metric-scope';
 type ResolveAlarmRecords=(db:Pick<PoolClient,'query'>,actor:Actor,id:string)=>Promise<{task_id:string;record_ids:string[]}>;
 /** FT01: history counts stop here; the page shows “超过 10000 条”. */
@@ -23,7 +23,67 @@ export const limits={measurements_per_batch:500,alarms_per_batch:100,json_body_b
 function uint(v:string|null){return v===null||BigInt(v)<=18446744073709551615n;}
 function rawValid(v:any,depth=0):boolean {if(depth>8)return false;if(typeof v==='number')return Number.isSafeInteger(v);if(v&&typeof v==='object'){if(!Array.isArray(v)&&Object.keys(v).length>128)return false;return Object.values(v).every(x=>rawValid(x,depth+1));}return true;}
 
-function evaluateWireGapDeviceRecord(r:any,baseRule:any){
+function extractWireGapAvgWidthMm(r:any):string|null{
+ const rawData=r?.raw?.data;
+ if(!rawData||typeof rawData!=='object')return null;
+ if(rawData.avg_gap_width!==undefined&&rawData.avg_gap_width!==null){
+  const direct=normalizeWireGapNonNegativeMm(rawData.avg_gap_width,'mm');
+  if(direct!==null)return direct;
+ }
+ if(typeof rawData.vendor_record_json==='string'&&rawData.vendor_record_json.includes('avgGapWidth')){
+  try{
+   const parsed=JSON.parse(rawData.vendor_record_json);
+   const unit=typeof rawData.gap_unit==='string'?rawData.gap_unit:'mm';
+   return normalizeWireGapNonNegativeMm(parsed?.avgGapWidth,unit);
+  }catch{return null;}
+ }
+ return null;
+}
+
+function wireGapFrameGroupKey(r:any):string{
+ const rawFk=r?.raw?.data?.frame_key;
+ if(typeof rawFk==='string'&&rawFk.trim().length>0)return `${r.device_id}|${rawFk.trim()}`;
+ const src=typeof r?.source_record_id==='string'?r.source_record_id:'';
+ const m=src.match(/^(.+)-\d+$/);
+ if(m)return `${r.device_id}|${r.task_id||''}|${r.sample_time||''}|${m[1]}`;
+ return `${r.device_id}|${r.record_id||''}`;
+}
+
+function computeBatchFrameAvgMap(records:any[]):Map<string,string>{
+ const groups=new Map<string,Decimal[]>();
+ const explicit=new Map<string,string>();
+ for(const r of records){
+  if(!r||typeof r!=='object')continue;
+  const v=r.values?.[0];
+  if(!v||v.metric_code!=='WIRE_GAP')continue;
+  const gk=wireGapFrameGroupKey(r);
+  const exp=extractWireGapAvgWidthMm(r);
+  if(exp!==null&&!explicit.has(gk))explicit.set(gk,exp);
+  if(v.data_status==='VALID'&&v.value!==null&&v.value!==undefined){
+   try{
+    const d=new Decimal(String(v.value));
+    if(d.isFinite()&&d.gte(0)){
+     let arr=groups.get(gk);
+     if(!arr){arr=[];groups.set(gk,arr);}
+     arr.push(d);
+    }
+   }catch{}
+  }
+ }
+ const out=new Map<string,string>();
+ for(const [gk,arr] of groups.entries()){
+  if(explicit.has(gk)){out.set(gk,explicit.get(gk)!);continue;}
+  let sum=new Decimal(0);
+  for(const d of arr)sum=sum.plus(d);
+  out.set(gk,sum.div(arr.length).toFixed(6).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''));
+ }
+ for(const [gk,exp] of explicit.entries()){
+  if(!out.has(gk))out.set(gk,exp);
+ }
+ return out;
+}
+
+function evaluateWireGapDeviceRecord(r:any,baseRule:any,frameAvgMm?:string|null){
  const v=r?.values?.[0];
  if(!v||v.metric_code!=='WIRE_GAP'||r.source_type!=='DEVICE')return null;
  // Preserve frozen M03 recipe immutability for explicit recipe-bound tasks (e.g. VITE_ENABLED_METRICS=ALL).
@@ -62,7 +122,8 @@ function evaluateWireGapDeviceRecord(r:any,baseRule:any){
   };
  }
  if(processWidthMm!==null){
-  const ok=new Decimal(v.value).lte(processWidthMm);
+  const judgedGap=frameAvgMm??extractWireGapAvgWidthMm(r)??String(v.value);
+  const ok=new Decimal(judgedGap).lte(processWidthMm);
   return {
    evaluation:{quality_result:ok?'PASS':'FAIL',reason_code:null},
    ruleSnapshot:buildWireGapDeviceRuleSnapshot(r.data_environment,processWidthMm),
@@ -247,6 +308,7 @@ export class MeasurementApi{
    );
    return itemObj;
   };
+  const batchFrameAvgMap=computeBatchFrameAvgMap(b.records);
   const items:any[]=[];
   for(let index=0;index<b.records.length;index++){
    const r=b.records[index];let item:any;let hash:string|null=null;let persistedInTx=false;
@@ -283,15 +345,18 @@ export class MeasurementApi{
       const effectiveValueStatus=negativeDeviceGap?'INVALID':v.data_status;
       const effectiveValue=negativeDeviceGap?null:v.value;
       const effectiveValueReason=negativeDeviceGap?(v.reason_code||'VENDOR_NEGATIVE_VALUE_INVALID'):v.reason_code;
-      const gapEval=reason?null:evaluateWireGapDeviceRecord(r,baseRule);
+      const resolvedFrameAvgMm=v.metric_code==='WIRE_GAP'&&effectiveDataStatus==='VALID'
+       ?(extractWireGapAvgWidthMm(r)??batchFrameAvgMap.get(wireGapFrameGroupKey(r))??(effectiveValue!==null&&effectiveValue!==undefined?normalizeWireGapNonNegativeMm(effectiveValue,'mm'):null))
+       :null;
+      const gapEval=reason?null:evaluateWireGapDeviceRecord(r,baseRule,resolvedFrameAvgMm);
       const rule=gapEval?gapEval.ruleSnapshot:baseRule;
-      const id=randomUUID();const sampleRaw=v.metric_code==='OVALITY'?await ovalityTimeseries.write(ctx.actor.factory,r.device_id,r.record_id,hash!,r,effectiveValue):r;const external=v.metric_code==='OVALITY';const evaluation=reason?{quality_result:'NOT_EVALUATED',reason_code:reason}:(gapEval?gapEval.evaluation:this.rules.evaluate(v,baseRule,r.data_environment));const fields=['id','factory_id','device_id','source_record_key','capture_session_id','capture_sequence','source_record_id','source_session_id','source_sequence','task_id','binding_id','binding_version','recipe_version_id','sample_kind','sample_time','time_source','position_m','position_quality','position_segment_id','source_type','data_environment','data_status','receipt_status','isolation_reason','raw_payload','payload_hash','schema_version'];
+      const id=randomUUID();const sampleRaw=v.metric_code==='OVALITY'?await ovalityTimeseries.write(ctx.actor.factory,r.device_id,r.record_id,hash!,r,effectiveValue):r;const external=v.metric_code==='OVALITY';const evaluation=reason?{quality_result:'NOT_EVALUATED',reason_code:reason}:(gapEval?gapEval.evaluation:this.rules.evaluate(v,baseRule,r.data_environment,resolvedFrameAvgMm));const fields=['id','factory_id','device_id','source_record_key','capture_session_id','capture_sequence','source_record_id','source_session_id','source_sequence','task_id','binding_id','binding_version','recipe_version_id','sample_kind','sample_time','time_source','position_m','position_quality','position_segment_id','source_type','data_environment','data_status','receipt_status','isolation_reason','raw_payload','payload_hash','schema_version'];
       const values=[id,ctx.actor.factory,r.device_id,r.record_id,r.capture_session_id,r.capture_sequence,r.source_record_id,r.source_session_id,r.source_sequence,assignment?r.task_id:null,r.binding_id,r.binding_version,r.recipe_version_id,r.sample_kind,r.sample_time,r.time_source,r.position_m??null,r.position_quality??'UNKNOWN',r.position_segment_id??null,r.source_type,r.data_environment,effectiveDataStatus,reason?'QUARANTINED':'STORED',reason,JSON.stringify(sampleRaw),hash,'1.0'];
       const stored=await db.query(`INSERT INTO m04.measurement_record(${fields.join(',')}) VALUES(${values.map((_,i)=>'$'+(i+1)).join(',')}) RETURNING *,${timestamp('received_at')} AS received`,values);
       await db.query('INSERT INTO m04.measurement_value(record_id,metric_code,value,unit,data_status,source_quality_result,method_id,window_definition,reason_code,sample_storage) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id,v.metric_code,external?null:effectiveValue,v.unit,effectiveValueStatus,negativeDeviceGap?'NOT_EVALUATED':v.source_quality_result,v.method_id,JSON.stringify(v.window),effectiveValueReason,external?'INFLUXDB':'POSTGRESQL']);
       await db.query('INSERT INTO m04.measurement_evaluation(record_id,version,quality_result,reason_code,recipe_version_id,rule_snapshot) VALUES($1,1,$2,$3,$4,$5)',[id,evaluation.quality_result,evaluation.reason_code,r.recipe_version_id,JSON.stringify(rule)]);
       await db.query('INSERT INTO m04.measurement_qualification(record_id,version,eligibility,reason_code) VALUES($1,1,$2,$3)',[id,reason?'QUARANTINED':'EFFECTIVE',reason]);
-      await storeProjection(db,id,v.metric_code,r,effectiveValue);
+      await storeProjection(db,id,v.metric_code,r,effectiveValue,resolvedFrameAvgMm);
       if(v.metric_code==='OVALITY'&&assignment)await storeSheathResult(db,id,await this.tasks.sheathCompanion(ctx.actor.factory,r.task_id,db));
       await db.query("INSERT INTO m04.measurement_outbox(event_id,event_type,schema_version,factory_id,data_environment,aggregate_id,aggregate_version,payload) VALUES($1,'MeasurementStored.v1','1.0',$2,$3,$4,1,$5)",[randomUUID(),ctx.actor.factory,r.data_environment,id,JSON.stringify({record_id:id,task_id:assignment?r.task_id:null,eligibility:reason?'QUARANTINED':'EFFECTIVE',quality_result:evaluation.quality_result,evaluation_version:1})]);
       return persistBatchItem(db,index,this.receipt(stored.rows[0],index),r,hash);

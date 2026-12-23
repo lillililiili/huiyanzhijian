@@ -24,6 +24,33 @@ function compareExactDecimal(a, b) {
   return va < vb ? -1 : va > vb ? 1 : 0;
 }
 
+function extractGapAvgValueForRule(record) {
+  const v = record?.values?.[0];
+  if (!v || v.metric_code !== 'WIRE_GAP') return v?.value;
+  const rawData = record?.raw?.data;
+  if (rawData && typeof rawData === 'object') {
+    if (rawData.avg_gap_width !== undefined && rawData.avg_gap_width !== null && String(rawData.avg_gap_width).trim() !== '') {
+      const s = String(rawData.avg_gap_width).trim();
+      if (/^\d+(?:\.\d+)?$/.test(s)) return s;
+    }
+    if (typeof rawData.vendor_record_json === 'string' && rawData.vendor_record_json.includes('avgGapWidth')) {
+      try {
+        const parsed = JSON.parse(rawData.vendor_record_json);
+        const avg = parsed?.avgGapWidth;
+        if (avg !== undefined && avg !== null && String(avg).trim() !== '') {
+          const s = String(avg).trim();
+          if (/^\d+(?:\.\d+)?$/.test(s)) {
+            if (rawData.gap_unit === 'cm') return String(Number(s) * 10);
+            if (rawData.gap_unit === 'm') return String(Number(s) * 1000);
+            if (rawData.gap_unit !== 'UNKNOWN') return s;
+          }
+        }
+      } catch {}
+    }
+  }
+  return v.value;
+}
+
 function isRecordRuleFailure(record, ruleSnapshot) {
   if (!record || typeof record !== 'object') {
     return { isFail: false, reason: 'INVALID_RECORD_SKIPPED' };
@@ -35,6 +62,7 @@ function isRecordRuleFailure(record, ruleSnapshot) {
   if (val === null || val === undefined || val === '') {
     return { isFail: false, reason: 'MISSING_VALUE_SKIPPED' };
   }
+  const judgedVal = extractGapAvgValueForRule(record);
   const isDeviceRule = !ruleSnapshot
     || typeof ruleSnapshot !== 'object'
     || !ruleSnapshot.comparison
@@ -65,17 +93,17 @@ function isRecordRuleFailure(record, ruleSnapshot) {
     return { isFail: false, reason: 'UNAPPROVED_RULE_SKIPPED' };
   }
   if (c.operator === 'GE') {
-    const cmp = compareExactDecimal(val, c.lower);
+    const cmp = compareExactDecimal(judgedVal, c.lower);
     if (cmp === null) return { isFail: false, reason: 'INVALID_RULE_BOUND_SKIPPED' };
     return cmp < 0 ? { isFail: true, reason: null } : { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
   }
   if (c.operator === 'LE') {
-    const cmp = compareExactDecimal(val, c.upper);
+    const cmp = compareExactDecimal(judgedVal, c.upper);
     if (cmp === null) return { isFail: false, reason: 'INVALID_RULE_BOUND_SKIPPED' };
     return cmp > 0 ? { isFail: true, reason: null } : { isFail: false, reason: 'PASS_RECORD_SKIPPED' };
   }
-  const cmpLo = c.lower !== null && c.lower !== undefined ? compareExactDecimal(val, c.lower) : 0;
-  const cmpHi = c.upper !== null && c.upper !== undefined ? compareExactDecimal(val, c.upper) : 0;
+  const cmpLo = c.lower !== null && c.lower !== undefined ? compareExactDecimal(judgedVal, c.lower) : 0;
+  const cmpHi = c.upper !== null && c.upper !== undefined ? compareExactDecimal(judgedVal, c.upper) : 0;
   if (cmpLo === null || cmpHi === null) return { isFail: false, reason: 'INVALID_RULE_BOUND_SKIPPED' };
   return cmpLo < 0 || cmpHi > 0
     ? { isFail: true, reason: null }
@@ -277,6 +305,7 @@ async function syncRecordEvidence({
   imageBaseUrl,
   allowedImageHosts,
   beforePlatformUpload,
+  imageCache,
 }) {
   if (record && (record.data_status !== undefined || ruleSnapshot !== undefined)) {
     const evalCheck = isRecordRuleFailure(record, ruleSnapshot);
@@ -292,7 +321,32 @@ async function syncRecordEvidence({
 
   // Never forward vendor API credentials to a different origin/port static server.
   const requestHeaders = resolved.sameOriginAsVendorApi ? vendorHeaders : imageHeaders;
-  const imageBytes = await fetchBoundedImage(resolved.url, requestHeaders, timeoutMs);
+  let imageBytes;
+  if (imageCache instanceof Map) {
+    const cacheKey = resolved.url;
+    let pendingFetch = imageCache.get(cacheKey);
+    if (pendingFetch) {
+      imageCache.delete(cacheKey);
+      imageCache.set(cacheKey, pendingFetch);
+    } else {
+      while (imageCache.size >= 24) {
+        const oldestKey = imageCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        imageCache.delete(oldestKey);
+      }
+      pendingFetch = fetchBoundedImage(cacheKey, requestHeaders, timeoutMs).catch(err => {
+        if (imageCache.get(cacheKey) === pendingFetch) imageCache.delete(cacheKey);
+        throw err;
+      });
+      imageCache.set(cacheKey, pendingFetch);
+    }
+    imageBytes = await pendingFetch;
+    if (imageBytes.length === 0 && imageCache.get(cacheKey) === pendingFetch) {
+      imageCache.delete(cacheKey);
+    }
+  } else {
+    imageBytes = await fetchBoundedImage(resolved.url, requestHeaders, timeoutMs);
+  }
   if (imageBytes.length === 0) {
     const err = new Error('EMPTY_IMAGE_BODY');
     err.retryable = true;

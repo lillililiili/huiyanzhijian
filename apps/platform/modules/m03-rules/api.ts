@@ -19,6 +19,21 @@ export function normalizeWireGapProcessWidthMm(raw:unknown,gapUnit='mm'):string|
   return null;
  }
 }
+export function normalizeWireGapNonNegativeMm(raw:unknown,gapUnit='mm'):string|null{
+ if(raw===null||raw===undefined||raw===''||gapUnit==='UNKNOWN')return null;
+ if(typeof raw==='number'&&!Number.isFinite(raw))return null;
+ try{
+  let d=new Decimal(String(raw).trim());
+  if(!d.isFinite()||d.lt(0))return null;
+  if(gapUnit==='cm')d=d.mul(10);
+  else if(gapUnit==='m')d=d.mul(1000);
+  else if(gapUnit!=='mm')return null;
+  const formatted=d.toFixed(6).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
+  return /^(?:0|[1-9]\d{0,13})(?:\.\d{1,10})?$/.test(formatted)?formatted:null;
+ }catch{
+  return null;
+ }
+}
 export function buildWireGapDeviceRuleSnapshot(environment:string,processWidthMm:string|null=null){
  return {
   schema_version:'rule-snapshot.v1',
@@ -45,7 +60,7 @@ export class RuleApi{
   return row.rule_snapshot;
  }
  async list(factory:string,db:PoolClient|typeof pool=pool){return (await db.query(this.select+' WHERE r.factory_id=$1 ORDER BY m.code,m.version_number DESC',[factory])).rows.map(recipePresentation);}
- evaluate(value:any,rule:any,environment:string){
+ evaluate(value:any,rule:any,environment:string,overrideValue?:string|null){
   if(value.data_status!=='VALID')return {quality_result:'NOT_EVALUATED',reason_code:value.reason_code||'INVALID_DATA'};
   if(!rule?.comparison)return {quality_result:'NOT_EVALUATED',reason_code:'RULE_MISSING'};
   if(!['APPROVED','TEST_ONLY'].includes(rule.approval_state)||(rule.approval_state==='TEST_ONLY'&&environment!=='SIMULATED'))return {quality_result:'NOT_EVALUATED',reason_code:'METHOD_NOT_APPROVED'};
@@ -53,6 +68,6 @@ export class RuleApi{
   const alias=environment==='SIMULATED'?legacy[value.method_id]:undefined;
   if(rule.method_id!==value.method_id&&!(alias&&alias.metric===value.metric_code&&alias.method===rule.method_id&&alias.unit===value.unit))return {quality_result:'NOT_EVALUATED',reason_code:'METHOD_MISMATCH'};
   if(rule.parameters?.unit&&rule.parameters.unit!==value.unit)return {quality_result:'NOT_EVALUATED',reason_code:'UNIT_MISMATCH'};
-  const x=new Decimal(value.value),c=rule.comparison;const ok=c.operator==='GE'?x.gte(c.lower):c.operator==='LE'?x.lte(c.upper):x.gte(c.lower)&&x.lte(c.upper);return {quality_result:ok?'PASS':'FAIL',reason_code:null};
+  const x=new Decimal(overrideValue??value.value),c=rule.comparison;const ok=c.operator==='GE'?x.gte(c.lower):c.operator==='LE'?x.lte(c.upper):x.gte(c.lower)&&x.lte(c.upper);return {quality_result:ok?'PASS':'FAIL',reason_code:null};
  }
 }

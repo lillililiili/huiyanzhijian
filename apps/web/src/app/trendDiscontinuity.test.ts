@@ -23,7 +23,7 @@ test('separate a missing time span in both plots without creating samples or con
  expect(values[3][0]).toBeGreaterThan(before);
  expect(values[3][0]).toBeLessThan(after);
  expect(values.filter((v:any)=>v[1]!==null)).toEqual(rows.map(r=>[Date.parse(r.raw_payload.sample_time),Number(r.value)]));
- expect(main.data[4].itemStyle.color).toBe('#df5966');
+ expect(main.data[4].itemStyle).toBeUndefined();
  expect(rows).toHaveLength(6);
  for(const spacing of [2000,30000,60000,2889838]){
   const regular=[0,1,1,2,3,3,4,5].map((n,i)=>point(before+n*spacing,i));

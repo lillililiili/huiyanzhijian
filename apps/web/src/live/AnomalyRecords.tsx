@@ -14,7 +14,7 @@ import { PageTitle } from "../ui/PageTitle";
 import { Panel } from "../ui/Panel";
 import { DefectExamples } from "./DefectExamples";
 import { measurementContext, measurementTaskId as taskIdOf } from "./defectMatch";
-import { extractMeasurementCoreSpeed, extractMeasurementProcessWidth, formatMeasuredValue } from "./detectionDisplay";
+import { extractMeasurementAvgGapWidth, extractMeasurementCoreSpeed, extractMeasurementProcessWidth, formatMeasuredValue } from "./detectionDisplay";
 import { formatDisplayUnit, formatMeter, minDecimalsForUnit, precisionHoverTitle } from "../shared/numericFormat";
 import { safeRandomUUID } from "../shared/uuid";
 import { ShortIdCopy, shortIdText } from "./ShortIdCopy";
@@ -426,9 +426,13 @@ function AlarmPhotoPreview({
   const posLabel = current?.raw_payload?.position_m != null
     ? `${formatMeter(current.raw_payload.position_m, 2)} m`
     : formatAlarmPosition(alarm.start_position_m, alarm.end_position_m);
-  const valLabel = current?.value != null
-    ? `${formatMeasuredValue(current.value, minDec)} ${unitText}`
-    : `${formatMeasuredValue(alarm.peak_value, minDec)} ${unitText}`;
+  const isWireGap = alarm.metric_code === "WIRE_GAP";
+  const currentAvgGap = isWireGap && current ? extractMeasurementAvgGapWidth(current) : null;
+  const valLabel = isWireGap
+    ? `${formatMeasuredValue(currentAvgGap ?? alarm.peak_value, minDec)} ${unitText}`
+    : current?.value != null
+      ? `${formatMeasuredValue(current.value, minDec)} ${unitText}`
+      : `${formatMeasuredValue(alarm.peak_value, minDec)} ${unitText}`;
 
   const { peakIdx, isPartialPeak } = (() => {
     if (records.length <= 1) return { peakIdx: -1, isPartialPeak: false };
@@ -440,7 +444,8 @@ function AlarmPhotoPreview({
     let bestIdx = -1;
     let bestVal: number | null = null;
     for (let i = 0; i < records.length; i++) {
-      const n = records[i]?.value != null ? Number(records[i].value) : NaN;
+      const rawCand = isWireGap ? (extractMeasurementAvgGapWidth(records[i]) ?? records[i]?.value) : records[i]?.value;
+      const n = rawCand != null ? Number(rawCand) : NaN;
       if (!Number.isFinite(n)) continue;
       if (bestVal === null || (isLower ? n < bestVal : n > bestVal)) {
         bestVal = n;
@@ -456,7 +461,8 @@ function AlarmPhotoPreview({
   const sampleClockText = fullSampleSecond.length > 11 ? fullSampleSecond.slice(11) : fullSampleSecond;
 
   const limitInfo = (() => {
-    const rawMeasured = current?.value ?? alarm.peak_value;
+    const rawAvg = alarm.metric_code === "WIRE_GAP" && current ? extractMeasurementAvgGapWidth(current) : null;
+    const rawMeasured = rawAvg ?? current?.value ?? alarm.peak_value;
     const measuredNum = rawMeasured != null ? Number(rawMeasured) : NaN;
     if (alarm.metric_code === "WIRE_GAP") {
       const pw = current ? extractMeasurementProcessWidth(current.raw_payload) : null;
@@ -490,7 +496,7 @@ function AlarmPhotoPreview({
         return { limitText: `/ ≥ ${formatMeasuredValue(String(lowerRaw), minDec)} ${unitText}`, deltaText: delta };
       }
     }
-    return { limitText: `峰值 ${formatMeasuredValue(alarm.peak_value, minDec)} ${unitText}`, deltaText: null };
+    return { limitText: `${isWireGap ? "单帧均值" : "峰值"} ${formatMeasuredValue(alarm.peak_value, minDec)} ${unitText}`, deltaText: null };
   })();
 
   const canZoom = Boolean(current && hasImage && !isFailed && cachedUrl);
@@ -504,7 +510,7 @@ function AlarmPhotoPreview({
             <span className="alarm-photo-pill">第 {idx + 1} / {records.length} 张{totalHint}</span>
           )}
           {isPeakFrame && (
-            <span className="alarm-photo-pill is-peak">峰值帧</span>
+            <span className="alarm-photo-pill is-peak">{isWireGap ? "最大均值帧" : "峰值帧"}</span>
           )}
         </div>
         <div className="alarm-photo-actions">
@@ -512,7 +518,7 @@ function AlarmPhotoPreview({
             <Button primary onClick={() => setIdx(nextUnverifiedIdx)}>看新增待核对抓拍</Button>
           )}
           {peakIdx >= 0 && peakIdx !== idx && (
-            <Button onClick={() => setIdx(peakIdx)}>{isPartialPeak ? "看已加载峰值" : "看峰值"}</Button>
+            <Button onClick={() => setIdx(peakIdx)}>{isWireGap ? (isPartialPeak ? "看已加载最大均值" : "看最大均值") : (isPartialPeak ? "看已加载峰值" : "看峰值")}</Button>
           )}
           {(records.length > 1 || hasMoreRecords) && (
             <>
@@ -1331,7 +1337,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
             {alarms.length > 0 && (
               <DataTable
                 className="alarm-workbench-table"
-                headers={["报警编号 / 级别", "检测项目 / 监控设备", "缺陷区段 / 超限峰值", "任务单号", "处理状态 / 复检进度", "触发时间 / 确认人", "闭环操作"]}
+                headers={["报警编号 / 级别", "检测项目 / 监控设备", wireGapOnly ? "缺陷区段 / 单帧均值" : "缺陷区段 / 超限峰值", "任务单号", "处理状态 / 复检进度", "触发时间 / 确认人", "闭环操作"]}
                 rows={alarms.map(alarm => {
                   const sMeta = severityMeta[alarm.severity] || { label: "级别待确认", tone: "neutral" as const };
                   const hMeta = handlingStateMeta[alarm.handling_state] || { label: "状态待确认", tone: "neutral" as const, desc: "" };
@@ -1358,7 +1364,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                         共包含 {alarm.sample_count} 个超限测点
                       </div>
                       <div className="alarm-peak-val" style={{ marginTop: "2px", whiteSpace: "nowrap" }}>
-                        峰值: {formatMeasuredValue(alarm.peak_value, minDecimalsForUnit(alarm.unit))} {formatDisplayUnit(alarm.unit)}
+                        {alarm.metric_code === "WIRE_GAP" ? "单帧均值" : "峰值"}: {formatMeasuredValue(alarm.peak_value, minDecimalsForUnit(alarm.unit))} {formatDisplayUnit(alarm.unit)}
                       </div>
                     </div>,
                     <TaskOrderReference key="context" data={data} back={currentRoute} alarm={alarm} />,
@@ -1437,7 +1443,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
               <Drawer
                 title={
                   activeAlarm
-                    ? `${isClosed ? "报警详情" : "报警处理"} · ${shortIdText(activeAlarm.id)}（${formatAlarmPosition(activeAlarm.start_position_m, activeAlarm.end_position_m)} · 峰值 ${formatMeasuredValue(activeAlarm.peak_value, minDecimalsForUnit(activeAlarm.unit))} ${formatDisplayUnit(activeAlarm.unit)}）`
+                    ? `${isClosed ? "报警详情" : "报警处理"} · ${shortIdText(activeAlarm.id)}（${formatAlarmPosition(activeAlarm.start_position_m, activeAlarm.end_position_m)} · ${activeAlarm.metric_code === "WIRE_GAP" ? "单帧均值" : "峰值"} ${formatMeasuredValue(activeAlarm.peak_value, minDecimalsForUnit(activeAlarm.unit))} ${formatDisplayUnit(activeAlarm.unit)}）`
                     : "报警处理"
                 }
                 open={!!activeAlarm}
@@ -1657,7 +1663,7 @@ export function AnomalyRecords({ api, data, params, user }: { api: ApiClient; da
                                         : evidencePendingArchiveForTarget
                                           ? "新增超限点的抓拍原图正在归档补拉，请稍候点击“重新读取抓拍”（已填结论不会丢失）。"
                                           : noCamera
-                                            ? `报警新增了超限测点（当前共 ${activeAlarm.sample_count} 点），请核对最新峰值数据后确认。`
+                                            ? `报警新增了超限测点（当前共 ${activeAlarm.sample_count} 点），请核对最新${activeAlarm.metric_code === "WIRE_GAP" ? "单帧均值" : "峰值"}数据后确认。`
                                             : `报警新增了超限测点（当前共 ${activeAlarm.sample_count} 点），已定位至最新抓拍，请核对后确认。`}
                                     </span>
                                     <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>

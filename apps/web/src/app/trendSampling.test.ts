@@ -44,9 +44,11 @@ test('real ECharts zoom restores local samples, keeps the global plot and select
     const full = series();
     expect(full[0].data.length).toBeLessThan(rows.length);
     expect(full[1].data).toEqual(rows.map(row=>[Date.parse(row.raw_payload.sample_time), Number(row.value)]));
-    const sampledIndex = full[0].data.findIndex((p:any) => p.itemStyle?.color === '#df5966');
+    const failTime = Date.parse(rows[2222].raw_payload.sample_time);
+    const sampledIndex = full[0].data.findIndex((p:any) => p.value[0] === failTime);
     expect(sampledIndex).toBeGreaterThan(0);
     expect(sampledIndex).not.toBe(2222);
+    expect(full[0].data[sampledIndex].itemStyle).toBeUndefined();
     chart.trigger('click',{componentType:'series', seriesIndex:0, dataIndex:sampledIndex} as echarts.ECElementEvent);
     expect(choose.mock.calls[0][0]).toBe(rows[2222]);
     choose.mockClear();
@@ -56,7 +58,7 @@ test('real ECharts zoom restores local samples, keeps the global plot and select
     const times = zoomed[0].data.map((p:any)=>p.value[0]);
     for(let i=2200;i<=2250;++i) expect(times).toContain(Date.parse(rows[i].raw_payload.sample_time));
     const index = times.indexOf(Date.parse(rows[2222].raw_payload.sample_time));
-    expect(zoomed[0].data[index].itemStyle.color).toBe('#df5966');
+    expect(zoomed[0].data[index].itemStyle).toBeUndefined();
     const event = {componentType:'series', seriesIndex:0, dataIndex:index} as echarts.ECElementEvent;
     chart.trigger('click',event);
     expect(choose.mock.calls[0][0]).toBe(rows[2222]);

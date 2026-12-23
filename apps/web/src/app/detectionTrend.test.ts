@@ -31,7 +31,7 @@ test('area chart retains global zoom, gaps and server FAIL markers without rejud
  expect(option.series[0].connectNulls).toBe(false);
  expect(option.series[0].data[1].value[1]).toBeNull();
  expect(option.series[0].data[0].itemStyle).toBeUndefined();
- expect(option.series[0].data[2].itemStyle.color).toBe('#df5966');
+ expect(option.series[0].data[2].itemStyle).toBeUndefined();
  expect(option.series[0].areaStyle.color.colorStops).toHaveLength(2);
  expect(option.series[0].markLine.data).toEqual([{name:'规则上限 3 mm',yAxis:3}]);
 });
@@ -79,5 +79,5 @@ test('first sample is at the left edge and new data expands the range without dr
 test('dense trends retain every data point without white marker borders hiding the line',()=>{
  const rows=Array.from({length:400},(_,i)=>point('1','VALID',i===200?'FAIL':'PASS'));
  const option:any=detectionTrendOption(rows,'%');expect(option.series[0].data).toHaveLength(400);
- expect(option.series[0].symbolSize).toBe(2);expect(option.series[0].data[200].symbolSize).toBe(7);
+ expect(option.series[0].symbolSize).toBe(2);expect(option.series[0].data[200].symbolSize).toBeUndefined();
 });

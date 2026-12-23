@@ -7,7 +7,7 @@ import {useDialog} from '../ui/useDialog';
 import {matchDefect} from './defectMatch';
 import {exactDistance} from './DefectRecordGraphic';
 import {ShortIdCopy} from './ShortIdCopy';
-import {compactDecimal,detectionLimit,extractMeasurementProcessWidth,formatMeasuredValue} from './detectionDisplay';
+import {compactDecimal,detectionLimit,extractMeasurementAvgGapWidth,extractMeasurementProcessWidth,formatMeasuredValue} from './detectionDisplay';
 import {formatDisplayUnit,minDecimalsForUnit,precisionHoverTitle} from '../shared/numericFormat';
 import {labelTime,names,type ApiClient,type Task,type Measurement,type Page} from './api';
 import './defect-examples.css';
@@ -87,14 +87,17 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  const minDec=current?minDecimalsForUnit(current.unit):2;
  const formattedVal=current?.value!=null?formatMeasuredValue(current.value,minDec):'—';
  const valHover=current?.value!=null?precisionHoverTitle(current.value,formattedVal,current.unit):undefined;
+ const perRecordAvgGap=current?.metric_code==='WIRE_GAP'?extractMeasurementAvgGapWidth(current):null;
+ const judgedValue=perRecordAvgGap??current?.value??null;
+ const formattedAvgGap=perRecordAvgGap!=null?formatMeasuredValue(perRecordAvgGap,minDec):null;
  const perRecordGapLimit=current?.metric_code==='WIRE_GAP'?extractMeasurementProcessWidth(current.raw_payload):null;
  const ruleDisplay=perRecordGapLimit
   ?`≤ ${perRecordGapLimit} ${dispUnit||'mm'}`
   :(task&&current?detectionLimit(task.rule_snapshot,current.unit):'不可用');
  const boundaryVal=perRecordGapLimit||(match?.direction&&task?(match.direction==='LOW'?task.rule_snapshot.comparison?.lower:task.rule_snapshot.comparison?.upper):null);
  const deltaDirection=perRecordGapLimit?'HIGH':match?.direction;
- const deltaText=current?.value!=null&&boundaryVal!=null&&deltaDirection
-  ?`${deltaDirection==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(current.value,boundaryVal))} ${current.unit==='%'?'个百分点':dispUnit}`
+ const deltaText=judgedValue!=null&&boundaryVal!=null&&deltaDirection
+  ?`${deltaDirection==='LOW'?'低于下限':'高于上限'} ${compactDecimal(exactDistance(judgedValue,boundaryVal))} ${current?.unit==='%'?'个百分点':dispUnit}`
   :'';
  const deviceLabel=current
   ?(task?.context_snapshot?.device?.id===current.raw_payload.device_id&&task?.context_snapshot?.device?.name
@@ -118,7 +121,7 @@ function RecordViewer({api,task,record,context,onClose,timeOnly=false}:ViewerPro
  <dl className="defect-facts">
   <div><dt>采样时间</dt><dd>{labelTime(current.raw_payload.sample_time)}</dd></div>
   <div><dt>{timeOnly?'接收时间':'来源米数'}</dt><dd>{timeOnly?labelTime(current.received_at):current.raw_payload.position_m!=null?`${compactDecimal(current.raw_payload.position_m)} m`:'未上报'}</dd></div>
-  <div><dt>检测值</dt><dd title={valHover}><strong className="text-red">{formattedVal} {dispUnit}</strong></dd></div>
+  <div><dt>{formattedAvgGap?'单帧均值 / 单处间隙':'检测值'}</dt><dd title={valHover}><strong className="text-red">{formattedAvgGap?`${formattedAvgGap} / ${formattedVal}`:formattedVal} {dispUnit}</strong></dd></div>
   <div><dt>任务冻结规则</dt><dd>{ruleDisplay}</dd></div>
  </dl>
  {showingPhoto?(

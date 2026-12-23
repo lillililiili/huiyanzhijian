@@ -6,12 +6,25 @@ import {labelTime} from './api';
 import {formatStatMean,minDecimalsForUnit} from '../shared/numericFormat';
 import {activeAnalyticsMetrics,analyticsMetrics,resultColors,resultNames,summarizeTasks} from './analyticsData';
 
-export function AnalyticsChart({option,label,height=260}:{option:EChartsOption;label:string;height?:number}){
+export function AnalyticsChart({option,label,height=260,onDataZoom}:{option:EChartsOption;label:string;height?:number;onDataZoom?:(range:{start:number;end:number})=>void}){
   const host=useRef<HTMLDivElement>(null);
+  const zoomCb=useRef(onDataZoom);
+  zoomCb.current=onDataZoom;
   useEffect(()=>{
     if(!host.current)return;
     const chart=echarts.init(host.current,undefined,{renderer:'svg'});
     chart.setOption(option);
+    zoomCb.current?.({start:0,end:100});
+    const onZoom=(event:unknown)=>{
+      if(!zoomCb.current)return;
+      const e=event as {start?:number;end?:number;batch?:{start?:number;end?:number}[]};
+      const range=e?.batch?.[0]??e;
+      const current=(chart.getOption?.()?.dataZoom as {start?:number;end?:number}[]|undefined)?.[0];
+      const start=typeof range?.start==='number'?range.start:typeof current?.start==='number'?current.start:0;
+      const end=typeof range?.end==='number'?range.end:typeof current?.end==='number'?current.end:100;
+      zoomCb.current({start,end});
+    };
+    chart.on('datazoom',onZoom);
     let raf=0;
     const resize=()=>{
       if(typeof requestAnimationFrame==='function'){
@@ -23,7 +36,7 @@ export function AnalyticsChart({option,label,height=260}:{option:EChartsOption;l
     };
     const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(resize);
     observer?.observe(host.current);window.addEventListener('resize',resize);
-    return()=>{if(raf&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(raf);observer?.disconnect();window.removeEventListener('resize',resize);chart.dispose();};
+    return()=>{if(raf&&typeof cancelAnimationFrame==='function')cancelAnimationFrame(raf);chart.off('datazoom',onZoom);observer?.disconnect();window.removeEventListener('resize',resize);chart.dispose();};
   },[option]);
   return <div ref={host} role="img" aria-label={label} style={{height,width:'100%'}}/>;
 }

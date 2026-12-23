@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useCallback,useEffect,useMemo,useState} from 'react';
 import {PageTitle} from '../ui/PageTitle';
 import {Panel} from '../ui/Panel';
 import {Button} from '../ui/Button';
@@ -20,6 +20,8 @@ export function AnalyticsLivePage({api}:Props){
   const [busy,setBusy]=useState(true),[error,setError]=useState(''),[tick,setTick]=useState(0);
   const [metric,setMetric]=useState(''),[state,setState]=useState(''),[keyword,setKeyword]=useState('');
   const [focus,setFocus]=useState(''),[trendMetric,setTrendMetric]=useState(()=>activeAnalyticsMetrics()[0]?.code||'WIRE_GAP'),[page,setPage]=useState(1);
+  const [trendZoom,setTrendZoom]=useState({start:0,end:100});
+  const handleTrendZoom=useCallback((r:{start:number;end:number})=>setTrendZoom(prev=>Math.abs(prev.start-r.start)<0.001&&Math.abs(prev.end-r.end)<0.001?prev:r),[]);
   useEffect(()=>{
     const controller=new AbortController();let active=true;setBusy(true);setError('');
     loadAnalyticsTasks(api,controller.signal).then(v=>{if(active){setSnapshot(v);setPage(1);}}).catch(e=>{if(active&&!controller.signal.aborted)setError(e.message||'统计读取失败');}).finally(()=>{if(active)setBusy(false);});
@@ -35,6 +37,15 @@ export function AnalyticsLivePage({api}:Props){
   const activeMetric=metric||(activeMetrics.some(m=>m.code===trendMetric)?trendMetric:(activeMetrics[0]?.code||'WIRE_GAP'));
   const activeMeta=analyticsMetrics.find(m=>m.code===activeMetric)||activeMetrics[0]||analyticsMetrics[0];
   const trendRows=useMemo(()=>trendTasks(filtered,activeMetric),[filtered,activeMetric]);
+  const trendZoomStats=useMemo(()=>{
+    if(!trendRows.length)return {mean:null as number|null,count:0,isZoomed:false};
+    const isZoomed=trendZoom.start>0.01||trendZoom.end<99.99;
+    const fromIdx=Math.max(0,Math.floor((trendRows.length-1)*trendZoom.start/100));
+    const toIdx=Math.min(trendRows.length-1,Math.ceil((trendRows.length-1)*trendZoom.end/100));
+    const slice=trendRows.slice(fromIdx,toIdx+1);
+    const vals=slice.map(t=>Number(t.measurements!.mean)).filter(Number.isFinite);
+    return {mean:vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null,count:vals.length,isZoomed};
+  },[trendRows,trendZoom]);
   const options=useMemo(()=>({distribution:distributionOption(filtered),comparison:comparisonOption(filtered),trend:trendOption(filtered,activeMetric)}),[filtered,activeMetric]);
   const detail=filtered.filter(t=>focus==='FAIL'?(t.measurements!.failed>0):focus==='INVALID'?(t.measurements!.invalid>0):true);
   const pageCount=Math.max(1,Math.ceil(detail.length/10)),currentPage=Math.min(page,pageCount);
@@ -82,8 +93,8 @@ export function AnalyticsLivePage({api}:Props){
     </article>)}</div>
     <div className="ana-section-label"><div><span>02</span><h2>任务间测量趋势</h2></div><p>按末次采样时间排列</p></div>
     <Panel core title={`${activeMeta.name} · 任务均值`} tools={<div className="ana-chart-tabs" role="group" aria-label="趋势检测项目">{activeMetrics.filter(m=>!metric||metric===m.code).map(m=><button key={m.code} aria-pressed={activeMetric===m.code} onClick={()=>setTrendMetric(m.code)}>{m.short}</button>)}</div>}>
-      <div className="ana-trend-meta"><span><i style={{background:activeMeta.color}}/> 每个点代表一个任务的有效已存储测量均值</span><strong>{trendRows.length} 个任务</strong></div>
-      {trendRows.length?<AnalyticsChart option={options.trend} label={`${activeMeta.name}任务均值时间趋势`} height={280}/>:<div className="ana-chart-empty">当前检测项目暂无可用均值</div>}
+      <div className="ana-trend-meta"><span><i style={{background:activeMeta.color}}/> 每个点代表一个任务的有效已存储测量均值</span><strong>{trendZoomStats.isZoomed?'当前缩放':'全局'}平均值：{trendZoomStats.mean==null?'—':`${valueText(trendZoomStats.mean)} ${activeMeta.unit}`}（{trendZoomStats.count} / {trendRows.length} 个任务）</strong></div>
+      {trendRows.length?<AnalyticsChart option={options.trend} label={`${activeMeta.name}任务均值时间趋势`} height={280} onDataZoom={handleTrendZoom}/>:<div className="ana-chart-empty">当前检测项目暂无可用均值</div>}
       <p className="ana-caption">任务可能采用不同冻结规则；均值不代替单点判定。查看逐点曲线，请进入任务“回看检测”。</p>
     </Panel>
     <div className="ana-section-label"><div><span>03</span><h2>任务结果与追溯</h2></div><p>有效 {numberText(summary.valid)} · 无效 / 缺测 {numberText(summary.invalid)} · 隔离 {numberText(summary.quarantined)}</p></div>

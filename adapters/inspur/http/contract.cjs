@@ -97,6 +97,16 @@ function extractGapProcessWidthMm(row,gapUnit){
     return null;
   }
 }
+function extractGapAvgWidthMm(row,gapUnit){
+  if(!row||typeof row!=='object'||gapUnit==='UNKNOWN')return null;
+  const numAvg=coerceFiniteNumber(row.avgGapWidth);
+  if(numAvg===null||numAvg<0)return null;
+  try{
+    return decimalLexeme(row.avgGapWidth,gapUnit==='cm'?1:gapUnit==='m'?3:0);
+  }catch{
+    return null;
+  }
+}
 function extractVendorFrameKey(row,lineId,timeIso){
   const rawId=row&&typeof row.id==='string'?row.id:'';
   const m=rawId.match(/^(.+)-(\d+)$/);
@@ -126,11 +136,13 @@ function mapRecord(row,context,c){
   else if(numScalar<0){status='INVALID';reason='VENDOR_NEGATIVE_VALUE_INVALID';}
   else if(c.metric===OVERLAP&&c.percentScale==='UNKNOWN'||c.metric===GAP&&c.gapUnit==='UNKNOWN'){status='INVALID';reason='VENDOR_UNIT_UNCONFIRMED';}
   else {try{value=decimalLexeme(rawScalar,c.metric===OVERLAP?(c.percentScale==='FRACTION'?2:0):c.gapUnit==='cm'?1:c.gapUnit==='m'?3:0);}catch{status='INVALID';reason='VENDOR_NUMBER_PRECISION_UNSUPPORTED';}}
-  let processWidthMm=null,sourceQualityResult='NOT_EVALUATED';
+  let processWidthMm=null,avgGapWidthMm=null,sourceQualityResult='NOT_EVALUATED';
   if(c.metric===GAP){
     processWidthMm=extractGapProcessWidthMm(row,c.gapUnit);
-    if(status==='VALID'&&value!==null&&processWidthMm!==null){
-      const cmp=compareExactDecimalStr(value,processWidthMm);
+    avgGapWidthMm=extractGapAvgWidthMm(row,c.gapUnit)??(typeof context.avg_gap_width_mm==='string'&&context.avg_gap_width_mm!==''?context.avg_gap_width_mm:null);
+    const judgedGap=avgGapWidthMm??value;
+    if(status==='VALID'&&judgedGap!==null&&processWidthMm!==null){
+      const cmp=compareExactDecimalStr(judgedGap,processWidthMm);
       if(cmp!==null)sourceQualityResult=cmp<=0?'PASS':'FAIL';
     }
   }
@@ -152,8 +164,8 @@ function mapRecord(row,context,c){
   };
   // Auxiliary field gaps remain recorded in raw.data.field_issues without invalidating a valid measured scalar.
   // Supplier dates are retained verbatim even when clocks disagree. No synthetic image evidence.
-  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(c.metric===GAP?{process_width:processWidthMm}:{}),...extraRaw}};
+  const raw={schema_version:schemas[c.metric],data:{vendor_record_json:JSON.stringify(row),mapping_version:'ODM01.v1',percent_scale:c.percentScale,gap_unit:c.gapUnit,sample_time_field:c.sampleTimeField,timezone_offset_minutes:c.timezoneOffsetMinutes,source_path:c.path,transport_method:c.method,test_only:c.environment==='SIMULATED',field_issues:issues,...(c.metric===GAP?{process_width:processWidthMm,avg_gap_width:avgGapWidthMm}:{}),...extraRaw}};
   return {record_id:context.record_id||stableId(context.device_id,row.id),device_id:context.device_id,capture_session_id:context.capture_session_id,capture_sequence:context.capture_sequence,source_record_id:/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(row.id)?row.id:stableId(context.device_id,row.id),source_session_id:null,source_sequence:null,sample_kind:'NEW_SAMPLE',task_id:context.task_id??null,binding_id:context.binding_id??null,binding_version:context.binding_version??null,sample_time:time,time_source:c.environment==='SIMULATED'?'SIMULATOR':'DEVICE',position_m:position,position_quality:position===null?'UNKNOWN':'KNOWN',position_segment_id:position===null?null:context.position_segment_id??context.capture_session_id,source_type:'DEVICE',data_environment:c.environment,data_status:status,recipe_version_id:context.recipe_version_id??null,values:[{metric_code:c.metric,value,unit:c.metric===OVERLAP?'%':'mm',data_status:status,source_quality_result:sourceQualityResult,method_id:context.method_id??null,window:context.window||{kind:'INSTANT',definition_id:null,start:null,end:null,position_from_m:null,position_to_m:null},reason_code:reason}],raw,evidence_refs:[]};
 }
 function testConfig(metric){return {metric,environment:'SIMULATED',method:'POST',path:paths[metric],timezoneOffsetMinutes:480,percentScale:'PERCENT',gapUnit:'mm',sampleTimeField:'dataCreateTime',confirmed:false};}
-module.exports={OVERLAP,GAP,paths,schemas,decimal,decimalLexeme,coerceFiniteNumber,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist,compareExactDecimalStr,extractGapProcessWidthMm,extractVendorFrameKey};
+module.exports={OVERLAP,GAP,paths,schemas,decimal,decimalLexeme,coerceFiniteNumber,dateText,dateMillis,validateQuery,validateConfig,mapRecord,stableId,testConfig,insist,compareExactDecimalStr,extractGapProcessWidthMm,extractGapAvgWidthMm,extractVendorFrameKey};

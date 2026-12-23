@@ -27,7 +27,7 @@ test('complete pages feed thickness chart; table filter/pagination/export and de
  const api=new ApiClient(),rows=Array.from({length:126},(_,i)=>row(i+1,i<2?'NOT_PROVIDED':'VERIFIED'));fixture(api,rows);
  await render(<SheathDetection api={api} task={task}/>);
  expect(chart.setOption.mock.calls.at(-1)![0].series[0].data).toHaveLength(126);expect(chart.setOption.mock.calls.at(-1)![0].series[0].markLine.data).toHaveLength(0);
- expect(host.textContent).toContain('有效配对 124 条');expect(host.textContent).toContain('第 1 / 6 页');expect(host.textContent).toContain('超限点');
+ expect(host.textContent).toContain('有效配对 124 条');expect(host.textContent).toContain('第 1 / 6 页');expect(host.textContent).not.toContain('超限点');
  await click('下一页');expect(host.textContent).toContain('第 2 / 6 页');await click('不可用记录2');expect(host.textContent).toContain('共 2 条');expect(host.querySelector('table')!.textContent).not.toContain('99');
  await click('导出筛选记录 CSV');expect(String(vi.mocked(downloadFile).mock.calls[0][1])).toContain('配对缺失');await click('详情');expect(document.body.textContent).toContain('护套厚度记录详情');expect(document.body.textContent).toContain('sheath-v3');
  expect(chart.setOption.mock.calls.at(-1)![0].series[0].data).toHaveLength(126);

@@ -107,10 +107,11 @@ export async function readFailPointsForAlarmAggregation(
   const sql = `
     SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.position_segment_id,
            r.capture_sequence, r.sample_time, r.raw_payload,
-           v.metric_code, v.value, v.unit
+           v.metric_code, v.value, p.frame_avg_value::text AS frame_avg_value, v.unit
     FROM m04.measurement_record r
     JOIN m04.measurement_value v ON v.record_id = r.id
     JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+    LEFT JOIN m04.measurement_projection p ON p.record_id = r.id
     WHERE r.factory_id = $1
       AND e.quality_result = 'FAIL'
       ${taskId ? 'AND r.task_id = $2' : ''}
@@ -161,10 +162,11 @@ export async function readGroupFailPointsForAlarmAggregation(
     await db.query(
       `SELECT r.id, r.factory_id, r.device_id, r.task_id, r.position_m, r.position_segment_id,
               r.capture_sequence, r.sample_time, r.raw_payload,
-              v.metric_code, v.value, v.unit
+              v.metric_code, v.value, p.frame_avg_value::text AS frame_avg_value, v.unit
        FROM m04.measurement_record r
        JOIN m04.measurement_value v ON v.record_id = r.id
        JOIN m04.measurement_evaluation e ON e.record_id = r.id AND e.version = 1
+       LEFT JOIN m04.measurement_projection p ON p.record_id = r.id
        WHERE r.factory_id = $1
          AND r.device_id = $2
          AND (($3::text IS NULL AND r.task_id IS NULL) OR r.task_id = $3)
