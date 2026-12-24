@@ -93,7 +93,7 @@ export function AnalyticsLivePage({api}:Props){
     </article>)}</div>
     <div className="ana-section-label"><div><span>02</span><h2>任务间测量趋势</h2></div><p>按末次采样时间排列</p></div>
     <Panel core title={`${activeMeta.name} · 任务均值`} tools={<div className="ana-chart-tabs" role="group" aria-label="趋势检测项目">{activeMetrics.filter(m=>!metric||metric===m.code).map(m=><button key={m.code} aria-pressed={activeMetric===m.code} onClick={()=>setTrendMetric(m.code)}>{m.short}</button>)}</div>}>
-      <div className="ana-trend-meta"><span><i style={{background:activeMeta.color}}/> 每个点代表一个任务的有效已存储测量均值</span><strong>{trendZoomStats.isZoomed?'当前缩放':'全局'}平均值：{trendZoomStats.mean==null?'—':`${valueText(trendZoomStats.mean)} ${activeMeta.unit}`}（{trendZoomStats.count} / {trendRows.length} 个任务）</strong></div>
+      <div className="ana-trend-meta"><span><i style={{background:activeMeta.color}}/> 每个点代表一个任务的有效已存储测量均值</span><strong>{trendZoomStats.isZoomed?'当前缩放':'全局'}平均值：{trendZoomStats.mean==null?'—':`${trendZoomStats.mean.toFixed(2)} ${activeMeta.unit}`}（{trendZoomStats.count} / {trendRows.length} 个任务）</strong></div>
       {trendRows.length?<AnalyticsChart option={options.trend} label={`${activeMeta.name}任务均值时间趋势`} height={280} onDataZoom={handleTrendZoom}/>:<div className="ana-chart-empty">当前检测项目暂无可用均值</div>}
       <p className="ana-caption">任务可能采用不同冻结规则；均值不代替单点判定。查看逐点曲线，请进入任务“回看检测”。</p>
     </Panel>

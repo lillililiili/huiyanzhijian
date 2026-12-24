@@ -547,7 +547,7 @@ export function Measurements({ api, data, task, params, live = false }: {api:Api
         </Panel>
         <Panel core className="review-zoom-avg-panel" title="当前平均值" tools={<span className="review-scope-tag">{zoomStats.isZoomed?'当前缩放范围':'全局范围'}</span>}>
           <div className="review-zoom-avg-value" data-testid="trend-zoom-mean">
-            <strong>{chartLoaded&&zoomStats.mean!==null?formatMeasuredValue(zoomStats.mean.toFixed(6),minDecimalsForUnit(metricUnit)):'—'}</strong>
+            <strong>{chartLoaded&&zoomStats.mean!==null?zoomStats.mean.toFixed(2):'—'}</strong>
             <span>{formatDisplayUnit(metricUnit)}</span>
           </div>
           <p className="review-footnote">{chartLoaded?`有效采样 ${zoomStats.count} 条${zoomStats.fromTime&&zoomStats.toTime?` · ${labelTime(zoomStats.fromTime).slice(11,19)} → ${labelTime(zoomStats.toTime).slice(11,19)}`:''}`:initialTrendFailed?'趋势读取失败':'正在读取…'}</p>

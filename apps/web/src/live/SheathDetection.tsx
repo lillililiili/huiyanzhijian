@@ -99,7 +99,7 @@ export function SheathDetection({api,task}:{api:ApiClient;task:Task}){
     </Panel>
     <Panel core className="review-zoom-avg-panel" title="当前平均值" tools={<span className="review-scope-tag">{zoomStats.isZoomed?'当前缩放范围':'全局范围'}</span>}>
      <div className="review-zoom-avg-value" data-testid="trend-zoom-mean">
-      <strong>{loaded&&zoomStats.mean!==null?formatMeasuredValue(zoomStats.mean.toFixed(6),2):'—'}</strong>
+      <strong>{loaded&&zoomStats.mean!==null?zoomStats.mean.toFixed(2):'—'}</strong>
       <span>mm</span>
      </div>
      <p className="review-footnote">{loaded?`有效配对 ${zoomStats.count} 条`:'正在读取…'}</p>
