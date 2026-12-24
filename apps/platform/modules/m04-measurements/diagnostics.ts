@@ -23,27 +23,41 @@ export async function diagnostics(actor:Actor,q:Record<string,string>,tx?:Pick<P
  // A rejected write has no stored_id. Resolve conflicts from ingestion_conflict,
  // retry-recovered STORED records arriving at/after batch received_at on the same device,
  // and unstored rejections from persisted _meta envelope without marking i.stored_id non-null.
+ // Split into indexed direct lookup + gated LATERAL fallbacks so PostgreSQL never hashes
+ // the entire measurement_record table per batch.
  const metaObj=`(CASE WHEN jsonb_typeof(i.field_errors)='array' AND jsonb_array_length(i.field_errors)>0 AND (i.field_errors->-1->>'_meta')='true' THEN i.field_errors->-1 END)`;
  const cleanFieldErrors=`(CASE WHEN jsonb_typeof(i.field_errors)='array' THEN COALESCE((SELECT jsonb_agg(elem) FROM jsonb_array_elements(i.field_errors) elem WHERE COALESCE(elem->>'_meta','')<>'true'),'[]'::jsonb) ELSE i.field_errors END)`;
+ const resolvedId=`COALESCE(r_direct.id,r_conf.id,r_retry.id)`;
+ const resolvedDevice=`COALESCE(r_direct.device_id,r_conf.device_id,r_retry.device_id)`;
+ const resolvedTask=`COALESCE(r_direct.task_id,r_conf.task_id,r_retry.task_id)`;
+ const resolvedStatus=`COALESCE(r_direct.receipt_status,r_conf.receipt_status,r_retry.receipt_status)`;
  const join=`FROM m04.ingestion_item i
-   LEFT JOIN m04.measurement_record r ON r.factory_id=b.factory_id AND r.id=COALESCE(i.stored_id,
-    CASE WHEN i.error_code='RECORD_PAYLOAD_CONFLICT' THEN (
-     SELECT c.original_record_id FROM m04.ingestion_conflict c
-     WHERE c.factory_id=b.factory_id AND c.request_id=b.request_id AND c.source_id=i.source_id
-       AND c.conflicting_hash=i.payload_hash AND c.reason_code=i.error_code LIMIT 1
-    ) WHEN i.receipt_status='REJECTED' AND i.payload_hash IS NOT NULL THEN (
-     SELECT r2.id FROM m04.measurement_record r2
-     WHERE r2.factory_id=b.factory_id AND r2.source_record_key=i.source_id AND r2.payload_hash=i.payload_hash
-       AND r2.receipt_status='STORED' AND r2.received_at>=b.received_at
-       AND (${metaObj}->>'device_id' IS NULL OR r2.device_id=${metaObj}->>'device_id')
-     ORDER BY r2.received_at ASC LIMIT 1
-    ) END)
-   ${metrics?'LEFT JOIN m04.measurement_value v ON v.record_id=r.id':''}
+   LEFT JOIN m04.measurement_record r_direct ON r_direct.id=i.stored_id AND r_direct.factory_id=b.factory_id
+   LEFT JOIN LATERAL (
+    SELECT r_c.id,r_c.device_id,r_c.task_id,r_c.receipt_status
+    FROM m04.ingestion_conflict c
+    JOIN m04.measurement_record r_c ON r_c.id=c.original_record_id AND r_c.factory_id=b.factory_id
+    WHERE i.stored_id IS NULL AND i.error_code='RECORD_PAYLOAD_CONFLICT'
+      AND c.factory_id=b.factory_id AND c.request_id=b.request_id AND c.source_id=i.source_id
+      AND c.conflicting_hash=i.payload_hash AND c.reason_code=i.error_code
+    LIMIT 1
+   ) r_conf ON true
+   LEFT JOIN LATERAL (
+    SELECT r2.id,r2.device_id,r2.task_id,r2.receipt_status
+    FROM m04.measurement_record r2
+    WHERE i.stored_id IS NULL AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT'
+      AND i.receipt_status='REJECTED' AND i.payload_hash IS NOT NULL
+      AND r2.factory_id=b.factory_id AND r2.source_record_key=i.source_id AND r2.payload_hash=i.payload_hash
+      AND r2.receipt_status='STORED' AND r2.received_at>=b.received_at
+      AND (${metaObj}->>'device_id' IS NULL OR r2.device_id=${metaObj}->>'device_id')
+    ORDER BY r2.received_at ASC LIMIT 1
+   ) r_retry ON true
+   ${metrics?`LEFT JOIN m04.measurement_value v ON v.record_id=${resolvedId}`:''}
    WHERE i.batch_id=b.id`;
  const match=[join];
  if(metrics)match.push(`AND COALESCE(v.metric_code,${metaObj}->>'metric_code')=ANY($${args.push(metrics)}::text[])`);
- if(q.device_id)match.push(`AND COALESCE(r.device_id,${metaObj}->>'device_id')=$${args.push(q.device_id)}`);
- if(q.task_id)match.push(`AND COALESCE(r.task_id,${metaObj}->>'task_id')=$${args.push(q.task_id)}`);
+ if(q.device_id)match.push(`AND COALESCE(${resolvedDevice},${metaObj}->>'device_id')=$${args.push(q.device_id)}`);
+ if(q.task_id)match.push(`AND COALESCE(${resolvedTask},${metaObj}->>'task_id')=$${args.push(q.task_id)}`);
  const receipts=match.join('\n');
  if(scoped)where.push(`EXISTS(SELECT 1 ${receipts})`);
  const basePredicate=where.join(' AND ');
@@ -54,6 +68,7 @@ export async function diagnostics(actor:Actor,q:Record<string,string>,tx?:Pick<P
    :'';
  const predicate=anomalyFilterClause?`${basePredicate} AND ${anomalyFilterClause}`:basePredicate;
  const read=async(db:Pick<PoolClient,'query'>)=>{
+  await db.query(`SELECT set_config('jit','off',true), set_config('statement_timeout','30000',true)`);
   const total=(await db.query(`SELECT count(*)::int AS n FROM m04.ingestion_batch b WHERE ${predicate}`,args)).rows[0].n;
   const rows=await db.query(`SELECT id,request_id,source_batch_id,state,total,stored,duplicate,quarantined,rejected,
     ${timestamp('received_at')} AS received_at FROM m04.ingestion_batch b WHERE ${predicate}
@@ -68,8 +83,8 @@ export async function diagnostics(actor:Actor,q:Record<string,string>,tx?:Pick<P
       count(*) FILTER(WHERE i.receipt_status='DUPLICATE')::int duplicate,
       count(*) FILTER(WHERE i.receipt_status='QUARANTINED')::int quarantined,
       count(*) FILTER(WHERE i.receipt_status='REJECTED')::int rejected,
-      count(*) FILTER(WHERE i.receipt_status='REJECTED' AND i.stored_id IS NULL AND r.id IS NOT NULL AND r.receipt_status='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT')::int recovered_rejected,
-      count(*) FILTER(WHERE i.receipt_status='REJECTED' AND r.id IS NULL AND COALESCE((${metaObj}->>'retryable')::boolean,false))::int pending_retry_rejected
+      count(*) FILTER(WHERE i.receipt_status='REJECTED' AND i.stored_id IS NULL AND ${resolvedId} IS NOT NULL AND ${resolvedStatus}='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT')::int recovered_rejected,
+      count(*) FILTER(WHERE i.receipt_status='REJECTED' AND ${resolvedId} IS NULL AND COALESCE((${metaObj}->>'retryable')::boolean,false))::int pending_retry_rejected
       ${receipts}
     ) s WHERE ${predicate} AND b.id=ANY($${args.length+1}::uuid[])`,[...args,items.map(r=>r.id)]);
    const byId=new Map(counts.rows.map(row=>[row.id,row]));
@@ -84,7 +99,7 @@ export async function diagnostics(actor:Actor,q:Record<string,string>,tx?:Pick<P
      count(*) FILTER(WHERE it.receipt_status='REJECTED' AND it.resolved_record_id IS NULL AND it.is_retryable)::int AS pending_retry_total
     FROM m04.ingestion_batch b
     CROSS JOIN LATERAL (
-     SELECT i.receipt_status,i.stored_id,i.error_code,r.id AS resolved_record_id,r.receipt_status AS resolved_status,
+     SELECT i.receipt_status,i.stored_id,i.error_code,${resolvedId} AS resolved_record_id,${resolvedStatus} AS resolved_status,
       COALESCE((${metaObj}->>'retryable')::boolean,false) AS is_retryable
      ${receipts} AND i.receipt_status IN ('QUARANTINED','REJECTED')
     ) it
@@ -96,10 +111,10 @@ export async function diagnostics(actor:Actor,q:Record<string,string>,tx?:Pick<P
     SELECT i.input_index,i.source_id,i.receipt_status,i.error_code,
      ${cleanFieldErrors} AS field_errors,
      i.stored_id,
-     COALESCE(r.task_id,${metaObj}->>'task_id') AS task_id,
-     COALESCE(r.device_id,${metaObj}->>'device_id') AS device_id,
-     (i.receipt_status='REJECTED' AND i.stored_id IS NULL AND r.id IS NOT NULL AND r.receipt_status='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT') AS recovered_later,
-     CASE WHEN i.receipt_status='REJECTED' AND i.stored_id IS NULL AND r.receipt_status='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT' THEN r.id ELSE NULL END AS recovered_stored_id,
+     COALESCE(${resolvedTask},${metaObj}->>'task_id') AS task_id,
+     COALESCE(${resolvedDevice},${metaObj}->>'device_id') AS device_id,
+     (i.receipt_status='REJECTED' AND i.stored_id IS NULL AND ${resolvedId} IS NOT NULL AND ${resolvedStatus}='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT') AS recovered_later,
+     CASE WHEN i.receipt_status='REJECTED' AND i.stored_id IS NULL AND ${resolvedStatus}='STORED' AND COALESCE(i.error_code,'')<>'RECORD_PAYLOAD_CONFLICT' THEN ${resolvedId} ELSE NULL END AS recovered_stored_id,
      COALESCE((${metaObj}->>'retryable')::boolean,false) AS retryable
     ${receipts}) s WHERE ${predicate} ORDER BY s.input_index`,args)).rows:[];
   return {items,total,page,limit,receipts:details,anomaly_summary};

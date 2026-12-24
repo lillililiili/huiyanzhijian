@@ -24,14 +24,20 @@ test('limits retain frozen boundaries and absent rules stay collection-only',()=
  expect(detectionLimit({...rule,comparison:{operator:'GE',lower:'10.00',upper:null}},'%')).toBe('≥ 10 %');
  expect(detectionLimit({...rule,comparison:null},'%')).toBe('仅采集');
 });
-test('area chart retains global zoom, gaps and server FAIL markers without rejudging values',()=>{
- const option:any=detectionTrendOption([point('4','VALID','NOT_EVALUATED'),point(null,'MISSING'),point('4','VALID','FAIL')],'mm',rule);
+test('area chart retains global zoom, gaps and per-point rule markers',()=>{
+ const option:any=detectionTrendOption([point('4','VALID','NOT_EVALUATED'),point(null,'MISSING'),point('4','VALID','PASS'),point('3.000','VALID','FAIL'),point('2.5','VALID','FAIL')],'mm',rule);
  expect(option.dataZoom.map((z:any)=>z.type)).toEqual(['inside','slider']);
  expect(option.dataZoom[1].start).toBeUndefined(); // Refresh must not reset the user's zoom.
  expect(option.series[0].connectNulls).toBe(false);
  expect(option.series[0].data[1].value[1]).toBeNull();
- expect(option.series[0].data[0].itemStyle).toBeUndefined();
- expect(option.series[0].data[2].itemStyle).toBeUndefined();
+ expect(option.series[0].data[0].itemStyle.color).toBe('#df5966');
+ expect(option.series[0].data[0].symbolSize).toBe(7);
+ expect(option.series[0].data[1].itemStyle).toBeUndefined();
+ expect(option.series[0].data[2].itemStyle.color).toBe('#df5966');
+ expect(option.series[0].data[2].symbolSize).toBe(7);
+ expect(option.series[0].data[3].itemStyle).toBeUndefined();
+ expect(option.series[0].data[3].symbolSize).toBeUndefined();
+ expect(option.series[0].data[4].itemStyle).toBeUndefined();
  expect(option.series[0].areaStyle.color.colorStops).toHaveLength(2);
  expect(option.series[0].markLine.data).toEqual([{name:'规则上限 3 mm',yAxis:3}]);
 });
@@ -77,7 +83,9 @@ test('first sample is at the left edge and new data expands the range without dr
 });
 
 test('dense trends retain every data point without white marker borders hiding the line',()=>{
- const rows=Array.from({length:400},(_,i)=>point('1','VALID',i===200?'FAIL':'PASS'));
- const option:any=detectionTrendOption(rows,'%');expect(option.series[0].data).toHaveLength(400);
- expect(option.series[0].symbolSize).toBe(2);expect(option.series[0].data[200].symbolSize).toBeUndefined();
+ const rows=Array.from({length:400},(_,i)=>point(i===200?'4':'1','VALID',i===200?'PASS':'PASS'));
+ const option:any=detectionTrendOption(rows,'%',rule);expect(option.series[0].data).toHaveLength(400);
+ expect(option.series[0].symbolSize).toBe(2);expect(option.series[0].data[200].symbolSize).toBe(7);
+ expect(option.series[0].data[200].itemStyle.color).toBe('#df5966');
+ expect(option.series[0].data[199].symbolSize).toBeUndefined();
 });

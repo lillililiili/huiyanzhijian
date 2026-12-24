@@ -851,7 +851,7 @@ class AutoCollector {
   const reconcileEvery=Number(c.reconcileIntervalMs||0);
   let didReconcile=false;
   let effectiveStartTime=window.startTime;
-  if(c.startTime&&reconcileEvery>0&&this.getMeta('watermark_ms')!==null){
+  if(c.startTime&&reconcileEvery>0&&this.getMeta('watermark_ms')!==null&&this.instrumentState!=='DISCONNECTED'){
    const lastRec=Number(this.getMeta('last_reconcile_ms')||'0');
    if(nowMs-lastRec>=reconcileEvery){
     try{
@@ -1736,21 +1736,30 @@ class AutoCollector {
   insist(Number.isInteger(pollEvery)&&pollEvery>=1000,'POLL_INTERVAL_INVALID');
   this.stopped=false;
 
-  const scheduleNext=()=>{
+  let consecutiveOfflineErrors=0;
+  const maxOfflineMs=Math.max(pollEvery,Number(this.config.offlineMaxPollIntervalMs??30000));
+  const scheduleNext=(delayMs=pollEvery)=>{
    if(this.stopped)return;
-   this.timer=setTimeout(runTick,pollEvery);
+   this.timer=setTimeout(runTick,delayMs);
   };
   const runTick=async()=>{
    if(this.stopped)return;
+   let nextDelay=pollEvery;
    this.runningTick=(async()=>{
     try{
      const res=await this.pollOnce(Date.now(),{backgroundImages:true});
+     consecutiveOfflineErrors=0;
+     nextDelay=pollEvery;
      if(onTick)await onTick(res);
     }catch(err){
+     consecutiveOfflineErrors++;
+     if(this.instrumentState==='DISCONNECTED'){
+      nextDelay=Math.min(maxOfflineMs,pollEvery*Math.pow(2,Math.min(consecutiveOfflineErrors-1,5)));
+     }
      if(onError)await onError(err);
     }finally{
      this.runningTick=null;
-     scheduleNext();
+     scheduleNext(nextDelay);
     }
    })();
    await this.runningTick;
@@ -1783,7 +1792,83 @@ class AutoCollector {
  }
 }
 
-module.exports={AutoCollector,sampleMillis};
+function createCollectorLogger({
+ offlineLogIntervalMs=600000,
+ idleLogIntervalMs=300000,
+ now=()=>Date.now(),
+ log=console.log,
+ error=console.error,
+}={}){
+ let lastErrorCode=null;
+ let lastErrorLoggedAt=0;
+ let suppressedErrors=0;
+ let lastIdleLoggedAt=0;
+ return {
+  onError(e){
+   const ts=now();
+   const code=String(e?.code||e?.message||'UNKNOWN');
+   if(lastErrorCode===null||code!==lastErrorCode){
+    lastErrorCode=code;
+    lastErrorLoggedAt=ts;
+    suppressedErrors=0;
+    error(JSON.stringify({
+     event:'ODM04_AUTO_RETRYABLE_ERROR',
+     at:new Date(ts).toISOString(),
+     offline:true,
+     code,
+     queue_retained:true,
+     note:'设备通信离线，后续重复错误将合并输出',
+    }));
+    return;
+   }
+   suppressedErrors++;
+   if(ts-lastErrorLoggedAt>=offlineLogIntervalMs){
+    const count=suppressedErrors;
+    suppressedErrors=0;
+    lastErrorLoggedAt=ts;
+    error(JSON.stringify({
+     event:'ODM04_AUTO_RETRYABLE_ERROR',
+     at:new Date(ts).toISOString(),
+     offline:true,
+     code,
+     suppressed_count:count,
+     queue_retained:true,
+    }));
+   }
+  },
+  onTick(summary){
+   const ts=now();
+   const recovered=lastErrorCode!==null;
+   if(recovered){
+    const prevErr=lastErrorCode;
+    const suppressed=suppressedErrors;
+    lastErrorCode=null;
+    suppressedErrors=0;
+    lastErrorLoggedAt=0;
+    log(JSON.stringify({
+     event:'ODM04_AUTO_RECOVERED',
+     at:new Date(ts).toISOString(),
+     previous_error:prevErr,
+     suppressed_errors:suppressed,
+    }));
+   }
+   const active=Boolean(
+    summary&&(
+     (summary.fetched||0)>0||
+     (summary.enqueued||0)>0||
+     (summary.drain?.sent||0)>0||
+     (summary.set_aside_new||0)>0
+    )
+   );
+   if(recovered||active||lastIdleLoggedAt===0||ts-lastIdleLoggedAt>=idleLogIntervalMs){
+    lastIdleLoggedAt=ts;
+    log(JSON.stringify({event:'ODM04_AUTO_POLLED',at:new Date(ts).toISOString(),...summary}));
+   }
+  },
+ };
+}
+
+module.exports={AutoCollector,sampleMillis,createCollectorLogger};
 
 if(require.main===module){
  const args=process.argv.slice(2);
@@ -1814,9 +1899,10 @@ if(require.main===module){
   };
   process.on('SIGINT',shutdown);
   process.on('SIGTERM',shutdown);
+  const logger=createCollectorLogger();
   collector.start({
-   onTick:summary=>console.log(JSON.stringify({event:'ODM04_AUTO_POLLED',at:new Date().toISOString(),...summary})),
-   onError:e=>console.error(JSON.stringify({event:'ODM04_AUTO_RETRYABLE_ERROR',at:new Date().toISOString(),code:e.code||e.message,queue_retained:true})),
+   onTick:logger.onTick,
+   onError:logger.onError,
   });
  }
 }

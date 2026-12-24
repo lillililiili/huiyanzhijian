@@ -23,75 +23,149 @@ export async function reportMeasurements(db:PoolClient,factory:string,taskIds:st
  if(!taskIds.length){
   return {taskStats:[],metrics:[],timeline:[],exceptions:[],trace:{high_watermark:null,last_sample:null},stationary_repeat_count:0,meter_reset_count:0,moving_only_totals:{valid:0,passed:0,failed:0},taskSeries:[],series_method:'TIME_BUCKET_FIRST_MIN_MAX_LAST_V1'};
  }
- if(scope.from!==null&&scope.to!==null)return reportMeasurementsByMinute(db,factory,taskIds,{from:scope.from,to:scope.to,bucket:scope.bucket},excludedRecordIds);
+ if(scope.from!==null&&scope.to!==null){
+  await db.query(`SELECT set_config('jit','off',true), set_config('statement_timeout','30000',true)`);
+  return reportMeasurementsByMinute(db,factory,taskIds,{from:scope.from,to:scope.to,bucket:scope.bucket},excludedRecordIds);
+ }
+ await db.query(`SELECT set_config('jit','off',true), set_config('statement_timeout','30000',true)`);
  const baseArgs=[factory,taskIds,scope.from,scope.to,excludedRecordIds];
  const base=`WITH base AS MATERIALIZED(SELECT r.id,r.task_id,r.sample_time,r.ingest_order,r.receipt_status,r.data_environment,
- v.metric_code,v.unit,coalesce(v.method_id,'') method_id,v.data_status,e.quality_result,e.reason_code,e.rule_snapshot,
+ v.metric_code,v.unit,coalesce(v.method_id,'') method_id,v.data_status,e.quality_result,
  p.numeric_value value,(v.data_status='VALID' AND p.numeric_value IS NOT NULL AND r.receipt_status='STORED') usable,
- CASE WHEN (e.rule_snapshot #>> '{comparison,upper}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (e.rule_snapshot #>> '{comparison,upper}')::numeric END AS limit_upper,
- COALESCE(r.raw_payload->'raw'->'data'->>'frame_key',r.raw_payload->'data'->>'frame_key') AS frame_key,
- COALESCE(r.raw_payload->'raw'->'data'->>'motion_state',r.raw_payload->'data'->>'motion_state') AS motion_state,
- COALESCE(r.raw_payload->'raw'->'data'->>'position_event',r.raw_payload->'data'->>'position_event') AS position_event
+ CASE WHEN (e.rule_snapshot #>> '{comparison,upper}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (e.rule_snapshot #>> '{comparison,upper}')::numeric END AS limit_upper
  FROM m04.measurement_record r JOIN m04.measurement_value v ON v.record_id=r.id
  JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1
  LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
  WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4) AND NOT (r.id = ANY($5::text[])))`;
- const taskStats=(await db.query(base+` SELECT task_id,metric_code,unit,method_id,${aggregate} FROM base GROUP BY task_id,metric_code,unit,method_id ORDER BY task_id`,baseArgs)).rows;
- const metrics=(await db.query(base+` SELECT metric_code,unit,method_id,${aggregate} FROM base GROUP BY metric_code,unit,method_id ORDER BY metric_code,unit,method_id`,baseArgs)).rows;
- const order=scope.from===null;
- const buckets=order?`, bounds AS (SELECT min(sample_time) origin,greatest(1,ceil(extract(epoch from(max(sample_time)-min(sample_time)))/60))::double precision seconds FROM base)`:'';
- const bucket=order?`date_bin(make_interval(secs=>bounds.seconds),sample_time,bounds.origin) AT TIME ZONE 'Asia/Shanghai'`:`date_trunc($6,sample_time AT TIME ZONE 'Asia/Shanghai')`;
- const timeline=(await db.query(base+buckets+` SELECT metric_code,unit,method_id,to_char(${bucket},'YYYY-MM-DD HH24:MI:SS') bucket,${aggregate} FROM base ${order?'CROSS JOIN bounds':''} GROUP BY metric_code,unit,method_id,bucket ORDER BY bucket,metric_code LIMIT 10001`,order?baseArgs:[...baseArgs,scope.bucket])).rows;
- requireValue(timeline.length<=10000,'REPORT_SCOPE_TOO_LARGE','时间分组超过10000项，请缩小范围',422);
- const exceptions=(await db.query(base+`, ranked AS (SELECT *,row_number() OVER(PARTITION BY task_id,quality_result ORDER BY sample_time DESC,id) sequence FROM base WHERE NOT usable OR quality_result<>'PASS') SELECT id,task_id,to_char(sample_time AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS.US') sample_time,metric_code,unit,method_id,value::float8,quality_result,reason_code,data_status,receipt_status,rule_snapshot FROM ranked ORDER BY sequence,(quality_result='FAIL') DESC,sample_time DESC,id LIMIT 24`,baseArgs)).rows;
- const traceRow=(await db.query(base+` SELECT max(ingest_order)::text high_watermark,max(sample_time) last_sample,
-  count(*) FILTER(WHERE motion_state='STATIONARY_REPEAT')::int stationary_repeat_count,
-  count(DISTINCT COALESCE(frame_key,id::text)) FILTER(WHERE position_event IN ('METER_RESET','METER_ROLLBACK'))::int meter_reset_count,
-  count(*) FILTER(WHERE usable AND COALESCE(motion_state,'')<>'STATIONARY_REPEAT')::int moving_valid,
-  count(*) FILTER(WHERE usable AND quality_result='PASS' AND COALESCE(motion_state,'')<>'STATIONARY_REPEAT')::int moving_passed,
-  count(*) FILTER(WHERE usable AND quality_result='FAIL' AND COALESCE(motion_state,'')<>'STATIONARY_REPEAT')::int moving_failed
-  FROM base`,baseArgs)).rows[0];
- const rawWatermarkRow=(await db.query(
-  `SELECT max(r.ingest_order)::text AS raw_hw, max(r.sample_time) AS raw_last_sample
-   FROM m04.measurement_record r
-   WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[])
-     AND ($3::timestamptz IS NULL OR r.sample_time >= $3)
-     AND ($4::timestamptz IS NULL OR r.sample_time < $4)`,
-  [factory,taskIds,scope.from,scope.to]
- )).rows[0];
- const trace={
-  high_watermark:rawWatermarkRow?.raw_hw??traceRow?.high_watermark??null,
-  last_sample:traceRow?.last_sample??rawWatermarkRow?.raw_last_sample??null,
- };
- const stationary_repeat_count=Number(traceRow?.stationary_repeat_count||0);
- const meter_reset_count=Number(traceRow?.meter_reset_count||0);
- const moving_only_totals={
-  valid:Number(traceRow?.moving_valid||0),
-  passed:Number(traceRow?.moving_passed||0),
-  failed:Number(traceRow?.moving_failed||0),
- };
+ const grouped=(await db.query(base+` SELECT GROUPING(task_id) per_metric,task_id,metric_code,unit,method_id,${aggregate},
+  min(sample_time)::text AS min_ts,max(sample_time)::text AS max_ts,
+  extract(epoch from (max(sample_time)-min(sample_time)))::float8 AS span_secs
+  FROM base GROUP BY GROUPING SETS ((task_id,metric_code,unit,method_id),(metric_code,unit,method_id))
+  ORDER BY per_metric,task_id,metric_code,unit,method_id`,baseArgs)).rows;
+ const stripGrouped=({per_metric,min_ts,max_ts,span_secs,...row}:any)=>row;
+ const taskStats=grouped.filter(r=>!r.per_metric).map(stripGrouped);
+ const metricRows=grouped.filter(r=>r.per_metric);
+ const metrics=metricRows.map(({task_id,...row}:any)=>stripGrouped(row));
+ let timeline:any[]=[];
+ if(metrics.length>0){
+  const order=scope.from===null;
+  if(order){
+   let originTs:string=metricRows[0].min_ts;
+   let minMs=Date.parse(metricRows[0].min_ts);
+   let maxMs=Date.parse(metricRows[0].max_ts);
+   for(let i=1;i<metricRows.length;i++){
+    const curMin=Date.parse(metricRows[i].min_ts);
+    const curMax=Date.parse(metricRows[i].max_ts);
+    if(curMin<minMs){minMs=curMin;originTs=metricRows[i].min_ts;}
+    if(curMax>maxMs)maxMs=curMax;
+   }
+   const spanSecs=metricRows.length===1?Number(metricRows[0].span_secs||0):Math.max(0,(maxMs-minMs)/1000);
+   const seconds=Math.max(1,Math.ceil(spanSecs/60));
+   timeline=(await db.query(base+` SELECT metric_code,unit,method_id,to_char(date_bin(make_interval(secs=>$7::double precision),sample_time,$6::timestamptz) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') bucket,${aggregate} FROM base GROUP BY metric_code,unit,method_id,bucket ORDER BY bucket,metric_code LIMIT 10001`,[...baseArgs,originTs,seconds])).rows;
+  }else{
+   timeline=(await db.query(base+` SELECT metric_code,unit,method_id,to_char(date_trunc($6,sample_time AT TIME ZONE 'Asia/Shanghai'),'YYYY-MM-DD HH24:MI:SS') bucket,${aggregate} FROM base GROUP BY metric_code,unit,method_id,bucket ORDER BY bucket,metric_code LIMIT 10001`,[...baseArgs,scope.bucket])).rows;
+  }
+  requireValue(timeline.length<=10000,'REPORT_SCOPE_TOO_LARGE','时间分组超过10000项，请缩小范围',422);
+ }
+ const exceptions=(await db.query(`WITH candidate AS (
+  SELECT e.record_id id FROM m04.measurement_evaluation e WHERE e.version=1 AND e.quality_result<>'PASS'
+  UNION SELECT v.record_id FROM m04.measurement_value v WHERE v.data_status<>'VALID'
+  UNION SELECT p.record_id FROM m04.measurement_projection p WHERE p.numeric_value IS NULL
+  UNION SELECT r.id FROM m04.measurement_record r WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND r.receipt_status<>'STORED'),
+  ex_base AS MATERIALIZED(SELECT r.id,r.task_id,r.sample_time,r.receipt_status,
+   v.metric_code,v.unit,coalesce(v.method_id,'') method_id,v.data_status,e.quality_result,e.reason_code,e.rule_snapshot,
+   p.numeric_value value,(v.data_status='VALID' AND p.numeric_value IS NOT NULL AND r.receipt_status='STORED') usable
+   FROM candidate c JOIN m04.measurement_record r ON r.id=c.id JOIN m04.measurement_value v ON v.record_id=r.id
+   JOIN m04.measurement_evaluation e ON e.record_id=r.id AND e.version=1
+   LEFT JOIN m04.measurement_projection p ON p.record_id=r.id
+   WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[]) AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4) AND NOT (r.id = ANY($5::text[]))),
+  ranked AS (SELECT *,row_number() OVER(PARTITION BY task_id,quality_result ORDER BY sample_time DESC,id) sequence FROM ex_base WHERE NOT usable OR quality_result<>'PASS')
+  SELECT id,task_id,to_char(sample_time AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS.US') sample_time,metric_code,unit,method_id,value::float8,quality_result,reason_code,data_status,receipt_status,rule_snapshot FROM ranked ORDER BY sequence,(quality_result='FAIL') DESC,sample_time DESC,id LIMIT 24`,baseArgs)).rows;
+ const totalFromMetrics=metrics.reduce((n:number,m:any)=>n+Number(m.total||0),0);
+ let stationary_repeat_count=0;
+ let moving_only_totals={valid:0,passed:0,failed:0};
+ let trace:{high_watermark:string|null;last_sample:any}={high_watermark:null,last_sample:null};
+ const meter_reset_count=Number((await db.query(`SELECT count(DISTINCT COALESCE(COALESCE(r.raw_payload->'raw'->'data'->>'frame_key',r.raw_payload->'data'->>'frame_key'),r.id::text))::int n
+  FROM m04.measurement_record r WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[])
+  AND ($3::timestamptz IS NULL OR r.sample_time >= $3) AND ($4::timestamptz IS NULL OR r.sample_time < $4)
+  AND NOT (r.id = ANY($5::text[]))
+  AND COALESCE(r.raw_payload->'raw'->'data'->>'position_event',r.raw_payload->'data'->>'position_event') IN ('METER_RESET','METER_ROLLBACK')`,baseArgs)).rows[0]?.n||0);
+ let rollupMatched=false;
+ if(excludedRecordIds.length===0&&scope.from===null&&scope.to===null){
+  const rollupRow=(await db.query(`SELECT coalesce(sum(total),0)::bigint total,
+   coalesce(sum(stationary_count),0)::int stationary_repeat_count,
+   coalesce(sum(moving_valid),0)::int moving_valid,
+   coalesce(sum(moving_passed),0)::int moving_passed,
+   coalesce(sum(moving_failed),0)::int moving_failed,
+   max(max_ingest_order)::text high_watermark,
+   max(last_at) last_sample
+   FROM m04.measurement_minute_rollup
+   WHERE factory_id=$1 AND task_id=ANY($2::text[])`,[factory,taskIds])).rows[0];
+  if(Number(rollupRow?.total||0)===totalFromMetrics){
+   rollupMatched=true;
+   stationary_repeat_count=Number(rollupRow?.stationary_repeat_count||0);
+   moving_only_totals={
+    valid:Number(rollupRow?.moving_valid||0),
+    passed:Number(rollupRow?.moving_passed||0),
+    failed:Number(rollupRow?.moving_failed||0),
+   };
+   trace={
+    high_watermark:rollupRow?.high_watermark??null,
+    last_sample:rollupRow?.last_sample??null,
+   };
+  }
+ }
+ if(!rollupMatched){
+  const traceRow=(await db.query(base+` SELECT max(b.ingest_order)::text high_watermark,max(b.sample_time) last_sample,
+   count(*) FILTER(WHERE COALESCE(r.raw_payload->'raw'->'data'->>'motion_state',r.raw_payload->'data'->>'motion_state')='STATIONARY_REPEAT')::int stationary_repeat_count,
+   count(*) FILTER(WHERE b.usable AND COALESCE(COALESCE(r.raw_payload->'raw'->'data'->>'motion_state',r.raw_payload->'data'->>'motion_state'),'')<>'STATIONARY_REPEAT')::int moving_valid,
+   count(*) FILTER(WHERE b.usable AND b.quality_result='PASS' AND COALESCE(COALESCE(r.raw_payload->'raw'->'data'->>'motion_state',r.raw_payload->'data'->>'motion_state'),'')<>'STATIONARY_REPEAT')::int moving_passed,
+   count(*) FILTER(WHERE b.usable AND b.quality_result='FAIL' AND COALESCE(COALESCE(r.raw_payload->'raw'->'data'->>'motion_state',r.raw_payload->'data'->>'motion_state'),'')<>'STATIONARY_REPEAT')::int moving_failed
+   FROM base b JOIN m04.measurement_record r ON r.id=b.id`,baseArgs)).rows[0];
+  const rawWatermarkRow=(await db.query(
+   `SELECT max(r.ingest_order)::text AS raw_hw, max(r.sample_time) AS raw_last_sample
+    FROM m04.measurement_record r
+    WHERE r.factory_id=$1 AND r.task_id=ANY($2::text[])
+      AND ($3::timestamptz IS NULL OR r.sample_time >= $3)
+      AND ($4::timestamptz IS NULL OR r.sample_time < $4)`,
+   [factory,taskIds,scope.from,scope.to]
+  )).rows[0];
+  trace={
+   high_watermark:rawWatermarkRow?.raw_hw??traceRow?.high_watermark??null,
+   last_sample:traceRow?.last_sample??rawWatermarkRow?.raw_last_sample??null,
+  };
+  stationary_repeat_count=Number(traceRow?.stationary_repeat_count||0);
+  moving_only_totals={
+   valid:Number(traceRow?.moving_valid||0),
+   passed:Number(traceRow?.moving_passed||0),
+   failed:Number(traceRow?.moving_failed||0),
+  };
+ }
  // Preserve real endpoints and extrema per task/time bucket, not an averaged global curve.
  // Total extrema selections are bounded by an adaptive shared point budget.
- const bins=Math.max(1,Math.min(160,Math.floor(20000/Math.max(taskStats.length,1))));
- const sampled=(await db.query(base+`, timed AS (
- SELECT *,min(sample_time) OVER(PARTITION BY task_id) origin,
- max(sample_time) OVER(PARTITION BY task_id) finish,
- lag(limit_upper) OVER(PARTITION BY task_id ORDER BY sample_time,id) prev_upper,
- lead(limit_upper) OVER(PARTITION BY task_id ORDER BY sample_time,id) next_upper FROM base), bucketed AS (
- SELECT *,floor(extract(epoch from(sample_time-origin))/greatest(.001,extract(epoch from(finish-origin)))*$6)::int slot FROM timed),
- ranked AS (SELECT *,row_number() OVER(PARTITION BY task_id,slot ORDER BY sample_time,id) first_rank,
- row_number() OVER(PARTITION BY task_id,slot ORDER BY sample_time DESC,id DESC) last_rank,
- row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable THEN value END ASC NULLS LAST,sample_time,id) low_rank,
- row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable THEN value END DESC NULLS LAST,sample_time,id) high_rank,
- row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable AND quality_result='FAIL' THEN value END DESC NULLS LAST,sample_time,id) fail_high_rank FROM bucketed)
- SELECT id,task_id,metric_code,unit,method_id,to_char(sample_time AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') at,
- CASE WHEN usable THEN value::float8 END value,quality_result result,limit_upper::float8 upper FROM ranked
- WHERE first_rank=1 OR last_rank=1 OR low_rank=1 OR high_rank=1
-    OR (quality_result='FAIL' AND fail_high_rank=1)
-    OR (limit_upper IS DISTINCT FROM prev_upper)
-    OR (limit_upper IS DISTINCT FROM next_upper)
- ORDER BY task_id,sample_time,id`,[...baseArgs,bins])).rows;
- const series=new Map<string,any>();for(const point of sampled){let group=series.get(point.task_id);if(!group){group={task_id:point.task_id,metric_code:point.metric_code,unit:point.unit,method_id:point.method_id,points:[]};series.set(point.task_id,group);}group.points.push({id:point.id,at:point.at,value:point.value,result:point.result,...(point.upper!=null?{upper:point.upper}:{})});}
+ const series=new Map<string,any>();
+ if(taskStats.length>0){
+  const bins=Math.max(1,Math.min(160,Math.floor(20000/Math.max(taskStats.length,1))));
+  const sampled=(await db.query(base+`, timed AS (
+  SELECT *,min(sample_time) OVER(PARTITION BY task_id) origin,
+  max(sample_time) OVER(PARTITION BY task_id) finish,
+  lag(limit_upper) OVER(PARTITION BY task_id ORDER BY sample_time,id) prev_upper,
+  lead(limit_upper) OVER(PARTITION BY task_id ORDER BY sample_time,id) next_upper FROM base), bucketed AS (
+  SELECT *,floor(extract(epoch from(sample_time-origin))/greatest(.001,extract(epoch from(finish-origin)))*$6)::int slot FROM timed),
+  ranked AS (SELECT *,row_number() OVER(PARTITION BY task_id,slot ORDER BY sample_time,id) first_rank,
+  row_number() OVER(PARTITION BY task_id,slot ORDER BY sample_time DESC,id DESC) last_rank,
+  row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable THEN value END ASC NULLS LAST,sample_time,id) low_rank,
+  row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable THEN value END DESC NULLS LAST,sample_time,id) high_rank,
+  row_number() OVER(PARTITION BY task_id,slot ORDER BY CASE WHEN usable AND quality_result='FAIL' THEN value END DESC NULLS LAST,sample_time,id) fail_high_rank FROM bucketed)
+  SELECT id,task_id,metric_code,unit,method_id,to_char(sample_time AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') at,
+  CASE WHEN usable THEN value::float8 END value,quality_result result,limit_upper::float8 upper FROM ranked
+  WHERE first_rank=1 OR last_rank=1 OR low_rank=1 OR high_rank=1
+     OR (quality_result='FAIL' AND fail_high_rank=1)
+     OR (limit_upper IS DISTINCT FROM prev_upper)
+     OR (limit_upper IS DISTINCT FROM next_upper)
+  ORDER BY task_id,sample_time,id`,[...baseArgs,bins])).rows;
+  for(const point of sampled){let group=series.get(point.task_id);if(!group){group={task_id:point.task_id,metric_code:point.metric_code,unit:point.unit,method_id:point.method_id,points:[]};series.set(point.task_id,group);}group.points.push({id:point.id,at:point.at,value:point.value,result:point.result,...(point.upper!=null?{upper:point.upper}:{})});}
+ }
  return {taskStats,metrics,timeline,exceptions,trace,stationary_repeat_count,meter_reset_count,moving_only_totals,taskSeries:[...series.values()],series_method:'TIME_BUCKET_FIRST_MIN_MAX_LAST_V1'};
 }
 

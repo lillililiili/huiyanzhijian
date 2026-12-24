@@ -56,7 +56,7 @@ export function LiveTrend<T extends TrendSample>({ rows, unit, onSelect, rule, o
     const chart=instance.current;if(!chart)return;
     return bindDetectionTrend(chart,rows,unit,rule,onSelect,r=>zoomCb.current?.(r));
   },[rows,unit,onSelect,rule?.comparison?.operator,rule?.comparison?.lower,rule?.comparison?.upper]);
-  return <div className="review-chart"><div className="review-chart-toolbar"><span className="review-scope-tag">采样时间</span><div className="review-chart-legend"><span>检测值</span></div><button type="button" className="review-chart-reset" onClick={()=>{instance.current?.dispatchAction({type:'dataZoom',start:0,end:100});zoomCb.current?.({start:0,end:100});}}>恢复全局</button></div><div ref={host} className="chart-host" style={{height:350}} role="img" aria-label="点击数据点查看记录"/><p className="review-zoom-hint">全局范围 <span>拖动滑块查看局部</span></p></div>;
+  return <div className="review-chart"><div className="review-chart-toolbar"><span className="review-scope-tag">采样时间</span><div className="review-chart-legend"><span>检测值</span>{rule?.comparison&&<span className="is-fail">单点超限</span>}</div><button type="button" className="review-chart-reset" onClick={()=>{instance.current?.dispatchAction({type:'dataZoom',start:0,end:100});zoomCb.current?.({start:0,end:100});}}>恢复全局</button></div><div ref={host} className="chart-host" style={{height:350}} role="img" aria-label="点击数据点查看记录"/><p className="review-zoom-hint">全局范围 <span>拖动滑块查看局部</span></p></div>;
 }
 
 function isReading(value: unknown) {
